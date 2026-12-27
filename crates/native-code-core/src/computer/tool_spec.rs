@@ -56,8 +56,9 @@ switching. The user keeps working in their front window while the agent acts.
 - `deliveryMode` defaults to `background` and must be tried first. If a toolkit
   refuses posted input the driver returns `background_unavailable`; that is a
   real limit of background delivery, not a missing tool.
-- When the user enables "Allow foreground fallback" in Settings → Computer Use,
-  you may retry that exact action with `deliveryMode: "foreground"` (it briefly
+- When the user turns off "Stay in the background" in Settings → Computer Use
+  (or enables "Full input" in Settings → Bot desktops for a Bot desktop), you
+  may retry that exact action with `deliveryMode: "foreground"` (it briefly
   activates the target and uses SendInput) or use `foregroundFallback: true` in
   `computer_steps`. Never request foreground delivery preemptively.
 - While background-only is active (default), foreground delivery,
@@ -65,7 +66,9 @@ switching. The user keeps working in their front window while the agent acts.
   with an actionable error. Desktop *observation* (`computer_desktop`) is allowed.
 - Element tokens become stale after the next snapshot of the same window in this
   conversation. A `stale_element_token` error means: call `computer_snapshot`
-  again and use the new token.
+  again and use the new token. Pixel clicks need a snapshot of that window in
+  the same chat: `screenshot_context_missing` means take `computer_snapshot`
+  first and use coordinates from its screenshot.
 - In Bounded permission mode only the apps allowlisted in Settings (Notepad,
   Character Map when present) can be launched or driven; other windows return
   `bounded_resource_outside_manifest`. Switch to Standard for general desktop work.
@@ -76,21 +79,21 @@ switching. The user keeps working in their front window while the agent acts.
 - computer_apps {query?, runningOnly?=false} — search running/installed apps (truncated compactly; pass query for installed apps).
 - computer_windows {app?, pid?, onScreenOnly?=false} — list top-level windows with pid, windowId, title, app, bounds, on-screen/minimized flags.
 - computer_launch {path?, name?, aumid?, args?: string[], urls?: string[]} — launch hidden without focus steal. Prefer aumid/name for packaged apps (Notepad, Calculator, Paint) and path for classic executables. Returns pid and windowId when a window is ready; hosted Store apps also report app_pid (their own process, use it for computer_quit).
-- computer_focus {pid, windowId?} — bring a window to the foreground (requires "Allow foreground fallback"; refused in background-only mode).
+- computer_focus {pid, windowId?} — bring a window to the foreground (requires "Stay in the background" off; refused in background-only mode).
 - computer_quit {pid} — terminate a process (Standard mode: only processes this runtime or the user's task owns; never use it blindly).
-- computer_snapshot {pid, windowId, query?, includeScreenshot?=true, maxElements?=250, maxDepth?, since?, timeoutMs?, maxDimension?=1280} — accessibility tree + screenshot. `query` filters rows; `since` returns a diff against the previous snapshot id. Signals partial or truncated walks.
+- computer_snapshot {pid, windowId, query?, includeScreenshot?=true, maxElements?=250, maxDepth?, since?, timeoutMs?, maxDimension?=1280} — accessibility tree + screenshot. `query` filters rows; `since` returns a diff against the previous snapshot id. Signals partial or truncated walks, the tree revision and the capture id.
 - computer_screenshot {pid, windowId, maxDimension?=1280} — screenshot only, no tree (does not invalidate tokens).
-- computer_desktop {maxDimension?=1280} — full primary display screenshot with screen size and capture id. Read-only; use its coordinates only for desktop input when foreground input is allowed.
-- computer_zoom {pid, windowId, x1, y1, x2, y2} — cropped native-resolution JPEG of a window region for reading fine detail.
-- computer_click {pid?, windowId?, scope?, elementToken?, x?, y?, button?="left"|"right"|"middle", count?=1..3, action?="expand", deliveryMode?="background"|"foreground", modifier?: string[], fromZoom?, captureId?} — element-token UIA invoke or window-local pixel click. Use `scope:"desktop"` with x,y and no pid only when foreground input is allowed.
+- computer_desktop {maxDimension?=1280, metadataOnly?="display"|"pointer"} — full primary display screenshot with screen size and capture id, or just its metadata. Read-only; use its coordinates only for desktop input when foreground input is allowed.
+- computer_zoom {pid, windowId, x1, y1, x2, y2} — cropped JPEG of a window region at full capture resolution for reading fine detail. Read-only: it does not replace the snapshot or its tokens; coordinates are the same window screenshot pixels as computer_snapshot.
+- computer_click {pid?, windowId?, scope?, elementToken?, x?, y?, button?="left"|"right"|"middle", count?=1..3 (2 = double click), action?="select"|"expand"|"collapse", deliveryMode?="background"|"foreground", modifier?: string[], captureId?} — element-token UIA invoke or window-local pixel click. Use `scope:"desktop"` with x,y and no pid only when foreground input is allowed.
 - computer_type {pid?, windowId?, scope?, elementToken?, x?, y?, text, deliveryMode?, delayMs?=0..200} — with elementToken writes via UIA ValuePattern (replaces the field value, verified by readback); otherwise sends text to the focused target (click/focus it first). Text cannot send special keys: use computer_press_key.
 - computer_press_key {pid?, windowId?, scope?, elementToken?, x?, y?, key, modifiers?: ["ctrl"|"shift"|"alt"|"win"], deliveryMode?} — one key (return, tab, escape, up/down/left/right, home/end, pageup/pagedown, f1-f12, letters, digits) or a chord such as key="c" + modifiers=["ctrl"].
 - computer_set_value {elementToken, value, pid?, windowId?, deliveryMode?} — write a UIA ValuePattern value directly (fast, background-safe when supported).
 - computer_scroll {pid?, windowId?, scope?, direction: "up"|"down"|"left"|"right", amount?=1..50 (ticks, default 3), by?="line"|"page", elementToken?, x?, y?, deliveryMode?}
-- computer_drag {pid?, windowId?, scope?, fromX, fromY, toX, toY, button?="left", durationMs?, deliveryMode?, modifier?, fromZoom?} — window-local screenshot pixels.
-- computer_move_cursor {x, y, scope?="window"|"desktop", cursorId?} — moves the driver's agent cursor overlay on screen by default (real pointer is untouched). `scope:"desktop"` moves the real pointer and is refused in background-only mode.
-- computer_verify {pid, windowId, expect: [predicate...], includeScreenshot?=false, timeoutMs?=5000, stableSamples?=2} — deterministic predicates combined with AND. Each predicate is `{element: {selector: {role?, label_contains?}, exists?, value_equals?, enabled?, selected?}}` or `{window: {exists?: true, bounds?: {x, y, width, height, tolerance_px?}}}`. Returns satisfied/unsatisfied/unknown; unknown never means success. Example: `{"expect":[{"element":{"selector":{"role":"Button","label_contains":"Save"},"exists":true}}]}`.
-- computer_steps {steps, pid?, windowId?, app?, window?, deliveryMode?="background"|"foreground", foregroundFallback?=false, observe?, delayMs?=0..2000} — batch up to 64 action steps in one call, stopping at the first failure. Each step is `{tool, args}` or `{click: {...}}` with tool one of click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. Steps may name targets by `role`/`name`/`nth`/`app`/`window`, and add `wait_for`/`expect` checks (`{role?, name?, text?, gone?, value?, value_contains?, enabled?, selected?, app?, window?, timeout_ms?}`). `observe:{}` appends one bounded window read (default diff since latest). Use this instead of many separate action calls.
+- computer_drag {pid?, windowId?, scope?, fromX, fromY, toX, toY, button?="left", durationMs?, deliveryMode?, modifier?} — window-local screenshot pixels.
+- computer_move_cursor {x, y, scope?="window"|"desktop"} — moves the agent cursor overlay inside the window by default (real pointer is untouched). `scope:"desktop"` moves the real pointer and is refused in background-only mode.
+- computer_verify {pid, windowId, expect: [predicate...], includeScreenshot?=false, timeoutMs?=5000, stableSamples?=2} — deterministic predicates combined with AND, evaluated over a fresh accessibility read. Each predicate is `{element: {selector: {role?, label_contains?}, exists?, value_equals?, enabled?, selected?}}` or `{window: {exists?: true, bounds?: {x, y, width, height, tolerance_px?}}}`. Returns satisfied/unsatisfied/unknown; unknown never means success. Example: `{"expect":[{"element":{"selector":{"role":"Button","label_contains":"Save"},"exists":true}}]}`.
+- computer_steps {steps, pid?, windowId?, deliveryMode?="background"|"foreground", foregroundFallback?=false, observe?, delayMs?=0..2000} — batch up to 64 exact action steps in one call, stopping at the first failure. Each step is `{tool, args}` with tool one of click, type_text, set_value, press_key, scroll, drag, hover, and the same argument names as the direct tool (pid, window_id, element_token, delivery_mode, x, y, …). `double_click`, `right_click`, `hotkey` and `move_cursor` step names are translated by Native Code (click count/button, press_key modifiers, hover). Steps do not look up targets by name/role and have no wait_for/expect: resolve the window and elementToken with computer_snapshot first. `observe:{}` appends one bounded window read (default diff since latest). Use this instead of many separate action calls.
 
 ## Element tokens and windows
 - `windowId` is the HWND from `computer_windows`/`computer_launch`. A pid with one
@@ -99,6 +102,10 @@ switching. The user keeps working in their front window while the agent acts.
 - A snapshot of a window replaces the previous snapshot tokens for that window in
   your session label. Pass the same chat thread; snapshots are isolated from
   other threads.
+- Pixel coordinates are window-local pixels of that window's snapshot PNG (the
+  returned `screenshot=WxH`). They are rescaled by the driver when the capture
+  is a different size than the native window; never mix coordinates from two
+  different windows or from the desktop capture.
 - Password fields are marked `password`; typed text is not echoed by tools.
 
 ## CLI fallback (providers without per-turn MCP servers, e.g. OMP, Pi, OpenCode)
@@ -176,9 +183,8 @@ pub fn definitions() -> Vec<Value> {
     let mut click_props = action_common();
     click_props.insert("button".into(), json!({"type": "string", "enum": ["left", "right", "middle"], "description": "Default left"}));
     click_props.insert("count".into(), json!({"type": "integer", "minimum": 1, "maximum": 3, "description": "Click count; 2 = double click"}));
-    click_props.insert("action".into(), json!({"type": "string", "description": "Accessibility action for an elementToken; e.g. \"expand\""}));
+    click_props.insert("action".into(), json!({"type": "string", "description": "Accessibility action for an elementToken: select, expand or collapse"}));
     click_props.insert("modifier".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Held modifiers: ctrl, shift, alt, cmd"}));
-    click_props.insert("fromZoom".into(), json!({"type": "boolean", "description": "Coordinates come from the last computer_zoom image"}));
     click_props.insert("captureId".into(), json!({"type": "string", "description": "Capture id from computer_desktop when clicking desktop pixels"}));
 
     let mut type_props = action_common();
@@ -220,7 +226,6 @@ pub fn definitions() -> Vec<Value> {
         "modifier".into(),
         json!({"type": "array", "items": {"type": "string"}}),
     );
-    drag_props.insert("fromZoom".into(), json!({"type": "boolean"}));
 
     let mut snapshot_props = serde_json::Map::new();
     target_props(&mut snapshot_props, true);
@@ -306,7 +311,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_focus",
-            "Bring a window to the foreground. Changes the user's foreground window, so it is refused in background-only mode; enable \"Allow foreground fallback\" in Settings → Computer Use only when the task truly needs it.",
+            "Bring a window to the foreground. Changes the user's foreground window, so it is refused in background-only mode; turn off \"Stay in the background\" in Settings → Computer Use only when the task truly needs it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -353,11 +358,12 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_desktop",
-            "Capture the primary display as a bounded PNG with true screen size and a capture id. Read-only and safe in background-only mode.",
+            "Capture the primary display as a bounded PNG with true screen size and a capture id, or read only display/pointer metadata with metadataOnly. Read-only and safe in background-only mode.",
             json!({
                 "type": "object",
                 "properties": {
-                    "maxDimension": {"type": "integer", "minimum": 0, "maximum": 3000, "description": "Long-edge cap; default 1280"}
+                    "maxDimension": {"type": "integer", "minimum": 0, "maximum": 3000, "description": "Long-edge cap; default 1280"},
+                    "metadataOnly": {"type": "string", "enum": ["display", "pointer"], "description": "Skip the screenshot and return only display or pointer metadata"}
                 },
                 "additionalProperties": false
             }),
@@ -365,7 +371,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_zoom",
-            "Capture a cropped native-resolution JPEG of a window region (screenshot pixel coordinates). Use it to read small text or controls; pass fromZoom=true to later click/image coordinates.",
+            "Capture a cropped JPEG of a window region (window screenshot pixel coordinates, same space as computer_snapshot). Read-only: it does not invalidate snapshot tokens. Use it to read small text or controls; click those pixels as usual.",
             json!({
                 "type": "object",
                 "properties": {
@@ -383,7 +389,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_click",
-            "Click a UIA element by elementToken (background-safe) or window-local pixel coordinates. Supports button, double/triple click count, expand action and modifiers. Reports effect/route/delivery; verify with a fresh snapshot or computer_verify.",
+            "Click a UIA element by elementToken (background-safe) or window-local pixel coordinates. Supports button, double/triple click via count, select/expand/collapse action and modifiers. Reports effect/route/delivery; verify with a fresh snapshot or computer_verify.",
             json!({
                 "type": "object",
                 "properties": Value::Object(click_props),
@@ -404,7 +410,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_press_key",
-            "Press one key or a modifier chord (key + modifiers such as ctrl+c, alt+f4) against a window or element. Background delivery refuses chords that need real modifier state; retry with foreground only if the user enabled it.",
+            "Press one key or a modifier chord (key + modifiers such as ctrl+c, alt+f4) against a window or element. Background delivery refuses chords that need real modifier state; retry with foreground only if the user enabled it (\"Stay in the background\" off / \"Full input\" for Bot desktops).",
             json!({
                 "type": "object",
                 "properties": Value::Object(key_props),
@@ -454,14 +460,13 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_move_cursor",
-            "Move the driver's agent cursor overlay to screen coordinates (does not touch the real pointer). scope=desktop moves the real pointer and is refused in background-only mode.",
+            "Move the agent cursor overlay inside the window (does not touch the real pointer). scope=desktop moves the real pointer and is refused in background-only mode.",
             json!({
                 "type": "object",
                 "properties": {
                     "x": {"type": "number"},
                     "y": {"type": "number"},
-                    "scope": {"type": "string", "enum": ["window", "desktop"], "description": "Default window (agent overlay)"},
-                    "cursorId": {"type": "string"}
+                    "scope": {"type": "string", "enum": ["window", "desktop"], "description": "Default window (agent overlay)"}
                 },
                 "required": ["x", "y"],
                 "additionalProperties": false
@@ -470,7 +475,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_verify",
-            "Deterministically verify predicates against a window (satisfied/unsatisfied/unknown, never guess from unknown). Takes up to 8 AND predicates: {element:{selector:{role?,label_contains?},exists?,value_equals?,enabled?,selected?}} and/or {window:{exists?,bounds?}}.",
+            "Deterministically verify predicates against a window (satisfied/unsatisfied/unknown, never guess from unknown). Evaluated by Native Code over a fresh accessibility read; up to 8 AND predicates: {element:{selector:{role?,label_contains?},exists?,value_equals?,enabled?,selected?}} and/or {window:{exists?,bounds?}}.",
             json!({
                 "type": "object",
                 "properties": {
@@ -488,7 +493,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_steps",
-            "Batch up to 64 action steps in one call, stopping at the first failure. Steps use driver action tools (click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor) and may target by role/name/app/window or element_token, with wait_for/expect checks. observe:{} appends one window read.",
+            "Batch up to 64 action steps in one call, stopping at the first failure. Steps are {tool, args} with click, type_text, set_value, press_key, scroll, drag or hover and direct driver argument names (pid, window_id, element_token, delivery_mode, x, y). double_click/right_click/hotkey/move_cursor are translated. No role/name target lookup or wait_for in a batch: resolve targets with computer_snapshot; observe:{} appends one window read.",
             json!({
                 "type": "object",
                 "properties": {
@@ -537,6 +542,8 @@ mod tests {
             "element token",
             "Bounded",
             "NATIVE_CODE_COMPUTER_EXECUTABLE",
+            "screenshot_context_missing",
+            "Stay in the background",
         ] {
             assert!(guide.contains(needle), "guide is missing {needle}");
         }

@@ -27,13 +27,25 @@ devuelve qué herramientas existen y una lista ordenada de destinos.
   `computer_*` es escritorio y `sandbox_*` es nube. No se buscan palabras clave
   en el mensaje. Un turno que solo conversa no arranca nada.
 - **Automatic** prueba el escritorio privado y después el compartido. Si ya hay
-  tantos privados encendidos como permite el límite, va directo al compartido.
+  tantos privados encendidos como permite el límite (`max_private`, 3 por
+  defecto), va directo al compartido y lo explica en la nota `PRIVATE_FULL`.
   El tercer destino es este PC, y solo existe con el permiso del Bot. Las
   herramientas `sandbox_*` aparecen si hay un proveedor conectado.
+- **Fallback fiable sin caché vieja.** Antes de elegir destino, el router
+  refresca el estado de Docker si la última lectura tiene más de 20 s o no
+  existe; una lectura obsoleta se trata como `Unknown` (no como «Docker caído»)
+  para no elegir este PC por error ni saltarse el límite de privados.
+- **Mensajes cuando falta algo.** Si Docker no está disponible y el Bot no puede
+  usar este PC, la nota `HOST_NOT_ALLOWED` (o `HOST_DISABLED` si Computer Use
+  global está apagado) dice qué ajuste falta; no se concede el PC. En turnos
+  desatendidos con `allowHost` pero sin `hostUnattended`, la nota `HOST_UNATTENDED`
+  explica por qué no se usa este PC.
 - **Una elección explícita no se cambia sola.** Si se eligió Docker y Docker
   está apagado, la primera llamada explica qué hacer. No salta a este PC.
 - Cuando Automatic usa otro destino, la respuesta de la herramienta dice cuál y
-  por qué.
+  por qué (`Working on this PC.` + el motivo de Docker). Las notas de política
+  que no explican el destino elegido no se añaden al éxito de un escritorio
+  Docker.
 
 ### Permisos sobre este PC
 
@@ -77,8 +89,8 @@ que cualquier cambio produce otra etiqueta. No se descarga sola: hay que pulsar
 | Pieza | Elección |
 | --- | --- |
 | Base | `trycua/xfce-cua`, fijada por digest: Xfce, TigerVNC, noVNC y supervisord ya integrados (MIT) |
-| Driver | Cua Driver 0.81.1 para Linux, el mismo que Computer Use, verificado por SHA-256 (x86_64 y arm64) |
-| Añadidos | `nc-driver.sh` (sesión MCP por Bot), `nc-handoff.sh` (cambio de Bot) y `nc-health.sh` (healthcheck) |
+| Driver | Cua Driver 0.87.0 para Linux, el mismo que Computer Use, verificado por SHA-256 (x86_64 y arm64) |
+| Añadidos | `nc-driver.sh` (sesión MCP por Bot con `--legacy-mcp`), `nc-handoff.sh` (cambio de Bot) y `nc-health.sh` (healthcheck) |
 
 Se partió de una imagen ya mantenida en vez de montar Xfce, VNC y supervisord
 desde Debian: son menos piezas propias que actualizar, y el digest la hace igual
@@ -89,9 +101,9 @@ Para construirla a mano:
 ```sh
 cd crates/native-code-core/src/desktops/image
 docker build -t native-code-cua:manual \
-  --build-arg DRIVER_VERSION=0.81.1 \
-  --build-arg DRIVER_SHA256_AMD64=ae0f01fd89f91a85f9386071387bfb25a6c4e1e6466dae1e376b94d96cde8d27 \
-  --build-arg DRIVER_SHA256_ARM64=62699d5277108fc980dfc6836c66471beb018bab1c968ed619369b95133da3e8 .
+  --build-arg DRIVER_VERSION=0.87.0 \
+  --build-arg DRIVER_SHA256_AMD64=cfa4e0088dd8d75933021a1335cbec99a426407a6001dcbfb1a716ba798eab64 \
+  --build-arg DRIVER_SHA256_ARM64=dd5edb532a7ce8b3697eb6ae3f4f3ef4cb17d09e2d13910e73fe57e2cb2ac409 .
 ```
 
 La app solo usa la etiqueta que calcula ella; la manual sirve para probar
@@ -107,8 +119,11 @@ cambios. Ocupa unos 2 GB.
 - **Datos**: `/home/cua` es un volumen (`<contenedor>-home`) con el perfil del
   navegador y las sesiones. `/workspace` es una carpeta normal de este equipo,
   bajo `<datos>/desktops/`, y sobrevive aunque se borre el escritorio.
-- **Vida**: arranca con la primera llamada que lo necesita, se para tras 15
-  minutos sin uso y también al cerrar la app. Política `on-failure:3`.
+- **Vida**: arranca con la primera llamada que lo necesita (o con
+  `desktop_start`), se para tras 15 minutos sin uso, con `desktop_stop` o al
+  cerrar la app. Política `on-failure:3`. `desktop_stop` y `desktop_restart`
+  solo paran/reinician el contenedor: conservan el volumen `/home/cua` y la
+  carpeta `/workspace/<bot>`.
 - **Cambios**: si cambian la imagen o los límites, el contenedor se recrea en el
   siguiente arranque, cuando nadie lo usa. Los datos se conservan.
 - **Propiedad**: cada contenedor lleva etiquetas con el directorio de datos que
@@ -120,7 +135,9 @@ cambios. Ocupa unos 2 GB.
 La pantalla se reparte con una cola justa. Una llamada espera hasta 40 s y
 después devuelve quién la tiene y el puesto en la cola; repetirla conserva el
 puesto. El turno se libera al terminar, con `desktop_release`, tras 45 s sin uso
-o a los 5 minutos si alguien espera.
+o a los 5 minutos si alguien espera. `desktop_stop` y `desktop_restart` se
+niegan mientras haya otra sesión conectada o alguien en la cola, e indican
+quién (por ejemplo `ADA on the shared desktop`).
 
 Al cambiar de Bot se cierran las apps que abrió el anterior
 (`nc-handoff.sh`). Si no se pueden cerrar, el siguiente no recibe la pantalla.
@@ -134,10 +151,29 @@ La misma cola ordena dos chats del mismo Bot sobre su escritorio privado.
 
 Además de `computer_*`, un turno con escritorio recibe:
 
-- `desktop_status`: dónde está, qué carpeta comparte y cómo va la cola. No
-  arranca nada.
+- `desktop_status`: dónde está, qué carpeta comparte, estado de energía, último
+  uso, cola, límites (inactividad y privados), entrada permitida y por qué está
+  parado. No arranca nada.
+- `desktop_start`: arranca o confirma el destino que corresponde a este turno
+  según su `Workplace`/política, con el mismo fallback que una llamada de
+  escritorio (en Automatic: privado → compartido → este PC solo si está
+  permitido). Es idempotente y nunca arranca ni toca este PC.
+- `desktop_stop`: para el contenedor del turno sin borrar datos. En el
+  escritorio compartido solo si ninguna otra sesión/Bot lo está usando; si está
+  ocupado devuelve un error claro con el nombre de quien lo usa y no mata
+  trabajo. En turnos con este PC se niega y nunca apaga el PC.
+- `desktop_restart`: reinicia el escritorio del turno conservando datos y las
+  mismas reglas de propiedad/cola que `desktop_stop`; al terminar reconecta el
+  driver del turno. Nunca reinicia este PC.
 - `desktop_exec {command, timeout?}`: bash dentro del escritorio.
 - `desktop_release`: suelta la pantalla.
+
+Las tres herramientas de energía se auditan (`desktop_start`, `desktop_stop`,
+`desktop_restart`) con destino, resultado y si el turno era desatendido, sin
+argumentos ni texto. En un turno que acaba usando este PC (Computer Use),
+`desktop_stop` y `desktop_restart` fallan con un mensaje explícito y
+`desktop_start` informa de que no hay nada que arrancar; ninguna llama a Docker
+ni a Computer Use sobre el PC.
 
 En X11 el driver hace en segundo plano los clics sobre elementos y la escritura
 en campos. Las teclas, los atajos, el desplazamiento y el puntero necesitan
@@ -183,9 +219,11 @@ instancia aislada de desarrollo.
 ## Auditoría
 
 `<datos>/desktops/audit.jsonl` guarda cada acción: hora, Bot, sesión, destino,
-herramienta, resultado y si era un turno desatendido. No guarda el texto
-escrito, los comandos ni los argumentos. Rota a los 2 MB y las últimas entradas
-se ven en Settings.
+herramienta, resultado y si era un turno desatendido. Incluye `desktop_exec`,
+`desktop_start`, `desktop_stop` y `desktop_restart` (también los rechazos, por
+ejemplo intentar apagar en un turno con este PC). No guarda el texto escrito,
+los comandos ni los argumentos. Rota a los 2 MB y las últimas entradas se ven
+en Settings.
 
 ## Problemas con Docker
 
@@ -223,7 +261,9 @@ se ven en Settings.
 # Docker simulado: política, cola, nombres, permisos, limpieza y CLI
 cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core \
   --profile native-dev --lib desktops::
-# Docker real, con contenedores native-code-test-* que se borran al acabar
+# Docker real, con contenedores native-code-test-* que se borran al acabar.
+# Construye la imagen del driver fijado si falta y cubre también
+# desktop_start / desktop_stop / desktop_restart y el rechazo en compartido ocupado.
 cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core \
   --profile native-dev --lib desktops::real -- --ignored --nocapture
 ```

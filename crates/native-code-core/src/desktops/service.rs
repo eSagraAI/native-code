@@ -12,7 +12,7 @@ use crate::computer::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -135,8 +135,12 @@ struct Snapshot {
 /// What this process knows about one container besides Docker's own state.
 pub(super) struct Desk {
     pub queue: ScreenQueue,
-    sessions: Mutex<HashSet<i64>>,
+    /// Active turns attached to this desktop, by session id, with their Bot label.
+    sessions: Mutex<HashMap<i64, String>>,
     used: Mutex<Instant>,
+    touched: AtomicBool,
+    /// Why the desktop was last stopped in this app session.
+    last_stop: Mutex<Option<String>>,
     /// Someone else's apps may still be open (first use in this process).
     pub inherited: AtomicBool,
     /// One create/start/stop at a time.
@@ -149,16 +153,61 @@ impl Desk {
             queue: ScreenQueue::default(),
             sessions: Mutex::default(),
             used: Mutex::new(Instant::now()),
+            touched: AtomicBool::new(false),
+            last_stop: Mutex::default(),
             inherited: AtomicBool::new(true),
             operation: Mutex::default(),
         }
     }
     pub fn touch(&self) {
         *lock(&self.used) = Instant::now();
+        self.touched.store(true, Ordering::Release);
     }
     fn active(&self) -> usize {
         lock(&self.sessions).len()
     }
+    /// Labels of other active turns attached to this container besides `session`.
+    /// Queue labels are richer ("ADA on the shared desktop"); skip a plain Bot
+    /// label already covered by one of them.
+    pub(super) fn others_using(&self, session: i64) -> Vec<String> {
+        let mut others = self.queue.others(session);
+        for (_, label) in lock(&self.sessions)
+            .iter()
+            .filter(|(id, _)| **id != session)
+        {
+            let covered = others.iter().any(|existing| {
+                existing == label
+                    || existing.starts_with(&format!("{label}'s "))
+                    || existing.starts_with(&format!("{label} on the "))
+            });
+            if !covered {
+                others.push(label.clone());
+            }
+        }
+        others
+    }
+    fn idle_secs(&self) -> u64 {
+        lock(&self.used).elapsed().as_secs()
+    }
+    fn last_used_secs(&self) -> Option<u64> {
+        self.touched
+            .load(Ordering::Acquire)
+            .then(|| self.idle_secs())
+    }
+    fn stop_reason(&self) -> Option<String> {
+        lock(&self.last_stop).clone()
+    }
+    fn set_stop_reason(&self, reason: Option<&str>) {
+        *lock(&self.last_stop) = reason.map(str::to_owned);
+    }
+}
+
+/// Result of stopping a Bot desktop through the agent's `desktop_stop`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum StopOutcome {
+    Stopped,
+    AlreadyStopped(String),
+    Missing,
 }
 
 struct Viewer {
@@ -464,7 +513,9 @@ impl DesktopService {
 
     pub fn readiness(&self) -> DockerReadiness {
         let snapshot = lock(&self.snapshot);
-        if snapshot.at.is_none() {
+        // Stale knowledge must not decide a turn's fallback: treat it as
+        // unknown and refresh on the first call that actually needs a desktop.
+        if snapshot.at.is_none_or(|at| at.elapsed() >= STALE) {
             return DockerReadiness::Unknown;
         }
         if let Some(problem) = snapshot.engine.problem() {
@@ -487,6 +538,26 @@ impl DesktopService {
             .collect();
         running.len() >= self.config().max_private as usize
             && !running.iter().any(|container| container.name == own)
+    }
+
+    /// Refreshes Docker now when the cached view is stale or was never read.
+    /// Called before choosing a destination or managing power, never by status.
+    pub fn refresh_if_stale(&self) {
+        let fresh = lock(&self.snapshot)
+            .at
+            .is_some_and(|at| at.elapsed() < STALE);
+        if !fresh {
+            self.refresh();
+        }
+    }
+
+    /// Number of private containers currently up, from the cached snapshot.
+    pub(super) fn running_private(&self) -> usize {
+        lock(&self.snapshot)
+            .containers
+            .iter()
+            .filter(|container| container.kind == "private" && container.state.is_up())
+            .count()
     }
 
     // ---- image ----
@@ -734,7 +805,7 @@ impl DesktopService {
         let outdated = current
             .as_ref()
             .is_some_and(|c| c.spec != self.spec_of(kind, bot_label));
-        let in_use = lock(&desk.sessions).iter().any(|id| Some(*id) != session);
+        let in_use = lock(&desk.sessions).keys().any(|id| Some(*id) != session);
         if healthy && (!outdated || in_use) {
             return Ok(seat);
         }
@@ -769,6 +840,7 @@ impl DesktopService {
                     Duration::from_secs(40),
                 )
                 .map_err(|e| format!("Cannot start the desktop: {e}"))?;
+                desk.set_stop_reason(None);
             }
             Some(ContainerState::Unhealthy | ContainerState::Other) => {
                 self.stop_drivers(&seat.container);
@@ -784,6 +856,9 @@ impl DesktopService {
             Some(_) => {}
         }
         let result = self.wait_ready(&seat.container);
+        if result.is_ok() {
+            desk.set_stop_reason(None);
+        }
         self.refresh();
         result.map(|()| seat)
     }
@@ -821,10 +896,15 @@ impl DesktopService {
             .unwrap_or_default()
     }
 
-    /// Runs one management command on a desktop this app created.
-    fn manage(&self, name: &str, args: &[&str], what: &str) -> Result<(), String> {
-        let desk = self.desk(name);
-        let _one = lock(&desk.operation);
+    /// Runs one management command on a desktop this app created. The caller
+    /// holds `desk.operation`.
+    fn manage_locked(
+        &self,
+        desk: &Desk,
+        name: &str,
+        args: &[&str],
+        what: &str,
+    ) -> Result<(), String> {
         if self.owned(name)?.is_none() {
             return Err("That desktop does not exist.".into());
         }
@@ -835,10 +915,86 @@ impl DesktopService {
             .map_err(|e| format!("Cannot {what} the desktop: {e}"))
     }
 
+    /// Runs one management command on a desktop this app created.
+    fn manage(&self, name: &str, args: &[&str], what: &str) -> Result<(), String> {
+        let desk = self.desk(name);
+        let _one = lock(&desk.operation);
+        self.manage_locked(&desk, name, args, what)
+    }
+
     pub fn stop(&self, name: &str) -> Result<(), String> {
+        self.stop_with_reason(name, "stopped on request")
+    }
+
+    fn stop_with_reason(&self, name: &str, reason: &str) -> Result<(), String> {
         let result = self.manage(name, &["stop", "-t", "5", name], "stop");
+        if result.is_ok() {
+            self.desk(name).set_stop_reason(Some(reason));
+        }
         self.refresh();
         result
+    }
+
+    /// Stops the turn's Bot desktop if nobody else is using it. Keeps all data
+    /// (browser profile volume and Bot folder); ownership is enforced.
+    pub(super) fn stop_for_turn(&self, seat: &Seat, session: i64) -> Result<StopOutcome, String> {
+        let desk = self.desk(&seat.container);
+        let _one = lock(&desk.operation);
+        let others = desk.others_using(session);
+        if !others.is_empty() {
+            return Err(format!(
+                "Cannot stop {}: it is in use by {}. Nothing was stopped.",
+                seat.target.label(),
+                others.join(", ")
+            ));
+        }
+        let Some(container) = self.owned(&seat.container)? else {
+            return Ok(StopOutcome::Missing);
+        };
+        if !container.state.is_up() {
+            return Ok(StopOutcome::AlreadyStopped(container.detail));
+        }
+        self.manage_locked(
+            &desk,
+            &seat.container,
+            &["stop", "-t", "5", &seat.container],
+            "stop",
+        )?;
+        desk.set_stop_reason(Some("stopped with desktop_stop"));
+        self.refresh();
+        Ok(StopOutcome::Stopped)
+    }
+
+    /// Restarts the turn's Bot desktop if nobody else is using it. Keeps data
+    /// and enforces ownership; fails when the container does not exist yet.
+    pub(super) fn restart_for_turn(&self, seat: &Seat, session: i64) -> Result<(), String> {
+        let desk = self.desk(&seat.container);
+        let _one = lock(&desk.operation);
+        let others = desk.others_using(session);
+        if !others.is_empty() {
+            return Err(format!(
+                "Cannot restart {}: it is in use by {}. Nothing was restarted.",
+                seat.target.label(),
+                others.join(", ")
+            ));
+        }
+        if self.owned(&seat.container)?.is_none() {
+            return Err(format!(
+                "The {} does not exist yet; use desktop_start first.",
+                seat.target.label()
+            ));
+        }
+        self.manage_locked(
+            &desk,
+            &seat.container,
+            &["restart", "-t", "5", &seat.container],
+            "restart",
+        )?;
+        self.wait_ready(&seat.container)?;
+        desk.touch();
+        desk.set_stop_reason(None);
+        self.refresh();
+        Ok(())
     }
 
     pub fn restart(&self, name: &str) -> Result<(), String> {
@@ -846,6 +1002,9 @@ impl DesktopService {
             .manage(name, &["restart", "-t", "5", name], "restart")
             .and_then(|()| self.wait_ready(name));
         self.desk(name).touch();
+        if result.is_ok() {
+            self.desk(name).set_stop_reason(None);
+        }
         self.refresh();
         result
     }
@@ -1068,9 +1227,9 @@ impl DesktopService {
 
     // ---- turns ----
 
-    pub(super) fn attach(&self, container: &str, session: i64) {
+    pub(super) fn attach(&self, container: &str, session: i64, label: &str) {
         let desk = self.desk(container);
-        lock(&desk.sessions).insert(session);
+        lock(&desk.sessions).insert(session, label.to_owned());
         desk.touch();
         self.ping();
     }
@@ -1081,6 +1240,23 @@ impl DesktopService {
         lock(&desk.sessions).remove(&session);
         desk.touch();
         self.ping();
+    }
+
+    /// What this process knows about a container without calling Docker.
+    pub(super) fn cached_state(&self, name: &str) -> Option<Container> {
+        lock(&self.snapshot)
+            .containers
+            .iter()
+            .find(|container| container.name == name)
+            .cloned()
+    }
+
+    pub(super) fn last_used_secs(&self, name: &str) -> Option<u64> {
+        self.desk(name).last_used_secs()
+    }
+
+    pub(super) fn stop_reason(&self, name: &str) -> Option<String> {
+        self.desk(name).stop_reason()
     }
 
     /// One picture of a running desktop for the Bot's card. Never starts one.
@@ -1151,11 +1327,15 @@ impl DesktopService {
             .filter(|container| container.state.is_up())
             .map(|container| container.name.clone())
             .collect();
+        let reason = format!(
+            "stopped after {} min without use",
+            (limit.as_secs() / 60).max(1)
+        );
         up.into_iter()
             .filter(|name| {
                 let desk = self.desk(name);
                 let idle = lock(&desk.used).elapsed() >= limit;
-                desk.active() == 0 && idle && self.stop(name).is_ok()
+                desk.active() == 0 && idle && self.stop_with_reason(name, &reason).is_ok()
             })
             .collect()
     }
@@ -1179,6 +1359,9 @@ impl DesktopService {
             .map(|container| container.name.clone())
             .collect();
         if !up.is_empty() {
+            for name in &up {
+                self.desk(name).set_stop_reason(Some("Native Code closed"));
+            }
             let mut args = vec!["stop", "-t", "5"];
             args.extend(up.iter().map(String::as_str));
             self.runner.detach(&args);

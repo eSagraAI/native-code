@@ -142,10 +142,19 @@ fn a_real_engine_runs_private_and_shared_desktops() {
     );
     let note = rig._root.path().join("private/ada/note.txt");
     assert_eq!(
-        std::fs::read_to_string(note).unwrap().trim(),
+        std::fs::read_to_string(&note).unwrap().trim(),
         "from-the-desktop",
         "its folder is on this computer"
     );
+    let status = call(&ada, "desktop_status", json!({}));
+    for needle in [
+        "power: running",
+        "last used:",
+        "idle limit:",
+        "private desktops: 1 of 3 running",
+    ] {
+        assert!(status.contains(needle), "missing {needle:?} in {status}");
+    }
     std::thread::sleep(Duration::from_secs(1));
     let frame = service.thumbnail(&name).unwrap();
     let (w, h) = (frame.width as usize, frame.height as usize);
@@ -178,6 +187,49 @@ fn a_real_engine_runs_private_and_shared_desktops() {
     let mut head = [0; 64];
     let read = stream.read(&mut head).unwrap();
     assert!(String::from_utf8_lossy(&head[..read]).contains("200"));
+
+    // Agent power tools: stop keeps the volume and the folder, start resumes,
+    // restart keeps the data across the restart.
+    let stopped = call(&ada, "desktop_stop", json!({}));
+    assert!(stopped.contains("Stopped the private desktop"), "{stopped}");
+    assert_eq!(
+        service.refresh().find(&name).unwrap().state,
+        ContainerState::Stopped
+    );
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap().trim(),
+        "from-the-desktop",
+        "desktop_stop keeps the Bot's folder"
+    );
+    let stopped_status = call(&ada, "desktop_status", json!({}));
+    assert!(
+        stopped_status.contains("power: stopped"),
+        "{stopped_status}"
+    );
+    assert!(
+        stopped_status.contains("stopped with desktop_stop"),
+        "{stopped_status}"
+    );
+    let started = call(&ada, "desktop_start", json!({}));
+    assert!(started.contains("running"), "{started}");
+    let restarted = call(&ada, "desktop_restart", json!({}));
+    assert!(
+        restarted.contains("Restarted the private desktop"),
+        "{restarted}"
+    );
+    let inside = call(&ada, "desktop_exec", json!({"command": "cat note.txt"}));
+    assert_eq!(
+        inside.trim(),
+        "from-the-desktop",
+        "desktop_stop and desktop_restart keep /workspace data"
+    );
+    let stopped_again = call(&ada, "desktop_stop", json!({}));
+    assert!(
+        stopped_again.contains("Stopped the private desktop"),
+        "{stopped_again}"
+    );
+    let already = call(&ada, "desktop_stop", json!({}));
+    assert!(already.contains("already stopped"), "{already}");
     ada.end();
 
     // The home survives a stop; the turn starts it again.
@@ -196,6 +248,25 @@ fn a_real_engine_runs_private_and_shared_desktops() {
     assert!(busy.contains("in use by ADA"), "{busy}");
     let shell = call(&bob, "desktop_exec", json!({"command": "pwd"}));
     assert!(shell.contains("/workspace/bob"), "{shell}");
+    // Shared power tools refuse while another Bot uses the screen, naming who.
+    let busy_stop = bob.handle("desktop_stop", &json!({})).unwrap_err();
+    assert!(
+        busy_stop.contains("in use by") && busy_stop.contains("ADA"),
+        "{busy_stop}"
+    );
+    let busy_restart = bob.handle("desktop_restart", &json!({})).unwrap_err();
+    assert!(
+        busy_restart.contains("in use by") && busy_restart.contains("ADA"),
+        "{busy_restart}"
+    );
+    assert_eq!(
+        service
+            .refresh()
+            .find(&service.container_name(DesktopTarget::Shared, ""))
+            .unwrap()
+            .state,
+        ContainerState::Running
+    );
     ada.end();
     let started = Instant::now();
     let windows = call(&bob, "computer_windows", json!({}));
@@ -203,6 +274,24 @@ fn a_real_engine_runs_private_and_shared_desktops() {
     assert!(!windows.contains("Ada secret"), "{windows}");
     let page = open_page(&bob, "Bob page");
     assert!(!page.contains("Ada secret"), "{page}");
+    // Restart/stop on the shared desktop work while this Bot is its only user.
+    let stopped = call(&bob, "desktop_stop", json!({}));
+    assert!(stopped.contains("Stopped the shared desktop"), "{stopped}");
+    assert_eq!(
+        service
+            .refresh()
+            .find(&service.container_name(DesktopTarget::Shared, ""))
+            .unwrap()
+            .state,
+        ContainerState::Stopped
+    );
+    let started = call(&bob, "desktop_start", json!({}));
+    assert!(started.contains("running"), "{started}");
+    let restarted = call(&bob, "desktop_restart", json!({}));
+    assert!(
+        restarted.contains("Restarted the shared desktop"),
+        "{restarted}"
+    );
     bob.end();
 
     let shared = service.container_name(DesktopTarget::Shared, "");

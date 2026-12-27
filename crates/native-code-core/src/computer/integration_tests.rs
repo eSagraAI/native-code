@@ -1,6 +1,6 @@
 //! Real Windows integration test for Computer Use. Skipped when no supported
 //! Cua Driver is installed; set NATIVE_CODE_TEST_CUA_DRIVER to a supported
-//! release binary (pinned 0.81.1) to force it in local verification.
+//! release binary (pinned 0.87.0) to force it in local verification.
 use super::driver;
 use super::{ComputerConfig, ComputerService};
 use regex::Regex;
@@ -47,9 +47,10 @@ mod win {
         }
     }
     /// Restores the pre-launch foreground when packaged-app activation races
-    /// the driver's best-effort focus restore (observed on both 0.76.3 and
-    /// 0.81.1 when Notepad starts slowly). Test setup only: the background
-    /// workflow below is then asserted against the real prior foreground.
+    /// the driver's best-effort focus restore (observed on earlier releases
+    /// and still possible when Notepad starts slowly). Test setup only: the
+    /// background workflow below is then asserted against the real prior
+    /// foreground.
     pub fn restore_foreground(window: isize) {
         const VK_NONAME: u8 = 0xFC;
         const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -144,9 +145,9 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
     };
 
     // Launch hidden. Packaged Store apps (Notepad) can still race the
-    // driver's best-effort focus restore on slow cold starts (observed on
-    // both 0.76.3 and 0.81.1); restore the user's prior foreground as test
-    // setup before asserting the background-only workflow below.
+    // driver's best-effort focus restore on slow cold starts; restore the
+    // user's prior foreground as test setup before asserting the
+    // background-only workflow below.
     let launch = service
         .execute_tool(7, "computer_launch", &json!({"name": "Notepad"}))
         .unwrap_or_else(|error| panic!("cannot launch Notepad: {error}"));
@@ -212,6 +213,19 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
     if let Some(before) = baseline {
         assert_untouched(before, "background snapshot");
     }
+
+    // Zoom runs locally over a fresh display-only capture in 0.87.0 (the
+    // driver retired `zoom`) and must keep the snapshot tokens valid.
+    let zoomed = service
+        .execute_tool(
+            7,
+            "computer_zoom",
+            &json!({"pid": pid, "windowId": window_id, "x1": 0, "y1": 0, "x2": 200, "y2": 120}),
+        )
+        .unwrap_or_else(|error| panic!("computer_zoom failed: {error}"));
+    assert!(zoomed.text.contains("Zoom:"), "{}", zoomed.text);
+    assert_eq!(zoomed.images.len(), 1, "zoom should attach a JPEG");
+    assert_eq!(zoomed.images[0].mime, "image/jpeg");
 
     // Type into the UIA Document element (background ValuePattern).
     let document_row = Regex::new(r"\[(\d+)\] Document")
@@ -327,7 +341,7 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
         }
     }
 
-    // Fresh snapshot for background press_key, run_steps and verify_state.
+    // Fresh snapshot for background press_key, run_steps and verify.
     let tool_snapshot = service
         .execute_tool(
             7,
@@ -345,6 +359,40 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
         .captures(&tool_snapshot.text)
         .map(|caps| format!("{tool_snapshot_id}:{}", &caps[1]))
         .expect("Notepad Document row for background keys");
+
+    // The agent cursor overlay moves inside the window without touching the
+    // real pointer (0.86+ maps this to `hover`).
+    let hovered = service
+        .execute_tool(7, "computer_move_cursor", &json!({"x": 40, "y": 40}))
+        .unwrap_or_else(|error| panic!("background move_cursor failed: {error}"));
+    assert!(
+        hovered.text.contains("Agent cursor") || hovered.text.contains("effect="),
+        "{}",
+        hovered.text
+    );
+    if let Some(before) = baseline {
+        assert_untouched(before, "background move_cursor");
+    }
+
+    // A modifier chord is refused in the background with an actionable hint
+    // (0.82+ sends chords as press_key + modifiers).
+    let chord = service
+        .execute_tool(
+            7,
+            "computer_press_key",
+            &json!({
+                "pid": pid,
+                "windowId": window_id,
+                "elementToken": tool_document_token,
+                "key": "a",
+                "modifiers": ["ctrl"]
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        chord.to_lowercase().contains("background"),
+        "unexpected chord error: {chord}"
+    );
 
     // Background press_key posts the key without fronting the window.
     let pressed = service
@@ -371,6 +419,8 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
     }
 
     // Background computer_steps batches type_text + press_key in one call.
+    // 0.82+ retired double_click/right_click/hotkey/move_cursor as step names;
+    // Native Code translates them into click/press_key/hover arguments.
     let steps = service
         .execute_tool(
             7,
@@ -400,7 +450,8 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
         assert_untouched(before, "background steps");
     }
 
-    // computer_verify proves a window and a trusted UIA element deterministically.
+    // computer_verify proves a window and a trusted UIA element deterministically
+    // (evaluated by Native Code over a fresh elements read since 0.87.0).
     let verified = service
         .execute_tool(
             7,
@@ -446,6 +497,28 @@ fn real_driver_background_workflow_preserves_focus_and_streams_preview() {
     if let Some(before) = baseline {
         assert_untouched(before, "background steps readback");
     }
+
+    // Legacy step names are translated for 0.87.0 instead of failing as
+    // unknown batch tools.
+    let translated = service
+        .execute_tool(
+            7,
+            "computer_steps",
+            &json!({
+                "pid": pid,
+                "windowId": window_id,
+                "steps": [
+                    {"tool": "move_cursor", "args": {"x": 20, "y": 20}}
+                ]
+            }),
+        )
+        .unwrap_or_else(|error| panic!("translated computer_steps failed: {error}"));
+    assert!(
+        translated.text.contains("run_steps: executed=1")
+            && translated.text.contains("1/1 steps ok"),
+        "{}",
+        translated.text
+    );
 
     // Background-only guard refuses foreground delivery before touching the driver.
     let refused = service

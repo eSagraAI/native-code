@@ -39,4 +39,12 @@ until [ -S "$run.sock" ]; do
   fi
   sleep 0.1
 done
-"$driver" mcp --socket "$run.sock"
+# Since 0.82.0 the default MCP surface only lists the packed tools. Native
+# Code maps its curated computer_* tools onto the individual ones, so the
+# bridge asks for the full registry explicitly (no-op for older drivers).
+# No exec: the EXIT trap must stay alive to stop the per-session daemon.
+if "$driver" mcp --help 2>/dev/null | grep -q -- '--legacy-mcp'; then
+  "$driver" mcp --socket "$run.sock" --legacy-mcp
+else
+  "$driver" mcp --socket "$run.sock"
+fi

@@ -9,6 +9,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Control de energía de los escritorios de Bot** ([`docs/BOT_DESKTOPS.md`](docs/BOT_DESKTOPS.md)):
+  nuevas tools `desktop_start`, `desktop_stop` y `desktop_restart`, idempotentes
+  y guiadas por el `Workplace`/política del turno (privado → compartido → este
+  PC solo si está permitido por Bot). `desktop_stop` y `desktop_restart`
+  conservan `/home/cua` y `/workspace/<bot>`, se niegan si otra sesión/Bot usa el
+  escritorio compartido indicando quién es, y **nunca tocan este PC**. En turnos
+  con host (`This PC`) `desktop_stop`/`desktop_restart` fallan y `desktop_start`
+  informa de que no hay nada que arrancar. `desktop_status` amplía su salida con
+  estado de energía, último uso, cola/posición, límites de inactividad y de
+  privados y motivo si está parado, sin arrancar nada. Las tres tools quedan
+  auditadas en `audit.jsonl` (también los rechazos) y expuestas por
+  `computer_bridge` (MCP/CLI), guías e instrucciones.
+- **Automatic más fiable y explicativo** ([`docs/BOT_DESKTOPS.md`](docs/BOT_DESKTOPS.md)):
+  el router refresca el estado de Docker cuando la caché está obsoleta (sin
+  decidir el fallback con datos viejos), respeta el límite de privados
+  (`private_full`) y explica en notas por qué falta destino (`HOST_NOT_ALLOWED`,
+  `HOST_DISABLED`, `HOST_UNATTENDED`, `PRIVATE_FULL`). Las notas que no explican
+  el destino elegido ya no ensucian la primera respuesta cuando Automatic usa un
+  escritorio Docker.
 - **Rastro de los cuelgues en Windows y Linux** ([`docs/LOGS.md`](docs/LOGS.md)):
   el log indica cuándo deja de responder la interfaz, cuánto dura y qué esperó
   más de 250 ms por la base de datos.
@@ -35,6 +54,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Cua Driver 0.87.0** ([`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md)):
+  pin subido de 0.81.1 a la última release `cua-driver-rs-v0.87.0` (ZIP
+  `5a0ceb79…`, `cua-driver.exe` `4b90fd6b…`, `git_sha 58fd2cf726de`; hashes
+  Linux x86_64/arm64 actualizados en la imagen `native-code-cua:0.87.0-*`).
+  Adaptado al contrato nuevo sin perder tools de Native Code: arranque con
+  `--legacy-mcp` desde 0.82.0 (la superficie packed por defecto solo lista
+  `apps`/`computer`/`browser`), `computer_press_key` con `press_key` +
+  `modifiers` (retirado `hotkey`), `computer_move_cursor` sobre `hover`,
+  `computer_verify` evaluado en Native Code sobre `get_window_state`
+  (`elements`) y `computer_zoom` recortado localmente en JPEG (captura
+  display-only que no invalida tokens), y `computer_steps` traduce
+  `double_click`/`right_click`/`hotkey`/`move_cursor` al `run_steps` exacto de
+  0.87.0 (sin búsqueda por rol/nombre ni `wait_for`/`expect`). Manifiesto
+  `bounded` actualizado al registro vigente (las tools retiradas impiden cargarlo
+  en 0.87.0), `doctor --json` y `tools/list` verificados con el binario real.
 - **Needs you y plan rediseñados**: la bandeja muestra lista agrupada con
   estado seleccionado, detalle con contexto y acciones con sus atajos; el plan
   sobre el compositor muestra progreso, paso actual, secciones plegables y
@@ -65,6 +99,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Computer Use: fricciones al día con Cua Driver 0.87.0**
+  ([`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md)): mensajes de error y guía
+  alineados con los ajustes reales («Stay in the background» / «Full input»),
+  pistas accionables para `screenshot_context_missing`, `background_unavailable`
+  con el texto nuevo del driver y el contrato de `run_steps`; `computer_desktop`
+  admite `metadataOnly` y las capturas imprimen `revision` y `capture_id`. La
+  integración real en Windows con 0.87.0 y el escritorio Linux en Docker pasan
+  de nuevo, incluido el modo Bounded que fallaba con el manifiesto anterior.
 - **Actividad viva al hacer steering a un Bot** (`transcript.rs`): el grupo
   activo respeta el turno en curso y el prompt de steering deja de truncar los
   pasos; los pasos y el indicador de actividad siguen visibles mientras el Bot

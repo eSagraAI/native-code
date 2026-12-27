@@ -18,11 +18,11 @@ use std::{
 
 pub const BASE_IMAGE: &str =
     "trycua/xfce-cua@sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
-/// SHA-256 of the pinned release's Linux CLI archives, from its `SHA256SUMS`.
+/// SHA-256 of the pinned release's Linux CLI archives, from its `checksums.txt`.
 pub const DRIVER_SHA256_AMD64: &str =
-    "ae0f01fd89f91a85f9386071387bfb25a6c4e1e6466dae1e376b94d96cde8d27";
+    "cfa4e0088dd8d75933021a1335cbec99a426407a6001dcbfb1a716ba798eab64";
 pub const DRIVER_SHA256_ARM64: &str =
-    "62699d5277108fc980dfc6836c66471beb018bab1c968ed619369b95133da3e8";
+    "dd5edb532a7ce8b3697eb6ae3f4f3ef4cb17d09e2d13910e73fe57e2cb2ac409";
 pub const IMAGE_REPOSITORY: &str = "native-code-cua";
 
 pub const LABEL_DESKTOP: &str = "com.nativecode.desktop";
