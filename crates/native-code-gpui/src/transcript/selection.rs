@@ -503,7 +503,8 @@ impl TranscriptView {
         let (a, b) = if a < b { (a, b) } else { (b, a) };
         let mut parts = Vec::new();
         for row in self.rows.iter().filter(|row| {
-            row.key >= a.row
+            row.message < self.messages.len()
+                && row.key >= a.row
                 && row.key <= b.row
                 && self.messages[row.message].start == state.response
         }) {

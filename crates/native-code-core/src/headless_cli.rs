@@ -38,10 +38,6 @@ Usage:
   native-code stop <session> [--json] [--grant PATH]
   native-code export <session> [dir] [--format md|json|both] [--json] [--grant PATH]
   native-code automations run <id> [--wait] [--timeout SECONDS] [--json] [--grant PATH]
-  native-code thread-notes list <session> [--json] [--grant PATH]
-  native-code thread-notes add <session> <text> [--json] [--grant PATH]
-  native-code thread-notes update <session> <note-id> <text> [--json] [--grant PATH]
-  native-code thread-notes delete <session> <note-id> [--json] [--grant PATH]
   native-code inbox list [--kind approval|question|choice|secret] [--bot ID] [--session ID] [--limit N] [--json] [--grant PATH]
   native-code inbox allow|deny|dismiss <item-id> [--json] [--grant PATH]
   native-code inbox choose <item-id> <reply> [--json] [--grant PATH]
@@ -170,24 +166,6 @@ pub struct AutomationsRunOptions {
     pub grant: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadNotesOp {
-    List,
-    Add,
-    Update,
-    Delete,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ThreadNotesOptions {
-    pub op: ThreadNotesOp,
-    pub session: String,
-    pub id: Option<String>,
-    pub text: Option<String>,
-    pub json: bool,
-    pub grant: Option<PathBuf>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxOptions {
     /// `inbox.list` or `inbox.resolve`.
@@ -206,7 +184,6 @@ pub enum Command {
     Stop(StopOptions),
     Export(ExportOptions),
     AutomationsRun(AutomationsRunOptions),
-    ThreadNotes(ThreadNotesOptions),
     Inbox(InboxOptions),
     Help(String),
 }
@@ -221,7 +198,6 @@ impl Command {
             Self::Stop(options) => options.json,
             Self::Export(options) => options.json,
             Self::AutomationsRun(options) => options.json,
-            Self::ThreadNotes(options) => options.json,
             Self::Inbox(options) => options.json,
             Self::Help(_) => false,
         }
@@ -236,7 +212,6 @@ impl Command {
             Self::Stop(options) => options.grant.as_deref(),
             Self::Export(options) => options.grant.as_deref(),
             Self::AutomationsRun(options) => options.grant.as_deref(),
-            Self::ThreadNotes(options) => options.grant.as_deref(),
             Self::Inbox(options) => options.grant.as_deref(),
             Self::Help(_) => None,
         }
@@ -797,7 +772,6 @@ pub fn parse_command(command: &str, args: &[String]) -> Result<Command, Failure>
         "stop" => parse_stop(args),
         "export" => parse_export(args),
         "automations" => parse_automations(args),
-        "thread-notes" => parse_thread_notes(args),
         "inbox" => parse_inbox(args),
         _ => Err(usage(format!("Unknown headless command: {command}"))),
     }
@@ -963,137 +937,6 @@ fn inbox_text(value: &Value) -> String {
         lines.push(format!("{} more not shown", total - items.len() as u64));
     }
     lines.join("\n")
-}
-
-fn parse_thread_notes(args: &[String]) -> Result<Command, Failure> {
-    let mut op = None;
-    let mut session = None;
-    let mut id = None;
-    let mut text = None;
-    let mut json = false;
-    let mut grant = None;
-    let mut positionals = Vec::new();
-    let mut iter = args.iter();
-    while let Some(raw) = iter.next() {
-        if matches!(raw.as_str(), "--help" | "-h") {
-            return Ok(Command::Help(HELP.to_owned()));
-        }
-        if raw.starts_with("--") {
-            let (flag, inline) = split_long(raw);
-            match flag.as_str() {
-                "--json" => {
-                    no_value(&flag, inline)?;
-                    json = true;
-                }
-                "--grant" => {
-                    grant = Some(PathBuf::from(flag_value(&flag, inline, &mut iter)?));
-                }
-                "--session" => {
-                    session = Some(flag_value(&flag, inline, &mut iter)?);
-                }
-                "--id" => {
-                    id = Some(flag_value(&flag, inline, &mut iter)?);
-                }
-                "--text" => {
-                    text = Some(flag_value(&flag, inline, &mut iter)?);
-                }
-                _ => return Err(usage(format!("Unknown option: {raw}"))),
-            }
-        } else if op.is_none() {
-            op = Some(match raw.as_str() {
-                "list" => ThreadNotesOp::List,
-                "add" => ThreadNotesOp::Add,
-                "update" => ThreadNotesOp::Update,
-                "delete" => ThreadNotesOp::Delete,
-                other => {
-                    return Err(usage(format!(
-                        "Unknown thread-notes action: {other} (expected list, add, update or delete)"
-                    )));
-                }
-            });
-        } else if raw.starts_with('-') && raw.len() > 1 {
-            return Err(usage(format!("Unknown option: {raw}")));
-        } else {
-            positionals.push(raw.clone());
-        }
-    }
-    let op = op.ok_or_else(|| usage("thread-notes needs list, add, update or delete"))?;
-    let mut positionals = positionals.into_iter();
-    let take_text = |text: &mut Option<String>,
-                     positionals: &mut std::vec::IntoIter<String>|
-     -> Result<(), Failure> {
-        if text.is_none() {
-            let rest: Vec<String> = positionals.by_ref().collect();
-            if !rest.is_empty() {
-                *text = Some(rest.join(" "));
-            }
-        } else if positionals.next().is_some() {
-            return Err(usage("thread-notes takes a single text argument"));
-        }
-        Ok(())
-    };
-    match op {
-        ThreadNotesOp::List => {
-            if session.is_none() {
-                session = positionals.next();
-            }
-            if positionals.next().is_some() {
-                return Err(usage("thread-notes list takes a single session"));
-            }
-        }
-        ThreadNotesOp::Add => {
-            if session.is_none() {
-                session = positionals.next();
-            }
-            take_text(&mut text, &mut positionals)?;
-        }
-        ThreadNotesOp::Update => {
-            if session.is_none() {
-                session = positionals.next();
-            }
-            if id.is_none() {
-                id = positionals.next();
-            }
-            take_text(&mut text, &mut positionals)?;
-        }
-        ThreadNotesOp::Delete => {
-            if session.is_none() {
-                session = positionals.next();
-            }
-            if id.is_none() {
-                id = positionals.next();
-            }
-            if positionals.next().is_some() {
-                return Err(usage("thread-notes delete takes a session and a note id"));
-            }
-        }
-    }
-    let session = session
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| usage("thread-notes needs a session id (--session or positional)"))?;
-    if matches!(op, ThreadNotesOp::Add | ThreadNotesOp::Update) {
-        if let Some(value) = &text {
-            if value.trim().is_empty() {
-                return Err(usage("thread-notes needs non-empty text"));
-            }
-        } else {
-            return Err(usage("thread-notes needs note text"));
-        }
-    }
-    if matches!(op, ThreadNotesOp::Update | ThreadNotesOp::Delete) {
-        let note_id = id
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| usage("thread-notes needs a note id (--id or positional)"))?;
-        id = Some(note_id);
-    }
-    Ok(Command::ThreadNotes(ThreadNotesOptions {
-        op,
-        session,
-        id,
-        text,
-        json,
-        grant,
-    }))
 }
 
 fn classify_call_error(error: String) -> Failure {
@@ -1992,92 +1835,8 @@ fn execute_command(
         Command::Stop(options) => execute_stop(options, access),
         Command::Export(options) => execute_export(options, access),
         Command::AutomationsRun(options) => execute_automations_run(options, access, timing),
-        Command::ThreadNotes(options) => execute_thread_notes(options, access),
         Command::Inbox(options) => execute_inbox(options, access),
         Command::Help(help) => Ok((json!({"ok":true,"help":help}), help.clone())),
-    }
-}
-
-fn execute_thread_notes(
-    options: &ThreadNotesOptions,
-    access: &dyn Access,
-) -> Result<(Value, String), Failure> {
-    let session = session_value(&options.session);
-    let (action, input) = match options.op {
-        ThreadNotesOp::List => ("sessions.notes.list", json!({"sessionId": session})),
-        ThreadNotesOp::Add => (
-            "sessions.notes.add",
-            json!({"sessionId": session, "text": options.text.clone().unwrap_or_default()}),
-        ),
-        ThreadNotesOp::Update => (
-            "sessions.notes.update",
-            json!({
-                "sessionId": session,
-                "id": options.id.clone().unwrap_or_default(),
-                "text": options.text.clone().unwrap_or_default(),
-            }),
-        ),
-        ThreadNotesOp::Delete => (
-            "sessions.notes.delete",
-            json!({
-                "sessionId": session,
-                "id": options.id.clone().unwrap_or_default(),
-            }),
-        ),
-    };
-    let result = call(access, action, input)?;
-    let session_id = result.get("sessionId").cloned().unwrap_or(session);
-    let notes = result["notes"].as_array().cloned().unwrap_or_default();
-    match options.op {
-        ThreadNotesOp::List => {
-            let mut lines = Vec::new();
-            if notes.is_empty() {
-                lines.push("No thread notes.".to_owned());
-            } else {
-                lines.push(format!("Thread notes ({}):", notes.len()));
-                for note in &notes {
-                    lines.push(format!(
-                        "  {}  {}",
-                        id_label(&note["id"]),
-                        note["text"].as_str().unwrap_or_default()
-                    ));
-                }
-            }
-            Ok((
-                json!({"ok": true, "sessionId": session_id, "notes": notes}),
-                lines.join("\n"),
-            ))
-        }
-        ThreadNotesOp::Add | ThreadNotesOp::Update => {
-            let note = result["note"].clone();
-            let verb = if options.op == ThreadNotesOp::Add {
-                "Added"
-            } else {
-                "Updated"
-            };
-            let text = format!(
-                "{verb} thread note {}: {}",
-                id_label(&note["id"]),
-                note["text"].as_str().unwrap_or_default()
-            );
-            Ok((
-                json!({"ok": true, "sessionId": session_id, "note": note, "notes": notes}),
-                text,
-            ))
-        }
-        ThreadNotesOp::Delete => {
-            let id = result["id"].clone();
-            Ok((
-                json!({
-                    "ok": true,
-                    "sessionId": session_id,
-                    "deleted": true,
-                    "id": id,
-                    "notes": notes,
-                }),
-                format!("Deleted thread note {}.", id_label(&id)),
-            ))
-        }
     }
 }
 
@@ -3072,147 +2831,20 @@ mod tests {
     }
 
     #[test]
-    fn thread_notes_cli_lists_adds_updates_and_deletes() {
-        let Ok(Command::ThreadNotes(list)) = parse_command(
-            "thread-notes",
-            &["list".to_owned(), "7".to_owned(), "--json".to_owned()],
-        ) else {
-            panic!("thread-notes list should parse");
-        };
-        assert_eq!(list.op, ThreadNotesOp::List);
-        assert_eq!(list.session, "7");
-        assert!(list.json);
-
-        let Ok(Command::ThreadNotes(update)) = parse_command(
-            "thread-notes",
-            &[
-                "update".to_owned(),
-                "--session".to_owned(),
-                "7".to_owned(),
-                "--id".to_owned(),
-                "tnote-1".to_owned(),
-                "--text".to_owned(),
-                "Keep the API stable".to_owned(),
-                "--json".to_owned(),
-            ],
-        ) else {
-            panic!("thread-notes update should parse flags");
-        };
-        assert_eq!(update.op, ThreadNotesOp::Update);
-        assert_eq!(update.session, "7");
-        assert_eq!(update.id.as_deref(), Some("tnote-1"));
-        assert_eq!(update.text.as_deref(), Some("Keep the API stable"));
-
-        let Ok(Command::ThreadNotes(delete)) = parse_command(
-            "thread-notes",
-            &[
-                "delete".to_owned(),
-                "thread-uuid".to_owned(),
-                "tnote-2".to_owned(),
-            ],
-        ) else {
-            panic!("thread-notes delete should parse positionals");
-        };
-        assert_eq!(delete.op, ThreadNotesOp::Delete);
-        assert_eq!(delete.session, "thread-uuid");
-        assert_eq!(delete.id.as_deref(), Some("tnote-2"));
-
-        assert!(matches!(
-            parse_command("thread-notes", &["--help".to_owned()]),
-            Ok(Command::Help(_))
-        ));
-        assert!(parse_command("thread-notes", &["bogus".to_owned()]).is_err());
-        assert!(parse_command("thread-notes", &["add".to_owned(), "7".to_owned()]).is_err());
-        assert!(parse_command(
-            "thread-notes",
-            &["delete".to_owned(), "7".to_owned(), "tnote-1".to_owned()]
-        )
-        .is_ok());
-        assert!(parse_command(
-            "thread-notes",
-            &[
-                "update".to_owned(),
-                "7".to_owned(),
-                "--text".to_owned(),
-                "x".to_owned()
-            ]
-        )
-        .is_err());
-
-        let mock = MockAccess::handler(|action, input| {
-            assert_eq!(action, "sessions.notes.list");
-            assert_eq!(input, &json!({"sessionId": 7}));
-            Ok(json!({"sessionId": 7, "notes": [{"id": "tnote-1", "text": "Keep the API stable"}]}))
-        });
-        let runner = run_mock(mock, "thread-notes", &["list", "7", "--json"]);
-        assert_eq!(runner.code, EXIT_OK, "{}", runner.stderr);
+    fn removed_thread_notes_command_is_unknown() {
+        assert!(parse_command("thread-notes", &["list".to_owned(), "7".to_owned()]).is_err());
+        assert!(!HELP.contains("thread-notes"));
+        // Any bridge call returns an unavailable error (exit 4); usage (2)
+        // proves the parse rejects the command before connecting.
+        let mock = MockAccess::handler(|action, _| Err(format!("unexpected call: {action}")));
+        let runner = run_mock(mock.clone(), "thread-notes", &["list", "7", "--json"]);
+        assert_eq!(runner.code, EXIT_USAGE);
         let value = parse_json(&runner.stdout);
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["notes"][0]["id"], "tnote-1");
-
-        let mock = MockAccess::handler(|action, input| {
-            assert_eq!(action, "sessions.notes.add");
-            assert_eq!(input, &json!({"sessionId": 7, "text": "Keep API stable"}));
-            Ok(json!({
-                "sessionId": 7,
-                "note": {"id": "tnote-1", "text": "Keep API stable"},
-                "notes": [{"id": "tnote-1", "text": "Keep API stable"}],
-            }))
-        });
-        let runner = run_mock(
-            mock,
-            "thread-notes",
-            &["add", "7", "Keep API stable", "--json"],
-        );
-        assert_eq!(runner.code, EXIT_OK, "{}", runner.stderr);
-        let value = parse_json(&runner.stdout);
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["note"]["id"], "tnote-1");
-
-        let mock = MockAccess::handler(|action, input| {
-            assert_eq!(action, "sessions.notes.update");
-            assert_eq!(
-                input,
-                &json!({"sessionId": 7, "id": "tnote-1", "text": "Keep API documented"})
-            );
-            Ok(json!({
-                "sessionId": 7,
-                "note": {"id": "tnote-1", "text": "Keep API documented"},
-                "notes": [{"id": "tnote-1", "text": "Keep API documented"}],
-            }))
-        });
-        let runner = run_mock(
-            mock,
-            "thread-notes",
-            &[
-                "update",
-                "--session",
-                "7",
-                "--id",
-                "tnote-1",
-                "--text",
-                "Keep API documented",
-                "--json",
-            ],
-        );
-        assert_eq!(runner.code, EXIT_OK, "{}", runner.stderr);
-        let value = parse_json(&runner.stdout);
-        assert_eq!(value["note"]["text"], "Keep API documented");
-
-        let mock = MockAccess::handler(|action, input| {
-            assert_eq!(action, "sessions.notes.delete");
-            assert_eq!(input, &json!({"sessionId": "thread-uuid", "id": "tnote-2"}));
-            Ok(json!({"sessionId": 9, "deleted": true, "id": "tnote-2", "notes": []}))
-        });
-        let runner = run_mock(
-            mock,
-            "thread-notes",
-            &["delete", "thread-uuid", "tnote-2", "--json"],
-        );
-        assert_eq!(runner.code, EXIT_OK, "{}", runner.stderr);
-        let value = parse_json(&runner.stdout);
-        assert_eq!(value["deleted"], true);
-        assert_eq!(value["sessionId"], 9);
+        assert_eq!(value["ok"], false);
+        let runner = run_mock(mock, "thread-notes", &["list", "7"]);
+        assert_eq!(runner.code, EXIT_USAGE);
+        assert!(runner.stdout.is_empty());
+        assert!(!runner.stderr.is_empty());
     }
 
     #[test]

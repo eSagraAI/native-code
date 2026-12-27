@@ -10,10 +10,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.send" => "sessionId prompt project notifyOnComplete mode",
         "sessions.draft" => "sessionId prompt project",
         "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId project",
-        "sessions.notes.list" => "sessionId project",
-        "sessions.notes.add" => "sessionId text project",
-        "sessions.notes.update" => "sessionId id text project",
-        "sessions.notes.delete" => "sessionId id project",
         "worktrees.create" => "branch base existing project",
         "folders.move" => "sessionId folderId newFolderName project",
         "notes.list" => "limit offset",
@@ -192,23 +188,11 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         if matches!(
             action,
-            "memory.show_revision"
-                | "memory.diff"
-                | "memory.revert"
-                | "sessions.notes.update"
-                | "sessions.notes.delete"
+            "memory.show_revision" | "memory.diff" | "memory.revert"
         ) && key == "id"
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
             return Err(format!("{action} needs a non-empty string id"));
-        }
-        if matches!(action, "sessions.notes.add" | "sessions.notes.update") && key == "text" {
-            if value.as_str().is_none_or(|s| s.trim().is_empty()) {
-                return Err("text must contain 1–500 characters".into());
-            }
-            if value.as_str().is_some_and(|s| s.chars().count() > 500) {
-                return Err("text must contain 1–500 characters".into());
-            }
         }
         if ![
             "draft",
@@ -755,24 +739,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             return Err("id must be a to-do ID".into());
         }
     }
-    if action.starts_with("sessions.notes.") && input.get("sessionId").is_none() {
-        return Err(format!("{action} needs sessionId"));
-    }
     if matches!(
         action,
-        "memory.show_revision"
-            | "memory.diff"
-            | "memory.revert"
-            | "sessions.notes.update"
-            | "sessions.notes.delete"
+        "memory.show_revision" | "memory.diff" | "memory.revert"
     ) && input.get("id").is_none()
     {
         return Err(format!("{action} needs id"));
-    }
-    if matches!(action, "sessions.notes.add" | "sessions.notes.update")
-        && input.get("text").is_none()
-    {
-        return Err(format!("{action} needs text"));
     }
     Ok(())
 }
@@ -1523,7 +1495,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_memory_history_and_thread_notes_actions() {
+    fn validates_memory_history_actions() {
         assert!(validate("memory.history", &json!({})).is_ok());
         assert!(validate("memory.history", &json!({"topic": "ui", "limit": 5})).is_ok());
         assert!(validate("memory.history", &json!({"limit": "5"})).is_err());
@@ -1536,36 +1508,17 @@ mod tests {
         assert!(validate("memory.revert", &json!({})).is_err());
         assert!(validate("memory.diff", &json!({"id": "rev-1", "extra": true})).is_err());
 
-        assert!(validate("sessions.notes.list", &json!({"sessionId": 7})).is_ok());
-        assert!(validate("sessions.notes.list", &json!({"sessionId": "thread"})).is_ok());
-        assert!(validate("sessions.notes.list", &json!({"extra": true})).is_err());
-        assert!(validate(
+        // Thread notes were removed: their public actions are unknown now.
+        for action in [
+            "sessions.notes.list",
             "sessions.notes.add",
-            &json!({"sessionId": 7, "text": "Keep the API stable"})
-        )
-        .is_ok());
-        assert!(validate("sessions.notes.add", &json!({"sessionId": 7})).is_err());
-        assert!(validate("sessions.notes.add", &json!({"sessionId": 7, "text": "  "})).is_err());
-        assert!(validate(
-            "sessions.notes.add",
-            &json!({"sessionId": 7, "text": "x".repeat(501)})
-        )
-        .is_err());
-        assert!(validate(
             "sessions.notes.update",
-            &json!({"sessionId": 7, "id": "tnote-1", "text": "Updated"})
-        )
-        .is_ok());
-        assert!(validate(
-            "sessions.notes.update",
-            &json!({"sessionId": 7, "id": "", "text": "Updated"})
-        )
-        .is_err());
-        assert!(validate(
             "sessions.notes.delete",
-            &json!({"sessionId": 7, "id": "tnote-1"})
-        )
-        .is_ok());
-        assert!(validate("sessions.notes.delete", &json!({"sessionId": 7})).is_err());
+        ] {
+            assert!(
+                validate(action, &json!({"sessionId": 7})).is_err(),
+                "{action} must be rejected"
+            );
+        }
     }
 }

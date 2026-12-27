@@ -87,8 +87,8 @@ Campos relevantes de `Bot`:
   heartbeats y webhooks— y se puede renombrar y mover, pero nunca archivar.
   Cada hilo es una sesión independiente con su historial, `sessionId`, cursor
   de leídos y outbox propios; alma, memoria, diario, hábitos y ajustes del Bot
-  se comparten. Las notas (`sessions.notes.*`) siguen siendo de cada sesión y,
-  por tanto, de cada hilo. Las capacidades se resuelven hilo → Bot → global.
+  se comparten. Las notas por hilo (`sessions.notes.*`) se retiraron y sus
+  datos antiguos quedan inertes. Las capacidades se resuelven hilo → Bot → global.
   Un hilo nuevo hereda harness, modelo y permisos del chat principal (nunca
   más acceso) y arranca en el workspace persistente del Bot.
 - **Claves y sesiones**: la clave de chat en runtime es el id del Bot para el
@@ -222,7 +222,6 @@ Acciones disponibles:
 - `sessions.start {prompt, project?, harness?, model?, modelSettings?, effort?, runtimeMode?, title?, draft?, reveal?, workspaceMode?, worktreeBase?, worktreeCwd?, placement?, besideSessionId?, notifyOnComplete?}`
 - `sessions.send` / `sessions.draft` `{sessionId, prompt, project?, notifyOnComplete?, mode?}` (`mode`: `auto` por defecto, `steer` o `queue`; ver «Steering, cola y entrega»)
 - `sessions.stop` / `sessions.archive` / `sessions.delete` `{sessionId, project?}`
-- `sessions.notes.list {sessionId, project?}` / `sessions.notes.add {sessionId, text, project?}` / `sessions.notes.update {sessionId, id, text, project?}` / `sessions.notes.delete {sessionId, id, project?}` (notas fijadas de un hilo, independientes de la memoria del Bot)
 - `worktrees.list` / `worktrees.create`, `folders.list` / `folders.move`
 - `todos.*` (tablero de trabajo accionable), `notes.*` (compatibilidad)
 - `artifacts.list/read/write` (documentos y visuales)
@@ -414,6 +413,12 @@ el mismo modelo (`native_code_core::delivery`):
     `stopped` («Superseded by a newer steered message») y solo la vigente
     recibe la respuesta. Si el Bot está en un turno de usuario, otra sala o
     una delegación, el mensaje espera en cola.
+- **Actividad visible con steering**: cuando un mensaje se une al turno activo
+  antes de que el Bot hable, los pasos y el indicador de actividad del grupo
+  siguen contando tras el prompt unido; si el steering llega después de que el
+  Bot habló, abre su propio grupo y sigue mostrando sus pasos. El grupo vivo
+  solo se toma de prompts de la ejecución en curso, nunca de turnos en
+  historial.
 - **Permisos y límites**: un mensaje `unattended` (otra app/CLI externa) nunca
   se inyecta en un turno del usuario para no prestarle sus permisos; las
   delegaciones y salas conservan el ámbito de proyectos y capacidades del Bot
@@ -664,6 +669,28 @@ despliega; una sola nota queda como burbuja. Su aparición anima solo con
 motion activo (respetan reduced motion). En móvil se presentan como `notice`.
 Una nota al final no oculta las acciones de la respuesta del turno.
 
+**Trabajos en segundo plano**: cada tarea viva que el proveedor entrega al
+yield muestra una tarjeta `running-job-card-{id}` con spinner, comando y reloj;
+al llegar el aviso final, la tarjeta viva desaparece y el resultado queda en el
+chat como tarjeta `job-surface-{inicio}` (también en chats de Bot) con estado,
+frase, comando, aviso de fallo y detalle desplegable por clic, Enter o Espacio
+(comando completo, coincidencias y salida acotada con copia). Los informes
+intermedios reemplazados por uno posterior se ocultan; la bandeja «Running in
+background» sobre el composer sigue mostrando las tareas activas.
+
+**Hilos lanzados por un Bot**: `run_launches` pinta la tarjeta
+`bot-launch-card-{sessionId}` en cuanto el Bot abre el hilo, aunque el turno
+siga en streaming. La tarjeta anima entrada y cambio de estado (anillo, chip y
+barra de progreso viva; quieta con `reduce-motion`), conserva proyecto, modelo,
+harness, tiempo y error, y emite la acción `session` al pulsarla o con
+Enter/Espacio para abrir y seguir el hilo.
+
+Las interacciones con el usuario —`ask_user`, peticiones de Vault, aprobaciones
+y preguntas del proveedor, **Needs you** y el plan del hilo— comparten la
+tarjeta de cristal y los controles de `interaction_ui.rs`: foco visible,
+atajos mostrados (`A`/`S`/`D`, `Esc`, `Ctrl+Enter`), estados pendiente,
+respondido, error y cancelado, y `reduce-motion` sin spinners ni transiciones.
+
 La **tarjeta de actividad en vivo** (`bot-live-step-{turn}`) sigue el paso
 actual del turno del Bot a partir de los mismos eventos de tools del runtime
 («Leyendo…», «Ejecutando…» más ruta o comando si aplica), con los pasos y el
@@ -727,15 +754,10 @@ temas y `memory.revert`) deja una revisión inmutable en
 - **UI**: el panel de Memoria del Bot tiene pestañas **Facts** e **History**.
   History muestra fecha, acción, origen, archivo, entrada y líneas `-`/`+` de
   cada revisión, con botón **Revert** y confirmación modal antes de revertir.
-- **Notas por hilo**: independientes de esta memoria del Bot. Viven por
-  sesión (`thread-notes:<sessionId>` en los ajustes del store), se gestionan
-  con `sessions.notes.list/add/update/delete` (1–500 caracteres, máximo 50
-  notas, dedupe por texto normalizado, secretos redactados y tags de contexto
-  neutralizados), por la tool MCP `thread_notes_list`/`thread_notes_add` y por
-  `native-code thread-notes list|add|update|delete`. En el chat se muestran en
-  el panel monocromo plegable **Thread notes** (añadir/editar/eliminar) y, si
-  hay notas, viajan como bloque compacto `<thread_notes>` en cada turno del
-  hilo (también al retomarlo) con presupuesto acotado.
+- **Notas por hilo (retiradas)**: «Thread notes» se eliminó de la UI, de la
+  app/CLI (`sessions.notes.*`), de MCP (`thread_notes_*`) y del prompt del hilo
+  (ya no se inyecta `<thread_notes>`). Los ajustes antiguos
+  `thread-notes:<sessionId>` permanecen en disco sin usarse ni borrarse.
 
 ## Límites y costes
 
@@ -797,8 +819,7 @@ native-code app sessions.start --json '{"project":"/ruta/al/repo","title":"Revis
   incluyen los hilos ni carpetas del Bot: al importar, la plantilla crea un Bot
   con un único hilo principal.
 - La memoria, el alma y el diario son del Bot, no de cada hilo; lo específico
-  de un hilo son su sesión, su historial, sus notas (`sessions.notes.*`) y su
-  outbox.
+  de un hilo son su sesión, su historial y su outbox.
 
 
 ## Plantillas portables de Bots y equipos

@@ -2,18 +2,10 @@
 //! To-dos linked to the session, so checking one here updates the To-dos
 //! board and changes made in the board flow back through the change ping.
 use super::*;
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Hsla, Role, div, prelude::*, px, relative,
-};
+use gpui::{Animation, AnimationExt, AnyElement, Context, Role, div, prelude::*, px, relative};
 use native_code_core::session_plan::SessionPlanView;
 use native_code_core::todos::TodoStatus;
 use std::time::Duration;
-
-fn inverse_ink() -> Hsla {
-    let mut ink = shell_fill();
-    ink.a = 1.;
-    ink
-}
 
 const PLAN_ANIM: Duration = Duration::from_millis(220);
 
@@ -62,6 +54,7 @@ impl Conversation {
         }
         let (done, total) = plan.progress();
         let percent = plan.percent();
+        let complete = done == total;
         let current = plan
             .current_step()
             .map(|step| step.title.clone())
@@ -70,18 +63,27 @@ impl Conversation {
         let revision = self.plan_revision;
         let reduced = cx.reduce_motion();
         let sections = plan.sections();
-        let mut header = div()
+        let status_tone = if complete {
+            crate::status::State::Completed.tone()
+        } else {
+            picked_accent()
+        };
+        let top_row = div()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .child(icon("list-checks", 15.).text_color(content(0.72)))
+            .gap(px(10.))
+            .child(crate::interaction_ui::icon_tile(
+                "list-bullet",
+                status_tone,
+                28.,
+            ))
             .child(
                 div()
-                    .min_w_0()
+                    .min_w(px(0.))
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
+                    .gap(px(2.))
                     .child(
                         div()
                             .flex()
@@ -89,37 +91,35 @@ impl Conversation {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .line_height(px(17.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(content(0.95))
+                                    .min_w(px(0.))
+                                    .flex_1()
                                     .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.96))
                                     .child(plan.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(content(0.12))
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .text_size(px(10.))
-                                    .text_color(content(0.55))
-                                    .child(format!("{done}/{total}")),
-                            ),
+                            .child(crate::interaction_ui::pill(
+                                format!("{done}/{total}"),
+                                if complete {
+                                    crate::status::State::Completed.tone()
+                                } else {
+                                    content(0.6)
+                                },
+                            )),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .line_height(px(15.))
-                            .text_color(if done == total {
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(if complete {
                                 content(0.5)
                             } else {
-                                content(0.7)
+                                content(0.66)
                             })
                             .truncate()
-                            .child(if done == total {
+                            .child(if complete {
                                 "All steps complete".into()
                             } else {
                                 format!("Now: {current}")
@@ -137,14 +137,15 @@ impl Conversation {
                     } else {
                         "Collapse plan"
                     })
+                    .aria_expanded(!collapsed)
                     .tab_index(0)
                     .focus(crate::primitives::focus_ring)
                     .cursor_pointer()
-                    .size(px(24.))
+                    .size(px(26.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
+                    .rounded(px(7.))
                     .text_color(content(0.45))
                     .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
                     .child(icon(
@@ -158,28 +159,40 @@ impl Conversation {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.plan_collapsed = !this.plan_collapsed;
                         cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.plan_collapsed = !this.plan_collapsed;
+                            cx.notify();
+                        }
                     })),
             );
         let progress_fill = div()
             .id("session-plan-progress")
+            .debug_selector(|| "session-plan-progress".into())
             .h_full()
             .w(relative(percent as f32 / 100.))
             .rounded_full()
-            .bg(content(if done == total { 0.72 } else { 0.85 }));
+            .bg(if complete {
+                content(0.75)
+            } else {
+                picked_accent()
+            });
         let progress_fill = if reduced {
             progress_fill.into_any_element()
         } else {
             progress_fill
                 .with_animation(
                     ("session-plan-progress", revision),
-                    Animation::new(PLAN_ANIM),
-                    |d, t| d.opacity(0.55 + 0.45 * t),
+                    Animation::new(PLAN_ANIM).with_easing(crate::interaction_ui::ease_out),
+                    |d, t| d.opacity(0.6 + 0.4 * t),
                 )
                 .into_any_element()
         };
-        header = header.child(
+        let header = div().flex().flex_col().gap(px(8.)).child(top_row).child(
             div()
-                .h(px(3.))
+                .h(px(4.))
                 .w_full()
                 .rounded_full()
                 .overflow_hidden()
@@ -190,41 +203,50 @@ impl Conversation {
             .id("session-plan-card")
             .debug_selector(|| "session-plan-card".into())
             .mb(px(6.))
-            .px(px(11.))
-            .py(px(9.))
-            .rounded(px(12.))
+            .relative()
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(crate::interaction_ui::CARD_RADIUS))
             .border_1()
-            .border_color(content(0.1))
-            .bg(composer_fill())
+            .border_color(content(if complete { 0.08 } else { 0.11 }))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., if is_light() { 0.08 } else { 0.18 }),
+                offset: gpui::point(px(0.), px(6.)),
+                blur_radius: px(18.),
+                spread_radius: px(-8.),
+                inset: false,
+            }])
+            .occlude()
             .role(Role::Group)
             .aria_label(format!("Plan: {} ({done} of {total} done)", plan.title))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(9.))
+            .child(crate::interaction_ui::card_surface(
+                crate::interaction_ui::CARD_RADIUS,
+            ))
             .child(header)
             .when_some(self.plan_error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .text_size(px(10.5))
-                        .line_height(px(14.))
-                        .text_color(status_fail())
-                        .child(error),
-                )
+                d.child(crate::interaction_ui::error_line(
+                    "session-plan-error",
+                    error,
+                ))
             });
         if !collapsed {
             if !plan.explanation.trim().is_empty() {
                 card = card.child(
                     div()
-                        .text_size(px(11.))
-                        .line_height(px(15.5))
-                        .text_color(content(0.48))
+                        .text_size(px(11.5))
+                        .line_height(px(16.5))
+                        .text_color(content(0.52))
                         .line_clamp(2)
                         .child(plan.explanation.clone()),
                 );
             }
             let mut list = div()
                 .id("session-plan-steps")
-                .max_h(px(196.))
+                .debug_selector(|| "session-plan-steps".into())
+                .max_h(px(220.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -247,13 +269,13 @@ impl Conversation {
                             .tab_index(0)
                             .focus(crate::primitives::focus_ring)
                             .cursor_pointer()
-                            .mt(px(4.))
+                            .mt(px(5.))
                             .flex()
                             .items_center()
                             .gap(px(5.))
-                            .px(px(3.))
-                            .py(px(2.))
-                            .rounded_md()
+                            .px(px(4.))
+                            .py(px(3.))
+                            .rounded(px(6.))
                             .hover(|s| s.bg(content(0.05)))
                             .child(
                                 icon(
@@ -269,14 +291,14 @@ impl Conversation {
                             .child(
                                 div()
                                     .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(content(0.45))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.5))
                                     .child(section.unwrap_or_default()),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.))
-                                    .text_color(content(0.32))
+                                    .text_color(content(0.35))
                                     .child(format!("{done_here}/{count}")),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -304,7 +326,7 @@ impl Conversation {
                     let status_color = if done_step {
                         content(0.5)
                     } else if in_progress {
-                        content(0.9)
+                        picked_accent()
                     } else {
                         content(0.32)
                     };
@@ -316,11 +338,13 @@ impl Conversation {
                     let row = div()
                         .flex()
                         .items_start()
-                        .gap(px(8.))
-                        .px(px(3.))
-                        .py(px(3.))
-                        .rounded(px(7.))
-                        .when(in_progress, |d| d.bg(content(0.04)))
+                        .gap(px(9.))
+                        .px(px(6.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .when(in_progress, |d| {
+                            d.bg(content(0.045)).border_1().border_color(content(0.08))
+                        })
                         .child(
                             div()
                                 .id(SharedString::from(format!("plan-step-{}", step.id)))
@@ -336,21 +360,42 @@ impl Conversation {
                                 .focus(crate::primitives::focus_ring)
                                 .cursor_pointer()
                                 .mt(px(1.))
-                                .size(px(17.))
+                                .size(px(18.))
                                 .flex_shrink_0()
-                                .rounded(px(5.))
+                                .rounded(px(6.))
                                 .border_1()
-                                .border_color(content(if done_step { 0.38 } else { 0.12 }))
-                                .bg(content(if done_step { 0.86 } else { 0.02 }))
+                                .border_color(if done_step {
+                                    content(0.38)
+                                } else if in_progress {
+                                    picked_accent().opacity(0.5)
+                                } else {
+                                    content(0.14)
+                                })
+                                .bg(if done_step {
+                                    content(0.88)
+                                } else {
+                                    content(0.02)
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .hover(|s| s.bg(content(0.1)))
-                                .child(icon(status_icon, 11.).text_color(if done_step {
-                                    inverse_ink()
-                                } else {
-                                    status_color
-                                }))
+                                .when(in_progress && !reduced, |d| {
+                                    d.child(crate::session_mark::spinner(
+                                        SharedString::from(format!("plan-step-spin-{step_index}")),
+                                        crate::pulse::Rate::Half,
+                                    ))
+                                })
+                                .when(in_progress && reduced, |d| {
+                                    d.child(icon(status_icon, 11.).text_color(status_color))
+                                })
+                                .when(!in_progress, |d| {
+                                    d.child(icon(status_icon, 11.).text_color(if done_step {
+                                        crate::interaction_ui::inverse_ink()
+                                    } else {
+                                        status_color
+                                    }))
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_plan_step(id.clone(), !done_step, cx);
@@ -368,22 +413,23 @@ impl Conversation {
                         )
                         .child(
                             div()
-                                .min_w_0()
+                                .min_w(px(0.))
                                 .flex_1()
                                 .flex()
                                 .flex_col()
                                 .gap(px(1.))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.5))
+                                        .text_size(px(12.5))
+                                        .line_height(px(17.))
                                         .text_color(if done_step {
                                             content(0.45)
                                         } else if in_progress {
                                             content(0.98)
                                         } else {
-                                            content(0.78)
+                                            content(0.8)
                                         })
+                                        .when(done_step, |d| d.line_through())
                                         .child(step.title.clone()),
                                 )
                                 .when(!step.detail.trim().is_empty() && !done_step, |d| {
@@ -391,20 +437,13 @@ impl Conversation {
                                         div()
                                             .text_size(px(10.5))
                                             .line_height(px(14.))
-                                            .text_color(content(0.42))
+                                            .text_color(content(0.45))
                                             .child(step.detail.clone()),
                                     )
                                 }),
                         )
                         .when(in_progress, |d| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .mt(px(2.))
-                                    .text_size(px(10.))
-                                    .text_color(content(0.5))
-                                    .child("Now"),
-                            )
+                            d.child(crate::interaction_ui::pill("Now", picked_accent()))
                         });
                     list = list.child(row);
                 }
@@ -525,6 +564,19 @@ mod tests {
             })
             .unwrap();
         assert_eq!(plan.progress(), (1, 2));
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let progress = visual.debug_bounds("session-plan-progress").unwrap();
+        assert!(
+            progress.size.width > px(0.),
+            "the progress fill reflects completed steps"
+        );
+        // Collapsing hides the steps; expanding restores them in place.
+        click(visual, "session-plan-toggle");
+        assert!(visual.debug_bounds("session-plan-steps").is_none());
+        click(visual, "session-plan-toggle");
+        assert!(visual.debug_bounds("session-plan-steps").is_some());
 
         // A change from the To-dos board (or a tool) reloads the same panel.
         locked(&store)

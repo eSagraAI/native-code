@@ -5,11 +5,16 @@
 //! commands beside it, with its command and output behind the line. A note is
 //! text someone wrote, so it stays readable in place.
 use super::TranscriptView;
-use super::activity_row::{ActivityRow, Seat, field, pair, value};
+use super::activity_row::{field, pair, state_word, value};
+use super::tasks;
 use crate::status::{self, State};
 use crate::theme::*;
-use gpui::{AnyElement, Context, Div, Hsla, Role, div, prelude::*, px};
-use native_code_core::transcript::{Interjection, NoticeCard, NoticeKind, NoticeStatus};
+use gpui::{
+    AnyElement, Context, Div, Hsla, Role, SharedString, Transformation, div, percentage,
+    prelude::*, px,
+};
+use native_code_core::provider::BackgroundTask;
+use native_code_core::transcript::{Interjection, NoticeCard, NoticeStatus};
 
 /// Longest output shown expanded; older lines collapse into a counted notice.
 const MAX_DETAIL_LINES: usize = 80;
@@ -112,51 +117,299 @@ fn code_block(selector: String, failed: bool) -> Div {
 }
 
 impl TranscriptView {
-    /// `marked`: the row stands alone, so it carries the mark a phase's
-    /// header would otherwise give it.
+    /// A background job's report as a card of its own in the chat: status
+    /// tile, what ran, its result preview and the full output behind a
+    /// disclosure. Shared by threads and Bot chats.
     pub(super) fn job_row(
         &mut self,
         note: &Interjection,
         start: usize,
-        seat: Seat,
-        superseded: bool,
-        marked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let card = note.card();
         let live = self.streaming && start >= self.live_start;
         let state = match State::from_notice(card.status) {
-            _ if superseded => State::Completed,
             // Nobody watches the job once its turn is over.
             State::Running if !live => State::Waiting,
             State::Idle => State::Completed,
             state => state,
         };
-        let (subject, phrase) = caption(&card, superseded, live);
-        let has_detail =
-            card.command.is_some() || !card.detail.trim().is_empty() || card.meta.is_some();
-        let row = ActivityRow {
-            kind: "job",
-            start,
-            seat,
-            state,
-            mark: marked.then(|| {
-                icon("terminal", 15.)
-                    .text_color(content(0.6))
-                    .into_any_element()
-            }),
-            subject: subject.map(Into::into),
-            phrase,
-            note: (state == State::Failed)
-                .then(|| failure_note(&card))
-                .flatten(),
-            facts: (card.kind == NoticeKind::Job)
-                .then(|| "in background".to_owned())
-                .into_iter()
-                .collect(),
-            detail: has_detail.then(|| (format!("notice:{start}"), start)),
+        let (subject, phrase) = caption(&card, false, live);
+        let failed = state == State::Failed;
+        let reduced = cx.reduce_motion();
+        let key = format!("notice:{start}");
+        let open = self.agent_panels.part_open(&key, false);
+        let rotation = self.agent_panels.progress(&key, open).2;
+        let has_detail = card.command.is_some()
+            || !card.detail.trim().is_empty()
+            || card.meta.is_some()
+            || failed;
+        let headline = card
+            .job_title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| subject.clone())
+            .unwrap_or_else(|| card.title.clone());
+        let subject = subject.filter(|name| name != &headline);
+        let note_line = failed.then(|| failure_note(&card)).flatten();
+        let command_line = card.command.as_deref().and_then(|command| {
+            let first = command.lines().find(|line| !line.trim().is_empty())?;
+            let mut text: String = first.trim().chars().take(140).collect();
+            if first.trim().chars().count() > 140 {
+                text.push('…');
+            }
+            Some(text)
+        });
+        let state_label = match state {
+            State::Running => "Running",
+            State::Waiting => "Waiting",
+            State::Completed => "Completed",
+            State::Failed => "Failed",
+            State::Cancelled => "Stopped",
+            State::NeedsYou => "Needs you",
+            State::Idle => "Done",
         };
-        self.activity_row(row, move |this, cx| this.job_detail(&card, start, cx), cx)
+        let word = state_word(state);
+        let chip = status::chip_labeled(
+            SharedString::from(format!("job-chip-dot-{start}")),
+            state,
+            state_label,
+            reduced,
+        )
+        .debug_selector(move || format!("job-state-{start}-{word}"));
+        let click_key = key.clone();
+        let header = div()
+            .id(("job-row", start))
+            .debug_selector(move || format!("job-row-{start}"))
+            .role(Role::Button)
+            .aria_label(format!(
+                "{headline}: {phrase}. {}",
+                if open { "Hide details" } else { "Show details" }
+            ))
+            .aria_expanded(open)
+            .group("job-card")
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .min_w(px(0.))
+            .px(px(12.))
+            .py(px(10.))
+            .when(has_detail, |d| {
+                d.focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .focus_visible(|style| {
+                        style.shadow(vec![crate::primitives::focus_ring_shadow()])
+                    })
+                    .hover(|style| style.bg(content(0.025)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_agent_part(click_key.clone(), !open, start, cx);
+                    }))
+            })
+            .child(
+                div()
+                    .debug_selector(move || format!("job-ring-{start}"))
+                    .child(status::state_ring(
+                        SharedString::from(format!("job-ring-loop-{start}")),
+                        state,
+                        30.,
+                        reduced,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.))
+                                    .line_height(px(13.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.42))
+                                    .child("BACKGROUND JOB"),
+                            )
+                            .when_some(card.exit_code, |d, code| {
+                                d.child(crate::interaction_ui::pill(
+                                    format!("exit {code}"),
+                                    if code == 0 {
+                                        State::Completed.tone()
+                                    } else {
+                                        State::Failed.tone()
+                                    },
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(6.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .line_height(px(19.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.95))
+                                    .child(headline),
+                            )
+                            .when_some(subject, |d, subject| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.5))
+                                        .text_color(content(0.42))
+                                        .child(subject),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("job-phrase-{start}"))
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(if failed {
+                                State::Failed.tone()
+                            } else {
+                                content(0.58)
+                            })
+                            .child(phrase),
+                    )
+                    .when_some(command_line, |d, command| {
+                        d.child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(content(0.44))
+                                .child(format!("$ {command}")),
+                        )
+                    }),
+            )
+            .child(chip)
+            .when(has_detail, |d| {
+                d.child(
+                    icon("chevron-right", 13.)
+                        .flex_shrink_0()
+                        .text_color(content(if open { 0.65 } else { 0.35 }))
+                        .group_hover("job-card", |style| style.text_color(content(0.8)))
+                        .with_transformation(Transformation::rotate(percentage(rotation * 0.25))),
+                )
+            });
+        let mut surface = div()
+            .id(("job-surface", start))
+            .debug_selector(move || format!("job-surface-{start}"))
+            .relative()
+            .my(px(4.))
+            .w_full()
+            .min_w_0()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if failed {
+                State::Failed.tone().opacity(0.26)
+            } else {
+                content(if crate::theme::is_light() {
+                    0.09
+                } else {
+                    0.085
+                })
+            })
+            .bg(content(if crate::theme::is_light() {
+                0.022
+            } else {
+                0.028
+            }))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(
+                    0.,
+                    0.,
+                    0.,
+                    if crate::theme::is_light() { 0.07 } else { 0.2 },
+                ),
+                offset: gpui::point(px(0.), px(4.)),
+                blur_radius: px(14.),
+                spread_radius: px(-6.),
+                inset: false,
+            }])
+            .child(header);
+        if let Some(note) = note_line {
+            surface = surface.child(
+                div()
+                    .debug_selector(move || format!("job-note-{start}"))
+                    .px(px(12.))
+                    .pb(px(10.))
+                    .pl(px(53.))
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(State::Failed.tone())
+                    .child(icon("alert-circle", 12.).flex_shrink_0().mt(px(2.)))
+                    .child(div().min_w(px(0.)).flex_1().child(note)),
+            );
+        }
+        if has_detail && self.agent_panels.part_visible(&key, open) {
+            let width = tasks::panel_width(self, start);
+            let inner = self.job_detail(&card, start, cx);
+            let detail = div()
+                .id(("job-detail", start))
+                .debug_selector(move || format!("job-detail-{start}"))
+                .w_full()
+                .min_w(px(0.))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .px(px(12.))
+                .pb(px(12.))
+                .pl(px(53.))
+                .child(inner.w_full().min_w(px(0.)).flex().flex_col().gap(px(10.)));
+            surface = surface.child(tasks::disclosure(
+                self,
+                &key,
+                open,
+                width,
+                detail.into_any_element(),
+            ));
+        }
+        surface.into_any_element()
+    }
+
+    /// A live background task the provider yielded: shown as a running card
+    /// at the tail of every chat until its result notification arrives.
+    pub(super) fn running_job_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(task) = self.running_jobs.get(index).cloned() else {
+            return div().into_any_element();
+        };
+        let reduced = cx.reduce_motion();
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .min_w(px(0.))
+                    .px(px(COLUMN_PAD))
+                    .py(px(4.))
+                    .child(running_job_card(&task, reduced)),
+            )
+            .into_any_element()
     }
 
     fn job_detail(&mut self, card: &NoticeCard, start: usize, cx: &mut Context<Self>) -> Div {
@@ -321,6 +574,233 @@ impl TranscriptView {
             })
             .into_any_element()
     }
+}
+
+/// A running background task as a live card: state spinner, what it is,
+/// its command and a ticking clock on the shared pulse. Holds still under
+/// reduced motion while keeping the real elapsed time.
+fn running_job_card(task: &BackgroundTask, reduced: bool) -> AnyElement {
+    use crate::pulse::{self, Rate};
+    use std::time::Duration;
+    let state = State::Running;
+    let started_at = task.started_at;
+    let id = task.id.clone();
+    let clock_id = id.clone();
+    let clock: AnyElement = if reduced {
+        div()
+            .debug_selector({
+                let id = clock_id.clone();
+                move || format!("running-job-clock-{id}")
+            })
+            .text_size(px(11.))
+            .font_features(status::tabular())
+            .text_color(content(0.46))
+            .child(status::clock(
+                native_code_core::time::now_ms().saturating_sub(started_at),
+            ))
+            .into_any_element()
+    } else {
+        pulse::looping(
+            SharedString::from(format!("running-job-clock-loop-{clock_id}")),
+            Duration::from_millis(1_000),
+            Rate::Low,
+            move |_| {
+                div()
+                    .debug_selector({
+                        let id = clock_id.clone();
+                        move || format!("running-job-clock-{id}")
+                    })
+                    .text_size(px(11.))
+                    .font_features(status::tabular())
+                    .text_color(content(0.46))
+                    .child(status::clock(
+                        native_code_core::time::now_ms().saturating_sub(started_at),
+                    ))
+            },
+        )
+        .into_any_element()
+    };
+    let spinner: AnyElement = if reduced {
+        status::state_icon(state, 14.).into_any_element()
+    } else {
+        div()
+            .size(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::session_mark::spinner(
+                SharedString::from(format!("running-job-spin-{id}")),
+                Rate::Half,
+            ))
+            .into_any_element()
+    };
+    let sweep_id = id.clone();
+    let sweep: AnyElement = if reduced {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w_full()
+            .bg(picked_accent().opacity(0.35))
+            .into_any_element()
+    } else {
+        pulse::looping(
+            SharedString::from(format!("running-job-sweep-{sweep_id}")),
+            Duration::from_millis(1_800),
+            Rate::Half,
+            move |phase| {
+                // A soft band travels left to right along the edge.
+                let position = (phase.fract() * 1.4 - 0.2) * 100.;
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative(position / 100.))
+                    .h_full()
+                    .w(px(140.))
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(picked_accent().opacity(0.), 0.),
+                        gpui::linear_color_stop(picked_accent().opacity(0.55), 1.),
+                    ))
+            },
+        )
+        .into_any_element()
+    };
+    let command_line = task.command.as_deref().and_then(|command| {
+        let first = command.lines().find(|line| !line.trim().is_empty())?;
+        let mut text: String = first.trim().chars().take(140).collect();
+        if first.trim().chars().count() > 140 {
+            text.push('…');
+        }
+        Some(text)
+    });
+    let glyph = if task.agent { "bot" } else { "terminal" };
+    div()
+        .id(SharedString::from(format!("running-job-{id}")))
+        .debug_selector({
+            let id = id.clone();
+            move || format!("running-job-card-{id}")
+        })
+        .role(Role::Group)
+        .aria_label(format!("Background job running: {}", task.description))
+        .relative()
+        .w_full()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(content(if crate::theme::is_light() { 0.1 } else { 0.09 }))
+        .bg(content(if crate::theme::is_light() {
+            0.022
+        } else {
+            0.028
+        }))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(
+                0.,
+                0.,
+                0.,
+                if crate::theme::is_light() { 0.07 } else { 0.2 },
+            ),
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(14.),
+            spread_radius: px(-6.),
+            inset: false,
+        }])
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .min_w(px(0.))
+                .px(px(12.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("running-job-state-{id}-running")
+                        })
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.04))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(spinner)
+                                .child(icon(glyph, 12.).text_color(content(0.5))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(10.))
+                                        .line_height(px(13.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(content(0.42))
+                                        .child("BACKGROUND JOB"),
+                                )
+                                .child(crate::interaction_ui::pill("Running", state.tone())),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .line_height(px(19.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(content(0.95))
+                                .child(task.description.clone()),
+                        )
+                        .when_some(command_line, |d, command| {
+                            d.child(
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("running-job-command-{id}")
+                                    })
+                                    .truncate()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.44))
+                                    .child(format!("$ {command}")),
+                            )
+                        }),
+                )
+                .child(clock),
+        )
+        .child(
+            div()
+                .relative()
+                .h(px(2.))
+                .w_full()
+                .overflow_hidden()
+                .bg(content(0.05))
+                .child(sweep),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

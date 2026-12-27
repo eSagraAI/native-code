@@ -248,23 +248,13 @@ nunca pierde ni modifica `MEMORY.md` ni los temas vivos.
   comprobación de hash con reintentos; una escritura concurrente con un revert
   no deja el archivo a medias.
 
-## Notas por hilo
+## Notas por hilo (retiradas)
 
-Las notas del hilo son decisiones o hechos cortos fijados por el usuario para
-una sesión concreta, independientes de la memoria del Bot (`MEMORY.md`):
-
-- Acciones `sessions.notes.list/add/update/delete {sessionId, ...}` (también
-  para hilos `/operator`, la app CLI/MCP del Bot y el grant externo).
-- Tool MCP `thread_notes_list {sessionId}` / `thread_notes_add {sessionId, text}`
-  y CLI `native-code thread-notes list|add|update|delete <session> ...`.
-- En el chat, el panel monocromo plegable **Thread notes** permite listar,
-  añadir, editar y eliminar notas.
-- Límites: 1–500 caracteres por nota, máximo 50 notas por hilo, dedupe por
-  texto normalizado; secretos redactados y etiquetas de contexto neutralizadas.
-  Las notas se guardan por sesión (`thread-notes:<sessionId>`) y se eliminan con
-  el hilo.
-- Si un hilo tiene notas, cada turno recibe un bloque compacto
-  `<thread_notes>` (presupuesto acotado) también al retomar el hilo.
+La función **Thread notes** se eliminó por completo: ya no hay panel sobre el
+composer, ni acciones `sessions.notes.*`, ni tools MCP `thread_notes_*`, ni CLI
+`native-code thread-notes`, ni bloque `<thread_notes>` en el prompt del hilo.
+Los ajustes `thread-notes:<sessionId>` que ya existieran en la base de datos se
+conservan sin borrarse, pero la app deja de leerlos, mostrarlos e inyectarlos.
 
 ## Límites conocidos
 

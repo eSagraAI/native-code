@@ -6383,6 +6383,14 @@ fn bot_chat_renders_the_pending_agent_interaction_card_above_its_composer(cx: &m
         visual.debug_bounds("interaction-card").is_some(),
         "a Bot chat shows the pending interaction card (Vault request or ask_user) above its composer"
     );
+    assert!(
+        visual.debug_bounds("thread-notes-panel").is_none(),
+        "the retired Thread notes panel is never painted above a Bot composer"
+    );
+    assert!(
+        visual.debug_bounds("thread-notes-toggle").is_none(),
+        "the retired Thread notes toggle is never painted"
+    );
     let _ =
         native_code_core::interact::ask_service().resolve_request(&request.id, AskDecision::Cancel);
     let _ = worker.join();

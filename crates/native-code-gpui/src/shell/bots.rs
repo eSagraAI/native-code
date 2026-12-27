@@ -12,6 +12,7 @@ pub(crate) struct BotSession {
     pub needs_input: bool,
     pub branch: Option<String>,
     pub model: SharedString,
+    pub provider: String,
 }
 impl Shell {
     pub(crate) fn bot_install_app(
@@ -78,6 +79,7 @@ impl Shell {
                     needs_input: metadata.needs_approval(),
                     branch: live.and_then(|v| v.branch_name()).map(str::to_owned),
                     model: live.map(|v| v.bot_model_label()).unwrap_or_default(),
+                    provider: metadata.summary.provider.clone(),
                 }
             })
             .collect()

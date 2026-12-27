@@ -17,8 +17,9 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
         "interact-mcp" => mcp(native_code_core::interact::mcp_stdio),
         "app-mcp" => mcp(native_code_core::bot::bridge::mcp_stdio),
         "mcp" => status(native_code_core::external_bridge::mcp_main(rest)),
-        "run" | "send" | "wait" | "status" | "stop" | "export" | "automations" | "thread-notes"
-        | "inbox" => native_code_core::headless_cli::cli_main(command, rest),
+        "run" | "send" | "wait" | "status" | "stop" | "export" | "automations" | "inbox" => {
+            native_code_core::headless_cli::cli_main(command, rest)
+        }
         "browser-mcp" => mcp(native_code_core::browser_bridge::mcp_stdio),
         "sandbox-mcp" => mcp(native_code_core::sandbox_bridge::mcp_stdio),
         "computer-mcp" => mcp(native_code_core::computer_bridge::mcp_stdio),
@@ -111,6 +112,8 @@ pub(crate) struct LaunchOptions {
     pub todo_fixture: bool,
     #[cfg(debug_assertions)]
     pub dock_fixture: bool,
+    #[cfg(debug_assertions)]
+    pub interactions_fixture: bool,
     /// Development stays separate; release builds use the installed app's data.
     pub use_desktop: bool,
     pub desktop_db: PathBuf,
@@ -130,6 +133,8 @@ impl LaunchOptions {
             todo_fixture: false,
             #[cfg(debug_assertions)]
             dock_fixture: false,
+            #[cfg(debug_assertions)]
+            interactions_fixture: false,
             use_desktop,
             desktop_db,
             check_data: false,
@@ -147,7 +152,7 @@ impl LaunchOptions {
             || self.todo_fixture;
         #[cfg(debug_assertions)]
         {
-            any || self.dock_fixture
+            any || self.dock_fixture || self.interactions_fixture
         }
         #[cfg(not(debug_assertions))]
         {
@@ -179,6 +184,8 @@ pub(crate) fn parse_launch_args(
             "--todo-fixture" => options.todo_fixture = true,
             #[cfg(debug_assertions)]
             "--dock-fixture" => options.dock_fixture = true,
+            #[cfg(debug_assertions)]
+            "--interactions-fixture" => options.interactions_fixture = true,
             "--dev-data" => options.use_desktop = false,
             "--native-code-data" => {
                 options.use_desktop = true;
@@ -259,7 +266,8 @@ mod tests {
             run_bridge(&["thread-notes".into(), "--help".into()], || panic!(
                 "sandbox root must not be read"
             )),
-            Some(0)
+            None,
+            "thread-notes is no longer a bridge command; it is not a launch flag either"
         );
         assert_eq!(
             run_bridge(&["run".into(), "--json".into()], || panic!(

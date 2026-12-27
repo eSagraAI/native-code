@@ -107,11 +107,7 @@ fn shown(window: gpui::WindowHandle<TranscriptView>, cx: &mut TestAppContext) ->
                 .iter()
                 .filter_map(|row| match &row.body {
                     Body::Connector(run) => Some(format!("app:{}", run.app().app_name)),
-                    Body::Job { superseded, .. } => Some(if *superseded {
-                        "job:old".into()
-                    } else {
-                        "job".into()
-                    }),
+                    Body::Job { .. } => Some("job".into()),
                     Body::Tool { .. } => Some("tool".into()),
                     Body::Phase { .. } => Some("phase".into()),
                     Body::WorkLine { failed, .. } => Some(format!("work:{failed}")),
@@ -145,14 +141,20 @@ fn a_settled_turn_keeps_its_apps_and_folds_the_rest(cx: &mut TestAppContext) {
         ],
     );
     // One row per app, in the order they came up; the failed read is counted.
-    assert_eq!(shown(window, cx), ["work:1", "app:Gmail", "app:Slack"]);
+    assert_eq!(
+        shown(window, cx),
+        ["work:1", "app:Gmail", "job", "app:Slack"]
+    );
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(bounds(visual, "connector-state-2-completed").is_some());
     assert!(bounds(visual, "work-failed").is_some());
-    // Neighbours share one surface: no gap, same edges.
+    // The job result card sits between the two app surfaces; the apps keep
+    // their own edges and the card stacks between them in order.
     let gmail = bounds(visual, "connector-surface-2").unwrap();
+    let job = bounds(visual, "job-surface-4").unwrap();
     let slack = bounds(visual, "connector-surface-5").unwrap();
-    assert_eq!(gmail.bottom(), slack.top());
+    assert!(gmail.bottom() <= job.top(), "job card follows Gmail");
+    assert!(job.bottom() <= slack.top(), "Slack follows the job card");
     assert_eq!((gmail.left(), gmail.right()), (slack.left(), slack.right()));
 
     // Unfolded, the turn tells the same story in order, on its rail.
@@ -170,6 +172,7 @@ fn a_settled_turn_keeps_its_apps_and_folds_the_rest(cx: &mut TestAppContext) {
             "phase",
             "app:Gmail",
             "phase",
+            "job",
             "app:Slack",
             "app:Gmail"
         ]
@@ -177,6 +180,46 @@ fn a_settled_turn_keeps_its_apps_and_folds_the_rest(cx: &mut TestAppContext) {
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(bounds(visual, "connector-surface-2").is_none());
     assert!(bounds(visual, "connector-row-2").is_some());
+}
+
+#[gpui::test]
+fn a_job_card_opens_its_result_from_the_keyboard(cx: &mut TestAppContext) {
+    let window = open(
+        cx,
+        false,
+        vec![
+            row("user", "Run the checks"),
+            job(TEST_FAILED),
+            row("assistant", "The tests don't compile."),
+        ],
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let mut opened = false;
+    for _ in 0..30 {
+        visual.update(|window, cx| window.focus_next(cx));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        if bounds(visual, "job-detail-1").is_some() {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "the job card opens with Tab and Enter");
+    assert!(bounds(visual, "job-command-text-1").is_some());
+    assert!(bounds(visual, "job-output-text-1").is_some());
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    visual.run_until_parked();
+    assert!(
+        bounds(visual, "job-detail-1").is_none(),
+        "Enter closes the job card again"
+    );
 }
 
 #[gpui::test]
@@ -267,7 +310,7 @@ fn a_running_app_settles_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn background_jobs_fold_away_unless_they_failed(cx: &mut TestAppContext) {
+fn background_jobs_keep_their_result_cards_in_the_chat(cx: &mut TestAppContext) {
     let window = open(
         cx,
         false,
@@ -279,10 +322,14 @@ fn background_jobs_fold_away_unless_they_failed(cx: &mut TestAppContext) {
             row("assistant", "The tests don't compile."),
         ],
     );
-    assert_eq!(shown(window, cx), ["work:0", "job"]);
+    // Completed, failed and still-running reports all keep a card of their
+    // own in the chat; the early progress report was replaced by the failure.
+    assert_eq!(shown(window, cx), ["work:0", "job", "job"]);
     {
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert!(bounds(visual, "job-state-2-completed").is_some());
         assert!(bounds(visual, "job-state-3-failed").is_some());
+        assert!(bounds(visual, "job-state-1-running").is_none());
         assert!(bounds(visual, "job-note-3").is_some());
         assert!(bounds(visual, "job-detail-3").is_none());
         click(visual, "job-row-3");
@@ -293,29 +340,22 @@ fn background_jobs_fold_away_unless_they_failed(cx: &mut TestAppContext) {
             "output scrolls instead of flooding the chat"
         );
     }
-    // The routine ones wait in a closed phase; the early report of the failed
-    // job is history there, not a second alarm.
+    // Folding the turn's work never hides a job card.
     window
         .update(cx, |view, _, cx| {
             view.work_folds.insert(1, true);
-            view.rebuild(0, cx);
-        })
-        .unwrap();
-    assert_eq!(shown(window, cx), ["work:0", "phase", "job"]);
-    window
-        .update(cx, |view, _, cx| {
             view.phases.insert(1, true);
             view.rebuild(0, cx);
         })
         .unwrap();
-    assert_eq!(
-        shown(window, cx),
-        ["work:0", "phase", "job:old", "job", "job"]
-    );
+    assert_eq!(shown(window, cx), ["work:0", "job", "job"]);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(visual, "job-row-2").is_some());
+    assert!(bounds(visual, "job-row-3").is_some());
 }
 
 #[gpui::test]
-fn a_job_that_passes_later_in_the_turn_stops_alarming(cx: &mut TestAppContext) {
+fn a_job_that_passes_later_in_the_turn_replaces_its_failure_card(cx: &mut TestAppContext) {
     let window = open(cx, false, vec![row("user", "Run the tests")]);
     window
         .update(cx, |view, _, cx| {
@@ -336,11 +376,20 @@ fn a_job_that_passes_later_in_the_turn_stops_alarming(cx: &mut TestAppContext) {
             view.patch(3, vec![job(&TEST_FAILED.replace("exit=101", "exit=0"))], cx);
         })
         .unwrap();
-    assert!(!shown(window, cx).contains(&"job".to_owned()));
+    render(window, cx);
+    assert_eq!(
+        shown(window, cx).iter().filter(|row| *row == "job").count(),
+        1,
+        "the superseded failure gives way to one completed card"
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(visual, "job-state-3-completed").is_some());
+    assert!(bounds(visual, "job-state-1-failed").is_none());
+    assert!(bounds(visual, "job-note-1").is_none());
 }
 
 #[gpui::test]
-fn opening_a_recent_job_unfolds_what_holds_it(cx: &mut TestAppContext) {
+fn opening_a_recent_job_opens_its_own_detail(cx: &mut TestAppContext) {
     let window = open(
         cx,
         false,
@@ -351,13 +400,14 @@ fn opening_a_recent_job_unfolds_what_holds_it(cx: &mut TestAppContext) {
             row("assistant", "All good."),
         ],
     );
-    assert_eq!(shown(window, cx), ["work:0"]);
+    assert_eq!(shown(window, cx), ["work:0", "job"]);
     window
         .update(cx, |view, _, cx| view.open_notice_detail(2, cx))
         .unwrap();
     render(window, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(bounds(visual, "job-detail-2").is_some());
+    assert!(bounds(visual, "job-command-text-2").is_some());
 }
 
 #[gpui::test]
@@ -394,7 +444,7 @@ fn live_routine_work_is_one_line_until_the_reader_wants_its_steps(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_bot_shows_its_apps_and_failed_jobs_beside_its_reply(cx: &mut TestAppContext) {
+fn a_bot_shows_its_apps_and_job_result_cards_beside_its_reply(cx: &mut TestAppContext) {
     let window = open(
         cx,
         true,
@@ -416,20 +466,20 @@ fn a_bot_shows_its_apps_and_failed_jobs_beside_its_reply(cx: &mut TestAppContext
     );
     assert_eq!(
         rows.iter().filter(|row| *row == "job").count(),
-        1,
-        "{rows:?}"
+        2,
+        "both the completed and failed job keep a result card in the Bot chat: {rows:?}"
     );
     assert!(!rows.contains(&"tool".to_owned()), "{rows:?}");
 
-    // A routine job opens inside the Bot's activity.
+    // A job opens its own detail card rather than hiding in Bot activity.
     window
-        .update(cx, |view, _, cx| view.open_notice_detail(3, cx))
+        .update(cx, |view, _, cx| view.open_notice_detail(4, cx))
         .unwrap();
     render(window, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(bounds(visual, "bot-activity-panel-1").is_some());
+    assert!(bounds(visual, "job-detail-4").is_some());
 
-    // With Bot activity off, its apps go with it; the failure does not.
+    // With Bot activity off, its apps go with it; job cards stay.
     window
         .update(cx, |view, _, cx| {
             view.apply_preferences(
@@ -443,7 +493,73 @@ fn a_bot_shows_its_apps_and_failed_jobs_beside_its_reply(cx: &mut TestAppContext
         .unwrap();
     let rows = shown(window, cx);
     assert!(!rows.contains(&"app:Gmail".to_owned()), "{rows:?}");
-    assert!(rows.contains(&"job".to_owned()), "{rows:?}");
+    assert_eq!(
+        rows.iter().filter(|row| *row == "job").count(),
+        2,
+        "{rows:?}"
+    );
+}
+
+#[gpui::test]
+fn a_live_background_task_streams_a_running_card_until_its_result_arrives(cx: &mut TestAppContext) {
+    let window = open(cx, false, vec![row("user", "Run the checks")]);
+    let task = native_code_core::provider::BackgroundTask {
+        id: "task-1".into(),
+        description: "cargo test -p app".into(),
+        agent: false,
+        command: Some("cargo test -p app -- --nocapture".into()),
+        started_at: native_code_core::time::now_ms().saturating_sub(2_000),
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.streaming(true, cx);
+            view.set_running_jobs(vec![task.clone()], cx);
+        })
+        .unwrap();
+    render(window, cx);
+    {
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert!(bounds(visual, "running-job-card-task-1").is_some());
+        assert!(bounds(visual, "running-job-state-task-1-running").is_some());
+        assert!(bounds(visual, "running-job-command-task-1").is_some());
+        assert!(bounds(visual, "job-row-1").is_none());
+    }
+    // The provider yields the completion result: the live card gives way to
+    // the durable result card in the same chat.
+    window
+        .update(cx, |view, _, cx| {
+            view.set_running_jobs(Vec::new(), cx);
+            view.patch(1, vec![job(CHECK_OK), row("assistant", "All green.")], cx);
+            view.streaming(false, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(visual, "running-job-card-task-1").is_none());
+    assert!(bounds(visual, "job-row-1").is_some());
+    assert!(bounds(visual, "job-state-1-completed").is_some());
+}
+
+#[gpui::test]
+fn a_bot_chat_streams_the_same_live_background_job_card(cx: &mut TestAppContext) {
+    let window = open(cx, true, vec![row("user", "Run it")]);
+    let task = native_code_core::provider::BackgroundTask {
+        id: "task-bot".into(),
+        description: "cargo clippy".into(),
+        agent: true,
+        command: Some("cargo clippy --all-targets".into()),
+        started_at: native_code_core::time::now_ms(),
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.streaming(true, cx);
+            view.set_running_jobs(vec![task], cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(visual, "running-job-card-task-bot").is_some());
+    assert!(bounds(visual, "running-job-state-task-bot-running").is_some());
 }
 
 #[gpui::test]
@@ -482,11 +598,11 @@ fn seats_join_neighbours_and_drop_the_surface_on_a_rail(cx: &mut TestAppContext)
     window
         .update(cx, |view, _, _| {
             let seats: Vec<Seat> = (0..view.rows.len())
-                .filter(|&ix| matches!(view.rows[ix].body, Body::Connector(_) | Body::Job { .. }))
+                .filter(|&ix| matches!(view.rows[ix].body, Body::Connector(_)))
                 .map(|ix| seat(&view.rows, ix, false))
                 .collect();
             let at = |first, last| Seat::Surface { first, last };
-            assert_eq!(seats, [at(true, false), at(false, false), at(false, true)]);
+            assert_eq!(seats, [at(true, false), at(false, true)]);
         })
         .unwrap();
 }
