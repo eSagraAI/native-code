@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-27
+
 ### Añadido
 
 - **Email en vivo con IMAP IDLE** ([`docs/EMAIL.md`](docs/EMAIL.md),
