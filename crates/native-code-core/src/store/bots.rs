@@ -29,7 +29,10 @@ impl Store {
         .join(",");
         self.conn
             .query_row(
-                &format!("SELECT {columns} FROM sessions WHERE id=?1"),
+                &format!(
+                    "SELECT {columns} FROM {} WHERE id=?1",
+                    self.shared_metadata()
+                ),
                 [original],
                 |row| {
                     Ok(Session {
@@ -60,7 +63,10 @@ impl Store {
         let updated: i64 = self
             .conn
             .query_row(
-                "SELECT updated_at FROM sessions WHERE id=?1",
+                &format!(
+                    "SELECT updated_at FROM {} WHERE id=?1",
+                    self.shared_metadata()
+                ),
                 [original],
                 |r| r.get(0),
             )

@@ -19,7 +19,7 @@ impl Store {
         // a failed edit leaves the visible revision old and still guarded.
         let field = self.shared_field("queued_messages_json", "'[]'");
         let raw: String = sql(self.conn.query_row(
-            &format!("SELECT {field} FROM sessions WHERE id=?1"),
+            &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
             [self.persisted_session_id(id)?],
             |row| row.get(0),
         ))?;
@@ -178,7 +178,7 @@ impl Store {
             .as_ref()
             .ok_or("Missing source revision for edit")?;
         let next = &blocks[..edit.block_start];
-        self.shared_store_blocks(id, next)?;
+        self.shared_store_blocks(id, next, &[])?;
         self.shared_patch(
             id,
             &[
@@ -219,7 +219,7 @@ mod tests {
         let session = store.create("codex", "/project").unwrap();
         store.provider_id(session.id, "thread").unwrap();
         store
-            .shared_store_blocks(session.id, blocks.as_array().unwrap())
+            .shared_store_blocks(session.id, blocks.as_array().unwrap(), &[])
             .unwrap();
         (store, session.id)
     }
@@ -266,7 +266,7 @@ mod tests {
         let edit = store.prepare_edit_last_turn(id, &rows, None).unwrap();
         let mut newer = store.shared_blocks(id).unwrap();
         newer[1]["future"] = json!("another window");
-        store.shared_store_blocks(id, &newer).unwrap();
+        store.shared_store_blocks(id, &newer, &[]).unwrap();
         assert!(store.finish_edit_last_turn(id, &edit, "fork").is_err());
         assert_eq!(store.shared_blocks(id).unwrap(), newer);
         assert_eq!(

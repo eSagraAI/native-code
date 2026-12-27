@@ -17,7 +17,8 @@ impl Store {
             self.conn
                 .query_row(
                     &format!(
-                        "SELECT substr(model,1,512),substr({cwd},1,4096) FROM sessions WHERE id=?1"
+                        "SELECT substr(model,1,512),substr({cwd},1,4096) FROM {} WHERE id=?1",
+                        self.shared_metadata()
                     ),
                     [self.persisted_session_id(id)?],
                     |row| {

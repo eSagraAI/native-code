@@ -1408,6 +1408,16 @@ entidad `Bots`.
   `crates/native-code-core/src/artifacts.rs` concentra el modelo, la validación
   por tipo y los límites; `visual_bridge` generaliza la capacidad efímera de
   sesión para publicar visuales y artifacts desde el turno activo.
+- `sessions.blocks_json` guarda la conversación entera en medio de la fila, así
+  que leer cualquier columna posterior recorre todas sus páginas. Las consultas
+  que no necesitan el transcript usan `Store::shared_metadata()`, que apunta al
+  índice cubriente `sessions_metadata_idx` (todas las columnas menos
+  `blocks_json`). Se crea al abrir una base escribible y se rehace si la tabla
+  gana columnas; sin él, las consultas van a la tabla. `native_migrations`
+  anota las migraciones que recorren todo el historial para no repetirlas.
+- Un guardado reescribe la fila completa: `shared_store_blocks` agrupa bloques,
+  marcas y fecha en un solo `UPDATE`, y `PendingSave` espacia los guardados de
+  streaming a 20 veces lo que costó el último, entre 650 ms y 5 s.
 - Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
   datos (p. ej. `native-code.db.gpui.sqlite3`).
 - Directorio de **desarrollo**:

@@ -101,7 +101,7 @@ fn seed_shared_session(blocks: usize) -> (Store, i64, usize) {
             })
         })
         .collect();
-    store.shared_store_blocks(id, &values).unwrap();
+    store.shared_store_blocks(id, &values, &[]).unwrap();
     let transcript = store.load(id).unwrap();
     let start = transcript.rows.len() - 1;
     (store, id, start)
@@ -199,4 +199,70 @@ fn probe_shared_sessions_and_sidebar_metadata() {
     bench("shared::session_sidebar_metadata(400)", 10, || {
         std::hint::black_box(store.session_sidebar_metadata(&projects));
     });
+}
+
+/// Un historial guardado con el peso de los hilos largos reales: prosa corta y
+/// muchas llamadas a herramientas con salida.
+fn seed_long_thread(path: &Path, megabytes: usize) -> (Store, i64) {
+    let store = Store::open_desktop(path).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let output =
+        "    Compiling crate v0.1.0 (C:\\work\\crate)\n\"quoted\" output line\n".repeat(60);
+    let mut size = 0;
+    let mut blocks = Vec::new();
+    while size < megabytes * 1024 * 1024 {
+        let i = blocks.len();
+        let block = match i % 10 {
+            0 => {
+                serde_json::json!({"id":format!("gpui-u{i}"),"role":"user","text":format!("Question {i}")})
+            }
+            1 => {
+                serde_json::json!({"id":format!("gpui-a{i}"),"role":"assistant","text":"An answer with **markdown** and `code`. ".repeat(12)})
+            }
+            _ => serde_json::json!({"id":format!("gpui-t{i}"),"role":"tool","text":"Bash","tool":{
+                "callId":format!("call-{i}"),"kind":"execute","title":"cargo check","status":"completed",
+                "nativeName":"Bash","nativeInput":"{\"command\":\"cargo check\"}","detail":output}}),
+        };
+        size += block.to_string().len();
+        blocks.push(block);
+    }
+    store.shared_store_blocks(id, &blocks, &[]).unwrap();
+    (store, id)
+}
+
+/// Lo que retiene el candado del almacén cada guardado de un turno en vivo.
+#[test]
+fn probe_streaming_saves_of_a_long_thread() {
+    for megabytes in [1, 5] {
+        let dir = std::env::temp_dir().join(format!("native-probe-{}", crate::bot::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, id) = seed_long_thread(&dir.join("native-code.db"), megabytes);
+        let started = Instant::now();
+        let mut transcript = store.load(id).unwrap();
+        println!(
+            "PROBE long::load({megabytes} MB): {:.1} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        let prompt = transcript.begin("user");
+        transcript.append("Continue");
+        transcript.begin("assistant");
+        store
+            .write_rows(id, prompt, &transcript.rows[prompt..])
+            .unwrap();
+        let mut holds = Vec::new();
+        for step in 0..6 {
+            let at = transcript.append(&format!("streamed delta {step} "));
+            let started = Instant::now();
+            store.write_rows(id, at, &transcript.rows[at..]).unwrap();
+            holds.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        holds.sort_by(f64::total_cmp);
+        println!(
+            "PROBE long::write_rows({megabytes} MB): mediana {:.1} ms, máx {:.1} ms con el candado cogido",
+            holds[holds.len() / 2],
+            holds[holds.len() - 1]
+        );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
