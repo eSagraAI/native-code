@@ -16,6 +16,54 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-27**.
 
+## Escritorios de Bot (energía y Automatic) y Cua Driver 0.87.0 (2026-12-27)
+
+Rama `nc/native-5005332353554831-1798381796294` sobre `dev` (`e35f17e`),
+Windows 11 x64, perfil `native-dev` con target temporal (`%TEMP%\nc-target`)
+para no tocar el binario bloqueado de la app abierta (PID 24908 ni sus datos).
+No se tocó `main` ni se publicó release.
+
+### Cua Driver 0.87.0
+
+| Comprobación | Resultado |
+| --- | --- |
+| Descarga oficial (`cua-driver-rs-v0.87.0`) | **OK** — `cua-driver-rs-0.87.0-windows-x86_64-binary.zip` 27 014 034 bytes, SHA-256 `5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78` (coincide con `checksums.txt`); `cua-driver.exe` extraído 30 275 408 bytes, SHA-256 `4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57`, junto a `cua-driver-uia.exe`, `cua_driver_sdk.dll`, `cua_driver_node_runtime.node` y `cua_driver_abi.h`. Linux CLI x86_64 `cfa4e008…` y arm64 `dd5edb53…` descargados y verificados contra `checksums.txt` |
+| `cua-driver.exe --version` / `doctor --json` | **OK** — `cua-driver 0.87.0`; `doctor` exit 0, `ok=true`, `build.version=0.87.0`, `build.exe_sha256=4b90fd6b…`, `build.git_sha=58fd2cf726de…`; 10 probes (`binary`, `install dir`, `home dir`, `telemetry` desactivada para el proceso, `interactive session`, `UI Automation`, `EnumWindows visible`, `Browser: existing-profile grant` warn por un daemon de máquina ajeno, `Browser: Chromium binaries`, `Browser: DevToolsActivePort`) |
+| `tools/list` real | **OK** — `mcp --direct` sin flag lista 3 tools packed (`apps`, `computer`, `browser`); con `--legacy-mcp` lista 38 tools individuales en Windows. `verify_state`, `zoom`, `move_cursor` y `hotkey` devuelven `-32602 unknown tool`; `list_windows`, `launch_app`, `get_window_state`, `type_text`, `press_key` (con `modifiers`), `run_steps`, `hover`, `get_desktop_state`, `list_apps` y `kill_app` funcionan contra el binario real |
+| Revisión de cambios 0.81.1 → 0.87.0 | **OK** — releases `0.82.0`, `0.82.1`, `0.83.0`, `0.84.0`, `0.84.1`, `0.85.0`, `0.86.0` y `0.87.0` revisadas: retirada de tools deprecated/`hotkey`/`zoom`/`move_cursor`/`double_click`/`right_click` (0.82/0.86), motor browser legacy retirado (0.85), superficie packed por defecto y `--legacy-mcp` (0.82–0.87), consolidación de tools de escritorio (0.86), retirada de `verify_state` y búsqueda de destinos en `run_steps` (0.87), cambios Linux/X11/Wayland (X11 sin cambios; Wayland en Portals/ext/wlr), fixes Windows de DPI/PrintWindow, cursor, Explorer, foco y UIA (0.84–0.87). Adaptaciones aplicadas en `computer/tools.rs`, `computer/service.rs` y `desktops/image/nc-driver.sh` |
+| Instalación gestionada real (`driver::install_pinned`, test `#[ignore]`) | **OK** — descarga real desde GitHub en un root temporal, verifica SHA-256 del ZIP y del `.exe`, extrae conservando los helpers, deja `cua-driver.exe` gestionado, `--version` = `0.87.0`, `run_doctor` `ok=true` con `version=0.87.0` y `exe_sha256=4b90fd…`, sin ZIP ni staging residuales |
+
+### Windows Computer Use real (driver 0.87.0 descargado)
+
+`NATIVE_CODE_TEST_CUA_DRIVER=%TEMP%\nc-cua87\exe87\cua-driver.exe cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev computer -- --test-threads=1`: **31 passed, 0 failed** (unitarios de `computer::*`, `computer_bridge::*` e integración real). La integración en background sobre Notepad exercita `computer_windows`, `computer_snapshot` (UIA + PNG), `computer_zoom` local (JPEG adjunto sin invalidar tokens), `computer_type` con readback, `computer_click` UIA, `computer_move_cursor` (mapeado a `hover`), `computer_press_key` (tecla simple y error accionable de chord `ctrl+a` en background), `computer_steps` (type+key y traducción de `move_cursor`), `computer_verify` local (`window` + `Button` UIA satisfechos), foco preservado, preview en vivo y parada. El modo **Bounded** real con el manifiesto actualizado pasa: bloquea `cmd.exe` y permite Mapa de caracteres (el fallo preexistente con el manifiesto que nombraba tools retiradas queda corregido).
+
+### Escritorio Linux del Bot (Docker real)
+
+| Comprobación | Resultado |
+| --- | --- |
+| Imagen `native-code-cua:0.87.0-f9217fbe32` | **OK** — `desktops::real` construyó la imagen desde el contexto embebido con `DRIVER_VERSION=0.87.0` y los SHA-256 Linux nuevos en 8,6 s; `nc-driver.sh` arranca `serve` por sesión y conecta `mcp --socket … --legacy-mcp` |
+| `cargo test … desktops::real -- --ignored --nocapture --test-threads=1` | **OK** — 1/1 en 86,8 s: escritorio privado listo en 7,2 s, Firefox abierto y captura de pantalla (720×506, píxel rojo esperado), visor VNC HTTP 200, `desktop_status` con `power: running`/`last used`/`idle limit`/`private desktops: 1 of 3`, `desktop_stop` (4,3 s; volumen y `/workspace/ada` conservados, `power: stopped` con motivo, segundo `desktop_stop` → «already stopped»), `desktop_start` (6,6 s), `desktop_restart` (9,9 s, `cat note.txt` sigue devolviendo `from-the-desktop`), escritorio compartido con rechazo claro de `desktop_stop`/`desktop_restart` de BOB mientras ADA lo usa (`in use by ADA…`, estado sigue `Running`) y stop/start/restart cuando BOB es el único usuario; auditoría con entradas de energía |
+
+### Pruebas dirigidas y checks
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo test … desktops:: -- --test-threads=1` (Docker simulado) | **OK** — 36 passed, 2 ignored. Nuevos: `power_tools_start_stop_and_restart_keep_data`, `shared_power_tools_refuse_while_another_session_uses_it`, `power_tools_never_touch_this_pc`, `automatic_fallback_matrix_and_private_limit`, `place::tests::automatic_matrix_names_what_is_missing_and_never_widens_permissions`; cubren idempotencia, datos conservados, cola compartida, rechazo/estado sin tocar el PC, política Automatic sin Docker/privado lleno/permisos host/desatendidos y refresco de caché obsoleta |
+| `cargo test … -p native-code-gpui --bin native-code bots::tests::workplace -- --test-threads=1` | **OK** — 7 passed: tarjetas de lugar, permisos `allowHost`/`hostUnattended`, estados de escritorio y notas de Docker tras añadir `HOST_NOT_ALLOWED`/`PRIVATE_FULL` |
+| Core completo (`--lib -- --test-threads=1`) | **OK** — 1 393 passed, 0 failed, 5 ignored (ejecutado antes del último ajuste de `map_zoom_box`; después se repitieron `computer` 31/31 y `desktops::` 36/36) |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo check --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (50,9 s incrementales) |
+| `cargo clippy --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `node scripts/check-repo.mjs` / `npm run check:fast` | **OK** — 6 comprobaciones de higiene; 23 passed, 2 skipped (25 tests) |
+
+Límites:
+
+- No se ejecutó la suite GPUI completa ni un build release; solo `bots::tests::workplace` y el `cargo check` de todos los targets.
+- La prueba de integración real de Windows no activa primer plano (para no robar foco al usuario): el mapeo `press_key(modifiers)` en foreground está cubierto por tests unitarios y el rechazo accionable en background se verificó con el driver real.
+- El escritorio de Bot usa X11/Xvfb; no se probó un compositor Wayland nativo (fuera del alcance de la imagen).
+- La instalación gestionada se probó desde un root temporal limpio, no como actualización sobre una instalación 0.81.1 existente de la app; `install_pinned` reemplaza el directorio gestionado completo y el flujo de Settings no cambió.
+- En esta máquina hay un daemon global de Cua Driver ajeno (detectado en `doctor`/`status`) y una instalación de sistema 0.86.0; Native Code no los usa ni los modifica (`--direct`/socket privado).
+
 ## Interacciones premium, background jobs y steering (2026-12-27)
 
 Rama `nc/native-3963877332301650-1798366328575` sobre `dev` (`8404688`),

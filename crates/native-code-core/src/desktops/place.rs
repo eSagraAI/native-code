@@ -207,6 +207,10 @@ pub const HOST_DISABLED: &str =
 pub const HOST_UNATTENDED: &str =
     "Nobody is in front of this turn, and this Bot may not use this PC on its own.";
 pub const DESKTOPS_DISABLED: &str = "Bot desktops are turned off for this Bot.";
+pub const PRIVATE_FULL: &str =
+    "The limit of private desktops is reached; Automatic uses the shared desktop instead.";
+pub const HOST_NOT_ALLOWED: &str =
+    "This Bot may not use this PC as a fallback. Turn on \"Use this PC when no desktop is available\" in its settings if Docker is unavailable and it should work on this PC.";
 
 pub fn plan(input: &PolicyInput) -> Plan {
     let caps = &input.capabilities;
@@ -265,13 +269,24 @@ pub fn plan(input: &PolicyInput) -> Plan {
             match (&input.docker, caps.desktop) {
                 (_, false) => plan.notes.push(DESKTOPS_DISABLED.into()),
                 (DockerReadiness::Unavailable(reason), true) => plan.notes.push(reason.clone()),
-                (_, true) if input.private_full => plan.desktop.push(DesktopTarget::Shared),
+                (_, true) if input.private_full => {
+                    plan.notes.push(PRIVATE_FULL.into());
+                    plan.desktop.push(DesktopTarget::Shared);
+                }
                 (_, true) => plan
                     .desktop
                     .extend([DesktopTarget::Private, DesktopTarget::Shared]),
             }
             if input.bot.allow_host {
                 host(input, place, &mut plan);
+            } else if plan.desktop.is_empty() {
+                // Nothing can run here: say what is missing instead of a bare
+                // refusal. Never grants the PC; only points at the Bot setting.
+                plan.notes.push(if caps.computer {
+                    HOST_NOT_ALLOWED.into()
+                } else {
+                    HOST_DISABLED.into()
+                });
             }
         }
     }
@@ -291,7 +306,7 @@ fn host(input: &PolicyInput, place: Workplace, plan: &mut Plan) {
 /// The line under the choices: what the current one means for this Bot.
 pub fn describe(place: Workplace, name: &str, allow_host: bool) -> String {
     match place {
-        Workplace::Automatic if allow_host => "Uses the integrated browser for web pages, a private desktop on this computer for apps, or this computer's own screen when Docker is unavailable. Nothing starts until a task needs it.".into(),
+        Workplace::Automatic if allow_host => "Uses the integrated browser for web pages, a private desktop on this computer for apps, or this computer's own screen when no Docker desktop can be used. Nothing starts until a task needs it.".into(),
         Workplace::Automatic => "Uses the integrated browser for web pages and a private desktop on this computer for apps, whichever the task needs. It never touches your own screen.".into(),
         Workplace::Private => format!("{name} has its own Linux desktop in Docker. Its files, browser profile and sign-ins stay there, away from your screen and from other Bots."),
         Workplace::Shared => format!("One Linux desktop for all Bots, to save memory. One drives the screen at a time and the rest wait their turn; {name} keeps its own folder and browser profile."),
@@ -340,14 +355,17 @@ mod tests {
         assert!(auto.browser && auto.sandbox);
 
         // Docker is gone: no desktop at all, with the reason, even though
-        // Computer Use is on for the user's own threads.
+        // Computer Use is on for the user's own threads; the missing Bot
+        // permission is named so Settings can point at it.
         case.docker = DockerReadiness::Unavailable("Docker is not running.".into());
         let down = plan(&case);
         assert!(down.desktop.is_empty());
-        assert_eq!(down.notes, ["Docker is not running."]);
+        assert_eq!(down.notes, ["Docker is not running.", HOST_NOT_ALLOWED]);
 
         case.bot.allow_host = true;
-        assert_eq!(plan(&case).desktop, [DesktopTarget::Host]);
+        let host_only = plan(&case);
+        assert_eq!(host_only.desktop, [DesktopTarget::Host]);
+        assert_eq!(host_only.notes, ["Docker is not running."]);
         case.docker = DockerReadiness::Ready;
         assert_eq!(
             plan(&case).desktop,
@@ -454,5 +472,72 @@ mod tests {
             describe(Workplace::Automatic, "Ada", false),
             describe(Workplace::Automatic, "Ada", true)
         );
+    }
+
+    #[test]
+    fn automatic_matrix_names_what_is_missing_and_never_widens_permissions() {
+        // Docker down, no host permission, Computer Use on: guidance note.
+        let mut case = input(Workplace::Automatic);
+        case.docker = DockerReadiness::Unavailable("Docker is not running.".into());
+        let refused = plan(&case);
+        assert!(refused.desktop.is_empty());
+        assert_eq!(refused.notes, ["Docker is not running.", HOST_NOT_ALLOWED]);
+
+        // Docker down, host allowed, attended: this PC is the fallback.
+        case.bot.allow_host = true;
+        assert_eq!(plan(&case).desktop, [DesktopTarget::Host]);
+        assert_eq!(plan(&case).notes, ["Docker is not running."]);
+
+        // Unattended needs the second permission and says why.
+        case.unattended = true;
+        let unattended = plan(&case);
+        assert!(unattended.desktop.is_empty());
+        assert!(unattended.notes.contains(&HOST_UNATTENDED.to_owned()));
+        case.bot.host_unattended = true;
+        assert_eq!(plan(&case).desktop, [DesktopTarget::Host]);
+
+        // Global Computer Use off disables the PC even with Bot permissions.
+        case.capabilities.computer = false;
+        let off = plan(&case);
+        assert!(off.desktop.is_empty());
+        assert!(off.notes.contains(&HOST_DISABLED.to_owned()));
+
+        // Docker ready with the private limit reached: shared first, then PC
+        // only when allowed; the reason is named.
+        let mut full = input(Workplace::Automatic);
+        full.bot.allow_host = true;
+        full.private_full = true;
+        let limited = plan(&full);
+        assert_eq!(
+            limited.desktop,
+            [DesktopTarget::Shared, DesktopTarget::Host]
+        );
+        assert!(limited.notes.contains(&PRIVATE_FULL.to_owned()));
+
+        // Bot desktops off: only the PC remains if allowed, and says why.
+        let mut no_docker_cap = input(Workplace::Automatic);
+        no_docker_cap.capabilities.desktop = false;
+        no_docker_cap.bot.allow_host = true;
+        let only_host = plan(&no_docker_cap);
+        assert_eq!(only_host.desktop, [DesktopTarget::Host]);
+        assert!(only_host.notes.contains(&DESKTOPS_DISABLED.to_owned()));
+
+        // Explicit Docker choices never become Host, whatever allow_host says.
+        for place in [Workplace::Private, Workplace::Shared] {
+            let mut explicit = input(place);
+            explicit.bot.allow_host = true;
+            explicit.bot.host_unattended = true;
+            explicit.docker = DockerReadiness::Unavailable("Docker is not running.".into());
+            let only = plan(&explicit);
+            assert_eq!(
+                only.desktop,
+                [if place == Workplace::Private {
+                    DesktopTarget::Private
+                } else {
+                    DesktopTarget::Shared
+                }]
+            );
+            assert!(!only.notes.iter().any(|note| note == HOST_UNATTENDED));
+        }
     }
 }

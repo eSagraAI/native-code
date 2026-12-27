@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+type SnapshotKey = (i64, i64, i64);
+type SnapshotDims = (u32, u32);
+
 const MAX_SCREENSHOTS: usize = 80;
 const MAX_MCP_IMAGE_BASE64: usize = 4_500_000;
 const ACTIVE_WINDOW_MS: u64 = 8_000;
@@ -245,6 +248,10 @@ pub struct ComputerService {
     preview_rx: async_channel::Receiver<()>,
     screenshot_seq: AtomicU64,
     shutting_down: AtomicBool,
+    /// Screenshot size (W×H) of the last snapshot or screenshot for each
+    /// (session, pid, window), so local zoom can map its coordinates onto the
+    /// native-resolution capture.
+    snapshot_space: Mutex<std::collections::HashMap<SnapshotKey, SnapshotDims>>,
 }
 
 fn now_ms() -> u64 {
@@ -335,6 +342,7 @@ impl ComputerService {
             preview_rx,
             screenshot_seq: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
+            snapshot_space: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -608,11 +616,15 @@ impl ComputerService {
             Some(driver) if driver.is_file() => driver.clone(),
             _ => PathBuf::from(engine.path.unwrap_or_default()),
         };
-        Ok((
-            program,
-            vec!["mcp".to_owned(), "--direct".to_owned()],
-            environment,
-        ))
+        // 0.82+ lists only the packed tools on the default MCP surface; Native
+        // Code maps its curated computer_* onto the individual tools, so ask
+        // for the full registry on drivers that have the flag. 0.76–0.81 do not
+        // know `--legacy-mcp` and serve the individual tools by default.
+        let mut args = vec!["mcp".to_owned(), "--direct".to_owned()];
+        if driver_supports_legacy_mcp(engine.version.as_deref()) {
+            args.push("--legacy-mcp".to_owned());
+        }
+        Ok((program, args, environment))
     }
 
     /// The whole-desktop preview target of this service.
@@ -959,19 +971,28 @@ impl ComputerService {
                     .into(),
             );
         }
+        let context = CompactContext {
+            background_only: config.background_only,
+            bounded: config.permission_mode == "bounded",
+        };
+        // Tools Cua Driver 0.82+ retired but Native Code still promises:
+        // framed here, against the driver's own capture, instead of failing
+        // with an unknown-tool error. Same rules: background-only is already
+        // enforced inside (zoom is read-only; verify is a read-only wait).
+        if tool == "computer_zoom" {
+            return self.zoom(session, tool, args);
+        }
+        if tool == "computer_verify" {
+            return self.verify(session, tool, args);
+        }
         let session_label = format!("nc-{session}");
         let call = match tools::build_call(tool, args, &session_label, config.background_only)? {
             Some(call) => call,
             None => {
-                return Ok(ToolOutput {
-                    text: tools::format_status(&self.status()),
-                    images: Vec::new(),
-                });
+                return Err(format!(
+                    "Computer Use cannot run {tool}: it has no Cua Driver mapping."
+                ));
             }
-        };
-        let context = CompactContext {
-            background_only: config.background_only,
-            bounded: config.permission_mode == "bounded",
         };
         self.mark_activity(session, tool, args);
         let runtime = match self.ensure_runtime() {
@@ -1011,6 +1032,20 @@ impl ComputerService {
             self.mark_error(&text);
             return Err(text);
         }
+        if matches!(tool, "computer_snapshot" | "computer_screenshot") {
+            if let Some(structured) = result.structured.as_ref() {
+                if let (Some(pid), Some(window_id), Some(w), Some(h)) = (
+                    structured.get("pid").and_then(Value::as_i64),
+                    structured.get("window_id").and_then(Value::as_i64),
+                    structured.get("screenshot_width").and_then(Value::as_u64),
+                    structured.get("screenshot_height").and_then(Value::as_u64),
+                ) {
+                    if let Ok(mut space) = self.snapshot_space.lock() {
+                        space.insert((session, pid, window_id), (w as u32, h as u32));
+                    }
+                }
+            }
+        }
         let (media, attach_image) =
             self.store_result_image(session, tool, args, &result, &config)?;
         let text = tools::compact_success(tool, args, &result, media.as_ref(), context);
@@ -1019,6 +1054,291 @@ impl ComputerService {
             text,
             images: attach_image.into_iter().collect(),
         })
+    }
+
+    /// `computer_zoom`: Cua Driver 0.82+ retired its `zoom` tool. A fresh
+    /// window capture (display-only, so the agent's snapshot tokens stay
+    /// valid) is cropped here and encoded as JPEG.
+    fn zoom(&self, session: i64, tool: &str, args: &Value) -> Result<ToolOutput, String> {
+        let config = self.config();
+        let pid = args["pid"]
+            .as_i64()
+            .ok_or("computer_zoom requires \"pid\".")?;
+        let window_id = args["windowId"]
+            .as_i64()
+            .ok_or("computer_zoom requires \"windowId\".")?;
+        let (x1, y1, x2, y2) = tools::zoom_box(args)?;
+        let runtime = match self.ensure_runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.mark_error(&error);
+                return Err(error);
+            }
+        };
+        let session_label = format!("nc-{session}");
+        let call_args = json!({
+            "session": session_label,
+            "pid": pid,
+            "window_id": window_id,
+            "include_accessibility_tree": false,
+            "include_screenshot": true,
+            "display_only": true,
+            "max_image_dimension": 0
+        });
+        self.mark_activity(session, tool, args);
+        let result = runtime
+            .client
+            .call_tool("get_window_state", call_args, Duration::from_secs(25))
+            .map_err(|error| self.runtime_failure(&runtime, error))?;
+        if result.is_error {
+            let text = tools::compact_error(
+                tool,
+                &result,
+                CompactContext {
+                    background_only: config.background_only,
+                    bounded: config.permission_mode == "bounded",
+                },
+            );
+            self.mark_error(&text);
+            return Err(text);
+        }
+        let Some(image) = tools::primary_image(&result.images) else {
+            return Err("computer_zoom: Cua Driver returned no screenshot for that window.".into());
+        };
+        let bytes = image.bytes()?;
+        let (width, height) = image_dimensions(&bytes);
+        let (width, height) = (
+            width.ok_or("computer_zoom: the window screenshot has no size.")?,
+            height.ok_or("computer_zoom: the window screenshot has no size.")?,
+        );
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Invalid screenshot from Cua Driver: {e}"))?;
+        // Zoom coordinates follow the last snapshot/screenshot PNG (capped by
+        // its maxDimension); the display-only capture is native resolution, so
+        // map the region between both spaces.
+        let snapshot = self
+            .snapshot_space
+            .lock()
+            .ok()
+            .and_then(|space| space.get(&(session, pid, window_id)).copied());
+        let (left, top, right, bottom) =
+            tools::map_zoom_box(x1, y1, x2, y2, snapshot, width, height);
+        if right <= left || bottom <= top {
+            return Err(format!(
+                "computer_zoom: the requested region lies outside the {width}x{height} window screenshot."
+            ));
+        }
+        let crop = decoded.crop_imm(left, top, right - left, bottom - top);
+        let mut jpeg = Vec::new();
+        crop.write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .map_err(|e| format!("Cannot encode the zoomed region: {e}"))?;
+        let path = self.save_screenshot(tool, &jpeg, "jpg")?;
+        let media = MediaInfo {
+            path: path.to_string_lossy().into_owned(),
+            width: Some(right - left),
+            height: Some(bottom - top),
+        };
+        let attach = (jpeg.len() * 4 / 3 <= MAX_MCP_IMAGE_BASE64).then(|| ImageBlock {
+            mime: "image/jpeg".into(),
+            base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpeg),
+        });
+        let fake = ToolResult {
+            structured: Some(json!({
+                "width": right - left,
+                "height": bottom - top,
+            })),
+            ..Default::default()
+        };
+        let text =
+            tools::compact_success(tool, args, &fake, Some(&media), CompactContext::default());
+        self.finish_activity(session, tool, args, &fake, Some(&media));
+        Ok(ToolOutput {
+            text,
+            images: attach.into_iter().collect(),
+        })
+    }
+
+    /// `computer_verify`: Cua Driver 0.85+ removed `verify_state`. Native Code
+    /// keeps the same contract by polling `get_window_state` (elements format)
+    /// and evaluating the predicates here. `unknown` never counts as success.
+    fn verify(&self, session: i64, tool: &str, args: &Value) -> Result<ToolOutput, String> {
+        let config = self.config();
+        let pid = args["pid"]
+            .as_i64()
+            .ok_or("computer_verify requires \"pid\".")?;
+        let window_id = args["windowId"]
+            .as_i64()
+            .ok_or("computer_verify requires \"windowId\".")?;
+        let expect = args
+            .get("expect")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+            .ok_or("computer_verify requires a non-empty \"expect\" array of predicates.")?;
+        if expect.len() > 8 {
+            return Err("computer_verify accepts up to 8 predicates.".into());
+        }
+        let timeout_ms = args["timeoutMs"].as_u64().unwrap_or(5000).min(30_000);
+        let stable = args["stableSamples"].as_u64().unwrap_or(2).clamp(1, 5) as u32;
+        let runtime = match self.ensure_runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.mark_error(&error);
+                return Err(error);
+            }
+        };
+        let session_label = format!("nc-{session}");
+        let call_args = json!({
+            "session": session_label,
+            "pid": pid,
+            "window_id": window_id,
+            "include_accessibility_tree": true,
+            "include_screenshot": false,
+            "tree_format": "elements",
+            "max_elements": 5000,
+            "timeout_ms": 2000
+        });
+        self.mark_activity(session, tool, args);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(timeout_ms);
+        let mut samples = 0u32;
+        let mut streak = 0u32;
+        let (status, last) = loop {
+            let result = runtime
+                .client
+                .call_tool(
+                    "get_window_state",
+                    call_args.clone(),
+                    Duration::from_secs(30),
+                )
+                .map_err(|error| self.runtime_failure(&runtime, error))?;
+            let (status, predicates, settled) = if result.is_error {
+                // A window that vanished or refused the read yields unknown,
+                // never satisfied.
+                let predicates = expect
+                    .iter()
+                    .map(|_| tools::VerifyPredicate {
+                        status: "unknown",
+                        observed: String::new(),
+                        unknown_reason: Some("window_unreadable".into()),
+                    })
+                    .collect::<Vec<_>>();
+                ("unknown", predicates, false)
+            } else {
+                samples += 1;
+                let state = result.structured.unwrap_or(Value::Null);
+                let predicates = tools::evaluate_verify(expect, &state);
+                let any_false = predicates.iter().any(|p| p.status == "unsatisfied");
+                let any_unknown = predicates.iter().any(|p| p.status == "unknown");
+                let status = if any_false {
+                    "unsatisfied"
+                } else if any_unknown {
+                    "unknown"
+                } else {
+                    "satisfied"
+                };
+                // Only a readable window whose bounds already miss the
+                // predicate is settled; elements may still appear or update.
+                let settled = status == "unsatisfied"
+                    && tools::verify_is_settled(expect, &state, &predicates);
+                (status, predicates, settled)
+            };
+            if status == "satisfied" {
+                streak += 1;
+            } else {
+                streak = 0;
+            }
+            if (status == "satisfied" && streak >= stable) || settled || Instant::now() >= deadline
+            {
+                break (status, predicates);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let structured = json!({
+            "status": status,
+            "elapsed_ms": elapsed_ms,
+            "samples": samples,
+            "predicates": last.iter().enumerate().map(|(index, p)| json!({
+                "index": index,
+                "status": p.status,
+                "observed_json": p.observed,
+                "unknown_reason": p.unknown_reason,
+            })).collect::<Vec<_>>()
+        });
+        let context = CompactContext {
+            background_only: config.background_only,
+            bounded: config.permission_mode == "bounded",
+        };
+        let mut output = ToolOutput {
+            text: tools::compact_success(
+                tool,
+                args,
+                &ToolResult {
+                    structured: Some(structured),
+                    ..Default::default()
+                },
+                None,
+                context,
+            ),
+            images: Vec::new(),
+        };
+        if args.get("includeScreenshot").and_then(Value::as_bool) == Some(true) {
+            let shot = json!({
+                "session": format!("nc-{session}"),
+                "pid": pid,
+                "window_id": window_id,
+                "include_accessibility_tree": false,
+                "include_screenshot": true,
+                "display_only": true,
+                "max_image_dimension": 1280
+            });
+            if let Ok(result) =
+                runtime
+                    .client
+                    .call_tool("get_window_state", shot, Duration::from_secs(20))
+            {
+                if !result.is_error {
+                    if let Ok((media, attach)) =
+                        self.store_result_image(session, tool, args, &result, &config)
+                    {
+                        if let Some(media) = media {
+                            output
+                                .text
+                                .push_str(&format!("\nScreenshot: {}", media.path));
+                        }
+                        if let Some(image) = attach {
+                            output.images.push(image);
+                        }
+                    }
+                }
+            }
+        }
+        let fake = ToolResult::default();
+        self.finish_activity(session, tool, args, &fake, None);
+        Ok(output)
+    }
+
+    fn runtime_failure(&self, runtime: &Arc<DriverRuntime>, error: McpError) -> String {
+        match error {
+            McpError::Timeout(message) => {
+                let note = format!(
+                    "{message} The Computer Use runtime was restarted to clear the stuck call; take a fresh computer_snapshot before retrying."
+                );
+                self.drop_dead_runtime(runtime, Some(note.clone()));
+                self.mark_error(&note);
+                note
+            }
+            McpError::Closed(message) => {
+                let note = format!("{message} The runtime will restart on the next call; take a fresh snapshot if it was already running.");
+                self.drop_dead_runtime(runtime, Some(message));
+                self.mark_error(&note);
+                note
+            }
+            McpError::Protocol(message) => {
+                self.mark_error(&message);
+                format!("Cua Driver rejected the request: {message}")
+            }
+        }
     }
 
     fn store_result_image(
@@ -1280,6 +1600,19 @@ impl Drop for ComputerService {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// 0.82+ needs `--legacy-mcp` to serve the individual tools Native Code maps
+/// onto; 0.76–0.81 reject the flag. Unparseable/absent versions keep the old
+/// invocation, matching the minimum supported series.
+pub(crate) fn driver_supports_legacy_mcp(version: Option<&str>) -> bool {
+    let (Some(version), Ok(since)) = (
+        version.and_then(|v| semver::Version::parse(v).ok()),
+        semver::Version::parse(driver::LEGACY_MCP_SINCE),
+    ) else {
+        return false;
+    };
+    version >= since
 }
 
 fn probe_engine_override(root: &Path, driver: &Path) -> EngineInfo {
@@ -1713,10 +2046,10 @@ mod tests {
             "build": {
                 "version": PINNED_VERSION,
                 "exe_sha256": driver::RELEASE_EXE_SHA256,
-                "git_sha": "feb50f0db82006a4253d083696acafbe4ed3af5b"
+                "git_sha": "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1"
             },
             "ok": true,
-            "probes": [{"label": "binary", "status": "ok", "message": "cua-driver 0.81.1 (x86_64-windows)"}]
+            "probes": [{"label": "binary", "status": "ok", "message": format!("cua-driver {} (x86_64-windows)", PINNED_VERSION)}]
         });
         let report = parse_doctor_output("", &payload.to_string(), 9, true);
         assert!(report.ok);

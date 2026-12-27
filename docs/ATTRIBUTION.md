@@ -54,7 +54,7 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
     Pablo Hdez): outlook; la licencia está en
     [`docs/licenses/LICENSE-SVGL-MIT`](licenses/LICENSE-SVGL-MIT).
 
-- Computer Use en Windows integra **Cua Driver 0.81.1** de
+- Computer Use en Windows integra **Cua Driver 0.87.0** de
   [`trycua/cua`](https://github.com/trycua/cua/tree/main/libs/cua-driver)
   (MIT, Copyright (c) 2025 Cua AI, Inc.) como proceso externo opcional que se
   descarga bajo demanda con verificación SHA-256; la licencia está en

@@ -17,6 +17,17 @@ use std::{
 
 const STDERR_LINES: usize = 40;
 
+/// Cua Driver answers an unknown tool name with JSON-RPC `-32602` ("unknown
+/// tool"). Native Code version-gates `--legacy-mcp`, so this is not an expected
+/// outcome; surfacing it in plain words saves guessing.
+fn protocol_error(message: &str) -> String {
+    if message.contains("unknown tool") {
+        "Cua Driver does not expose this tool in this mode (unknown tool). The installed driver may be newer than Native Code's pin; update Native Code.".into()
+    } else {
+        message.to_owned()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageBlock {
     pub mime: String,
@@ -260,7 +271,7 @@ impl McpClient {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("Cua Driver rejected the request");
-                    return Err(McpError::Protocol(text.to_owned()));
+                    return Err(McpError::Protocol(protocol_error(text)));
                 }
                 Ok(message.get("result").cloned().unwrap_or(Value::Null))
             }

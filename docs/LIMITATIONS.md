@@ -50,7 +50,7 @@ resume el estado real; el registro de verificaciones está en
 
 ## Computer Use y capacidades (Windows)
 
-- **Motor externo**: Computer Use usa Cua Driver 0.81.1 (MIT) como proceso
+- **Motor externo**: Computer Use usa Cua Driver 0.87.0 (MIT) como proceso
   privado `cua-driver mcp --direct`; requiere Windows 10/11 x64 con sesión
   interactiva y UI Automation. Se instala/actualiza bajo demanda en
   `<datos>/computer/driver` con verificación SHA-256 (o se usa una instalación
@@ -67,13 +67,13 @@ resume el estado real; el registro de verificaciones está en
 - **Limited** (`bounded`) solo permite Notepad (ejecutable real de WindowsApps en Win11) y
   Mapa de caracteres; para el resto de apps usar Standard.
 - **Preview PiP**: el stream de ventana está limitado por la captura del driver
-  (~0,3 s/frame medido con 0.76.3 y contrato sin cambios en 0.81.1; escritorio
+  (~0,3 s/frame medido con 0.76.3 y contrato de captura estable en 0.87.0; escritorio
   ~8–10 fps), usa PNG acotado decodificado a RGBA y un único frame en memoria; se
   detiene al cerrar el PiP, sin turno activo o tras 12 s sin actividad. No hay
   audio.
 - **Lanzamiento de apps Store**: en arranques en frío lentos, la activación
   empaquetada (`IApplicationActivationManager`) puede adelantarse a la
-  restauración best-effort de foco de Cua Driver (observado en 0.76.3 y 0.81.1);
+  restauración best-effort de foco de Cua Driver (observado en 0.76.3, 0.81.1 y 0.87.0);
   las acciones background posteriores no roban foco.
 - **Escritorios de Bots**: el compartido no aísla a unos Bots de otros, los
   contenedores tienen red y las teclas o el desplazamiento necesitan **Full

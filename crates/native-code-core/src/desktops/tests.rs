@@ -688,3 +688,250 @@ fn the_terminal_shows_and_manages_only_our_desktops() {
     assert_eq!(rig.docker.world(|w| w.containers.len()), 0);
     assert!(run("stop", &[]).unwrap_err().contains("needs a name"));
 }
+
+#[test]
+fn power_tools_start_stop_and_restart_keep_data() {
+    let rig = rig();
+    let turn = rig.turn(1, "ada", input(Workplace::Private));
+    // Start without touching the screen: same destination as a computer_* call.
+    let started = turn.handle("desktop_start", &json!({})).unwrap().text;
+    assert!(started.contains("running"), "{started}");
+    assert_eq!(rig.docker.count("run"), 1);
+    assert_eq!(turn.target(), Some(DesktopTarget::Private));
+    let again = turn.handle("desktop_start", &json!({})).unwrap().text;
+    assert!(again.contains("running"), "{again}");
+    assert_eq!(rig.docker.count("run"), 1, "idempotent start");
+    assert_eq!(rig.docker.count("start"), 0, "idempotent start");
+    assert!(rig.root.path().join("private/ada").is_dir());
+
+    // Status reports power, last use, limits, queue and input without starting.
+    let status = turn.handle("desktop_status", &json!({})).unwrap().text;
+    for needle in [
+        "power: running",
+        "last used:",
+        "idle limit: stops after 15 min",
+        "private desktops: 1 of 3 running",
+        "screen: free",
+        "input: background only",
+    ] {
+        assert!(status.contains(needle), "missing {needle:?} in {status}");
+    }
+
+    // Stop keeps data (no remove, no volume delete) and forgets the driver.
+    let stopped = turn.handle("desktop_stop", &json!({})).unwrap().text;
+    assert!(stopped.contains("Stopped the private desktop"), "{stopped}");
+    assert_eq!(rig.docker.count("rm"), 0);
+    assert_eq!(rig.docker.count("volume"), 0);
+    assert!(rig.root.path().join("private/ada").is_dir());
+    assert_eq!(turn.target(), None);
+    let status = turn.handle("desktop_status", &json!({})).unwrap().text;
+    assert!(status.contains("power: stopped"), "{status}");
+    assert!(status.contains("stopped with desktop_stop"), "{status}");
+    assert!(
+        status.contains("desktop_start or the next computer_* call"),
+        "{status}"
+    );
+
+    // Idempotent stop.
+    let again = turn.handle("desktop_stop", &json!({})).unwrap().text;
+    assert!(again.contains("already stopped"), "{again}");
+
+    // Restart starts it again, keeps data and reconnects this turn.
+    assert_eq!(rig.docker.count("restart"), 0);
+    let restarted = turn.handle("desktop_restart", &json!({})).unwrap().text;
+    assert!(
+        restarted.contains("Restarted the private desktop"),
+        "{restarted}"
+    );
+    assert_eq!(rig.docker.count("restart"), 1);
+    assert_eq!(rig.docker.count("rm"), 0);
+    assert_eq!(turn.target(), Some(DesktopTarget::Private));
+    let listed = windows(&turn).unwrap();
+    assert!(listed.contains("list_windows by exec"), "{listed}");
+
+    // Stopping then calling computer_* starts the same desktop on demand.
+    turn.handle("desktop_stop", &json!({})).unwrap();
+    assert_eq!(turn.target(), None);
+    windows(&turn).unwrap();
+    assert_eq!(turn.target(), Some(DesktopTarget::Private));
+    assert_eq!(rig.docker.count("start"), 1);
+    turn.end();
+
+    // Every power call is in the audit log without arguments.
+    let log = rig.service.audit.recent(20);
+    for tool in ["desktop_start", "desktop_stop", "desktop_restart"] {
+        assert!(
+            log.iter()
+                .any(|entry| entry.tool == tool && entry.target == "private" && entry.ok),
+            "missing audit entry for {tool}: {log:?}"
+        );
+    }
+}
+
+#[test]
+fn shared_power_tools_refuse_while_another_session_uses_it() {
+    let rig = rig();
+    let ada = rig.turn(1, "ada", input(Workplace::Shared));
+    let bob = rig.turn(2, "bob", input(Workplace::Shared));
+    windows(&ada).unwrap();
+
+    let busy = bob.handle("desktop_stop", &json!({})).unwrap_err();
+    assert!(busy.contains("in use by") && busy.contains("ADA"), "{busy}");
+    assert_eq!(
+        rig.docker.count("stop"),
+        0,
+        "busy shared desktop is not stopped"
+    );
+    let busy = bob.handle("desktop_restart", &json!({})).unwrap_err();
+    assert!(busy.contains("in use by") && busy.contains("ADA"), "{busy}");
+    assert_eq!(rig.docker.count("restart"), 0);
+
+    // Starting is additive: Bob may join the shared desktop, then Ada cannot
+    // stop it either while Bob is attached.
+    let started = bob.handle("desktop_start", &json!({})).unwrap().text;
+    assert!(started.contains("running"), "{started}");
+    let busy = ada.handle("desktop_stop", &json!({})).unwrap_err();
+    assert!(busy.contains("BOB"), "{busy}");
+    bob.end();
+
+    // Once nobody else uses it, stop succeeds; data is kept; start works again.
+    let stopped = ada.handle("desktop_stop", &json!({})).unwrap().text;
+    assert!(stopped.contains("Stopped the shared desktop"), "{stopped}");
+    assert_eq!(rig.docker.count("rm"), 0);
+    assert_eq!(rig.docker.count("volume"), 0);
+    assert!(rig.root.path().join("shared").is_dir());
+    let started = ada.handle("desktop_start", &json!({})).unwrap().text;
+    assert!(started.contains("running"), "{started}");
+    ada.end();
+}
+
+#[test]
+fn power_tools_never_touch_this_pc() {
+    let rig = rig();
+    rig.docker.world(|w| w.running = false);
+    rig.service.refresh();
+    let mut automatic = input(Workplace::Automatic);
+    automatic.bot.allow_host = true;
+    automatic.bot.host_unattended = true;
+    for (session, bot, case) in [(7, "ada", automatic), (8, "bob", input(Workplace::Host))] {
+        let turn = rig.turn(session, bot, case);
+        let started = turn.handle("desktop_start", &json!({})).unwrap().text;
+        assert!(
+            started.contains("this PC") && started.contains("nothing to start"),
+            "{started}"
+        );
+        assert_eq!(turn.target(), None, "start does not open a host session");
+        let stopped = turn.handle("desktop_stop", &json!({})).unwrap_err();
+        assert!(stopped.contains("never stops"), "{stopped}");
+        let restarted = turn.handle("desktop_restart", &json!({})).unwrap_err();
+        assert!(restarted.contains("never stops"), "{restarted}");
+    }
+    for verb in ["run", "start", "stop", "restart", "rm", "volume"] {
+        assert_eq!(rig.docker.count(verb), 0, "{verb}");
+    }
+    let log = rig.service.audit.recent(10);
+    assert_eq!(log.len(), 6);
+    assert!(log
+        .iter()
+        .any(|entry| entry.tool == "desktop_stop" && entry.target == "host" && !entry.ok));
+
+    // Automatic without host permission names what is missing instead of
+    // silently falling back or touching the PC.
+    let turn = rig.turn(9, "cy", input(Workplace::Automatic));
+    let error = turn.handle("desktop_start", &json!({})).unwrap_err();
+    assert!(error.contains("may not use this PC"), "{error}");
+    assert!(
+        error.contains("Docker is installed but not running"),
+        "{error}"
+    );
+    assert_eq!(turn.target(), None);
+}
+
+#[test]
+fn automatic_fallback_matrix_and_private_limit() {
+    let rig = rig();
+    // 1) Automatic, Docker down, host allowed, attended: reaches this PC.
+    rig.docker.world(|w| w.running = false);
+    rig.service.refresh();
+    let mut hosted = input(Workplace::Automatic);
+    hosted.bot.allow_host = true;
+    let turn = rig.turn(1, "ada", hosted.clone());
+    let error = windows(&turn).unwrap_err();
+    assert!(
+        error.contains("Docker is installed but not running")
+            && error.contains("not available in this process"),
+        "{error}"
+    );
+
+    // 2) Unattended turns need the second permission.
+    hosted.unattended = true;
+    let turn = rig.turn(2, "ada", hosted.clone());
+    let refused = windows(&turn).unwrap_err();
+    assert!(refused.contains("may not use this PC"), "{refused}");
+    hosted.bot.host_unattended = true;
+    let turn = rig.turn(3, "ada", hosted);
+    let allowed = windows(&turn).unwrap_err();
+    assert!(
+        allowed.contains("not available in this process"),
+        "{allowed}"
+    );
+
+    // 3) Explicit choices never wander: Private/Shared stay Docker, Host stays
+    // Host even when Docker is ready.
+    for place in [Workplace::Private, Workplace::Shared] {
+        let mut case = input(place);
+        case.bot.allow_host = true;
+        case.bot.host_unattended = true;
+        let error = windows(&rig.turn(4, "ada", case)).unwrap_err();
+        assert!(!error.contains("not available in this process"), "{error}");
+        assert!(error.contains("not running"), "{error}");
+    }
+    let host = windows(&rig.turn(5, "ada", input(Workplace::Host))).unwrap_err();
+    assert!(host.contains("not available in this process"), "{host}");
+
+    // 4) Automatic with private limit reached goes to Shared, and a refreshed
+    // snapshot is used even on a brand-new service instance.
+    rig.docker.world(|w| w.running = true);
+    rig.service.refresh();
+    rig.service.configure(DesktopConfig {
+        max_private: 1,
+        ..rig.service.config()
+    });
+    windows(&rig.turn(6, "ada", input(Workplace::Automatic))).unwrap();
+    // Same root (same owner id) and Docker world, brand-new empty snapshot.
+    let fresh = DesktopService::start_with(
+        rig.root.path().to_path_buf(),
+        "native-code-test",
+        Arc::new(rig.docker.clone()),
+        Duration::from_millis(900),
+    )
+    .unwrap();
+    fresh.configure(DesktopConfig {
+        max_private: 1,
+        ..fresh.config()
+    });
+    let bob = TurnRouter::new(
+        fresh.clone(),
+        None,
+        TurnOwner {
+            session: 7,
+            bot: "bob".into(),
+            name: "BOB".into(),
+        },
+        input(Workplace::Automatic),
+    )
+    .with_screen_wait(Duration::from_millis(40));
+    windows(&bob).unwrap();
+    assert_eq!(bob.target(), Some(DesktopTarget::Shared));
+    assert_eq!(
+        rig.docker.world(|w| w
+            .containers
+            .values()
+            .filter(|c| c.labels[docker::LABEL_KIND] == "private")
+            .count()),
+        1,
+        "private limit respected on a cold cache"
+    );
+    assert!(!windows(&bob).unwrap().is_empty());
+    bob.end();
+}

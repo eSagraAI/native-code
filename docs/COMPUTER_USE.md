@@ -24,32 +24,74 @@ Settings → Computer Use.
 
 | Elemento | Valor |
 | --- | --- |
-| Release fijada de Cua Driver | **`cua-driver-rs-v0.81.1`**, publicada el 2026-12-20 (GitHub API de `trycua/cua`; etiqueta GitHub `pre-release` por la política del monorepo, SemVer estable según sus notas; las releases `cua-driver-rs-*` son independientes de Cua Spaces/SDK) |
-| Releases intermedias revisadas | `0.76.6`, `0.76.7`, `0.76.8`, `0.77.0`, `0.77.1`, `0.78.0`, `0.79.0`, `0.79.3` (2026-12-17 a 2026-12-20; no hay assets publicados de `0.76.4`/`0.76.5`) |
+| Release fijada de Cua Driver | **`cua-driver-rs-v0.87.0`**, publicada el 2026-12-27T07:34:36Z (GitHub API de `trycua/cua`; etiqueta GitHub `pre-release` por la política del monorepo, SemVer estable según sus notas; las releases `cua-driver-rs-*` son independientes de Cua Spaces/SDK) |
+| Releases intermedias revisadas | `0.82.0`, `0.82.1`, `0.83.0`, `0.84.0`, `0.84.1`, `0.85.0`, `0.86.0`, `0.87.0` (2026-12-27) |
 | Repositorio / crate | `https://github.com/trycua/cua`, `libs/cua-driver` (Rust workspace `libs/cua-driver/rust`) |
 | Licencia del driver | **MIT** (`LICENSE.md` del repo, Copyright (c) 2025 Cua AI, Inc.; `workspace.package.license = "MIT"`). Copia en [`docs/licenses/LICENSE-CUA-DRIVER-MIT`](licenses/LICENSE-CUA-DRIVER-MIT). La extensión opcional `cua-perception` (OmniParser/AGPL) **no** se usa ni se instala |
-| Build de referencia | `git_sha feb50f0db820` (`feb50f0db82006a4253d083696acafbe4ed3af5b`), `cua-driver.exe` SHA-256 `97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481` (36 015 440 bytes) |
-| Asset Windows x64 | `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-binary.zip` (34 385 760 bytes) |
-| SHA-256 del ZIP | `32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471` (coincide con `checksums.txt` y `SHA256SUMS` de la release) |
-| Versión mínima soportada | `0.76.0`; versión fijada y probada: `0.81.1` |
+| Build de referencia | `git_sha 58fd2cf726de` (`58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1`), `cua-driver.exe` SHA-256 `4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57` (30 275 408 bytes) |
+| Asset Windows x64 | `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-binary.zip` (27 014 034 bytes) |
+| SHA-256 del ZIP | `5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78` (coincide con `checksums.txt` de la release) |
+| SHA-256 Linux CLI | x86_64 `cfa4e0088dd8d75933021a1335cbec99a426407a6001dcbfb1a716ba798eab64`, arm64 `dd5edb532a7ce8b3697eb6ae3f4f3ef4cb17d09e2d13910e73fe57e2cb2ac409` (los usa la imagen `native-code-cua:*`) |
+| Versión mínima soportada | `0.76.0`; versión fijada y probada: `0.87.0`. El arranque añade `--legacy-mcp` solo desde `0.82.0` (`LEGACY_MCP_SINCE`), la primera versión con la superficie individual fuera de `tools/list`; las instalaciones 0.76–0.81 lo rechazarían |
 | Instalador oficial alternativo | `irm https://cua.ai/driver/install.ps1 \| iex` (botón «Copy install command» en Settings) |
 
-Actualizado el 2026-12-20: se descargó el ZIP oficial de `0.81.1`, se verificaron
-sus SHA-256, se ejecutó `cua-driver.exe --version` (`cua-driver 0.81.1`) y
-`cua-driver doctor --json` (`build.version=0.81.1`,
-`build.exe_sha256=97e38f…`, `build.git_sha=feb50f0db820…`, `ok=true`, probes
-`binary`, `install dir`, `home dir`, `telemetry`, `interactive session`,
-`UI Automation` y `EnumWindows`). El contrato que usa Native Code no cambió:
-`doctor --json` mantiene la misma forma, los `input_schema` de las tools legacy
-son idénticos entre 0.76.3 y 0.81.1 y `launch_app` añade `app_pid` para apps
-Store alojadas en `ApplicationFrameHost` (se muestra en `computer_launch`).
-Desde 0.77.0 el runtime directo de `mcp` en Windows/Linux anuncia la superficie
-packed (`apps`, `computer`, `browser`, `recording`) en `tools/list`, pero los
-nombres legacy siguen invocables sin `--legacy-mcp` (verificado con todas las
-tools de Native Code); no se pasa `--legacy-mcp` para seguir siendo compatible
-con instalaciones 0.76.x. Fixes de 0.81.1: double-click background cuando
-`WS_EX_NOACTIVATE` mantiene el foreground anterior y pid propio (`app_pid`) de
-apps Store alojadas desde `launch_app`.
+Actualizado el 2026-12-27: se descargó el ZIP oficial de `0.87.0`, se verificaron
+sus SHA-256, se ejecutó `cua-driver.exe --version` (`cua-driver 0.87.0`),
+`cua-driver doctor --json` (`build.version=0.87.0`,
+`build.exe_sha256=4b90fd…`, `build.git_sha=58fd2cf726de…`, `ok=true`, 10
+probes: `binary`, `install dir`, `home dir`, `telemetry` desactivada,
+`interactive session`, `UI Automation`, `EnumWindows visible` y los probes de
+`Browser`) y se listó `tools/list` con `mcp --direct` (3 tools packed: `apps`,
+`computer`, `browser`) y con `--legacy-mcp` (38 tools individuales en Windows).
+El ZIP incluye ahora `cua-driver.exe`, `cua-driver-uia.exe`, `cua_driver_sdk.dll`,
+`cua_driver_node_runtime.node` y `cua_driver_abi.h`; la instalación gestionada
+extrae y conserva todo el directorio y sigue verificando el SHA-256 de
+`cua-driver.exe`.
+
+Contrato 0.81.1 → 0.87.0 y adaptación de Native Code:
+
+- **Superficie packed por defecto (0.82.0+).** `mcp --direct` lista solo
+  `apps`, `computer` y `browser`. Native Code sigue mapeando sus `computer_*`
+  sobre las tools individuales y pide el registro completo con `--legacy-mcp`
+  desde 0.82.0; el runtime remoto del contenedor (`nc-driver.sh`) hace lo mismo.
+- **Tools retiradas.** `verify_state` (0.87.0), `zoom`, `move_cursor`,
+  `double_click`, `right_click`, `hotkey`, `get_cursor_position` y
+  `get_screen_size` (0.86.0) ya no existen en el registro. Native Code conserva
+  su superficie sin perder funciones:
+  - `computer_press_key` envía `press_key` con `key` + `modifiers`.
+  - `computer_click`/`computer_drag` usan `count`/`button` (sin `double_click`/
+    `right_click`); se elimina `fromZoom` y se añade `captureId` y
+    `coordinate_space` en el driver.
+  - `computer_move_cursor` se mapea a `hover` (solo mueve el cursor overlay en
+    ventana; `scope:"desktop"` mueve el puntero real y sigue bloqueado en
+    background-only).
+  - `computer_zoom` se implementa en Native Code sobre una captura display-only
+    a resolución nativa (`get_window_state`), recortando y codificando JPEG con
+    `image`; no invalida tokens.
+  - `computer_verify` se evalúa en Native Code leyendo `get_window_state`
+    (`tree_format:"elements"`) y aplicando los mismos predicados
+    (`window`/`element`) con espera y `stableSamples`; `unknown` nunca es éxito.
+  - `computer_steps` traduce los nombres antiguos `double_click`, `right_click`,
+    `hotkey` y `move_cursor` a `click`/`press_key`/`hover` y pasa los argumentos
+    exactos que exige `run_steps` (0.87.0 ya no busca destinos por
+    `role`/`name`/`app`/`window` ni acepta `wait_for`/`expect` dentro del lote;
+    `observe` sigue disponible). La guía documenta el contrato nuevo.
+- **Manifiesto bounded.** Un manifiesto que nombra `verify_state` (o cualquier
+  tool retirada) no carga en 0.87.0. La lista de tools permitidas se actualizó
+  al registro vigente (sin `double_click`/`right_click`/`hotkey`/`move_cursor`/
+  `verify_state`/`zoom`/`get_cursor_position`/`get_screen_size`; con `hover` y
+  `run_steps`). Verificado en modo bounded real: permite Mapa de caracteres /
+  Notepad y rechaza `cmd.exe`.
+- **Motor browser legacy retirado (0.85.0+).** Native Code no usa las tools de
+  browser del driver; el navegador integrado es propio.
+- **Linux/X11/Wayland.** 0.87.0 estandariza Wayland en Portals/`ext`/`wlr` y
+  mantiene X11/Xvfb sin cambios; el escritorio de Bot fija
+  `XDG_SESSION_TYPE=x11` y se verificó con Docker real (ver
+  [`docs/VERIFICATION.md`](VERIFICATION.md)).
+- **Windows heredado de 0.84–0.87.** Rescalado de capturas PrintWindow en DPI
+  virtualizado, verificación de `explorer.exe`, colocación de cursor antes de
+  clics, `type_text` en Notepad empaquetado, foco restaurado tras input
+  foreground, lecturas UIA más rápidas y rechazo de ventanas colgadas.
 
 Cua Driver se distribuye como binario Rust independiente (sin Python/Node en
 runtime). Native Code **no** incrusta el binario en el repo ni en el instalador:
@@ -89,17 +131,21 @@ ComputerService (crates/native-code-core/src/computer/)
 - El runtime se arranca **perezosamente** en la primera tool de un turno con
   Computer Use activo (o al activar/Reiniciar en Settings) y se para al
   desactivar, al cambiar el modo de permisos y al salir de la app.
-- `mcp --direct` es privado de Native Code. Se limpian del entorno las variables
-  de autorización heredadas (`CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS`, etc.) y
-  se fija el modo (`standard` o `bounded`) por entorno; nunca se usa
-  `unrestricted`.
+- `mcp --direct [--legacy-mcp]` es privado de Native Code. Se limpian del entorno
+  las variables de autorización heredadas (`CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS`,
+  etc.) y se fija el modo (`standard` o `bounded`) por entorno; nunca se usa
+  `unrestricted`. `--legacy-mcp` se añade solo si la versión detectada es
+  >= `0.82.0`.
 - Telemetría de Cua Driver desactivada para este proceso
   (`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `CUA_DRIVER_RS_UPDATE_CHECK=false`,
   `CUA_DRIVER_DISABLE_RUN_SCRIPT=1`). `run_script` de Cua Driver no se expone.
-- Protocolo MCP legacy `2025-06-18` (soportado por 0.76.x), JSON-RPC 2.0 por
-  líneas, hilo lector dedicado, un id por llamada, timeout por tool (20–35 s;
-  70 s para `computer_steps`), shutsown ordenado por EOF de stdin y kill del
+- Protocolo MCP legacy `2025-06-18` (soportado por 0.76.x–0.87.x), JSON-RPC 2.0
+  por líneas, hilo lector dedicado, un id por llamada, timeout por tool (20–35 s;
+  70 s para `computer_steps`), shutdown ordenado por EOF de stdin y kill del
   árbol solo si no sale en 1,5 s. Un timeout invalida y reinicia el runtime.
+- El contenedor de Bot (`nc-driver.sh`) arranca `cua-driver serve` por sesión y
+  conecta `cua-driver mcp --socket` con `--legacy-mcp` si el binario lo soporta
+  (0.87.0 lo exige para listar las tools individuales que usa Native Code).
 - Las sesiones del driver se etiquetan `nc-<session_id>`: los snapshots y tokens
   de una conversación quedan aislados de los de otra. El stream de preview usa
   su propia etiqueta `nc-preview` con `display_only:true` para no tocar
@@ -211,17 +257,17 @@ imprime la ruta).
 | `computer_quit` | `pid` | Termina el proceso indicado |
 | `computer_snapshot` | `pid`, `windowId`, `query?`, `includeScreenshot?`, `maxElements?`, `maxDepth?`, `since?`, `timeoutMs?`, `maxDimension?` | Árbol UIA compacto + token `<snapshotId>:N` + screenshot acotado; diff con `since` |
 | `computer_screenshot` | `pid`, `windowId`, `maxDimension?` | Solo captura (no invalida tokens) |
-| `computer_desktop` | `maxDimension?` | Captura del monitor primario + `capture_id` (solo lectura) |
-| `computer_zoom` | `pid`, `windowId`, `x1..y2` | Recorte JPEG a resolución nativa |
-| `computer_click` | `pid?`, `windowId?`, `scope?`, `elementToken?`, `x?`, `y?`, `button?`, `count?`, `action?`, `deliveryMode?`, `modifier?`, `fromZoom?`, `captureId?` | Click por token (UIA Invoke/expand) o píxel ventana; efecto/ruta/modo |
+| `computer_desktop` | `maxDimension?`, `metadataOnly?="display"\|"pointer"` | Captura del monitor primario + `capture_id` (solo lectura) o solo metadatos de pantalla/puntero |
+| `computer_zoom` | `pid`, `windowId`, `x1..y2` | Recorte JPEG local (Native Code) de una captura display-only a resolución nativa; no invalida tokens |
+| `computer_click` | `pid?`, `windowId?`, `scope?`, `elementToken?`, `x?`, `y?`, `button?`, `count?` (2 = doble), `action?` (`select`/`expand`/`collapse`), `deliveryMode?`, `modifier?`, `captureId?` | Click por token (UIA Invoke/expand) o píxel ventana; efecto/ruta/modo |
 | `computer_type` | `pid?`, `windowId?`, `scope?`, `elementToken?`, `x?`, `y?`, `text`, `deliveryMode?`, `delayMs?` | Con token escribe vía ValuePattern y verifica readback; si no, texto al foco |
-| `computer_press_key` | `pid?`, `windowId?`, `scope?`, `elementToken?`, `x?`, `y?`, `key`, `modifiers?`, `deliveryMode?` | Tecla única (`press_key`) o chord (`hotkey`) |
+| `computer_press_key` | `pid?`, `windowId?`, `scope?`, `elementToken?`, `x?`, `y?`, `key`, `modifiers?`, `deliveryMode?` | Tecla única o chord: ambos van como `press_key` con `modifiers` (0.82+ retiró `hotkey`) |
 | `computer_set_value` | `elementToken`, `value`, `pid?`, `windowId?`, `deliveryMode?` | Valor UIA directo |
 | `computer_scroll` | `pid?`, `windowId?`, `direction`, `amount?`, `by?`, `scope?`, `elementToken?`, `x?`, `y?`, `deliveryMode?` | Scroll por ticks o página |
-| `computer_drag` | `pid?`, `windowId?`, `scope?`, `fromX/fromY/toX/toY`, `button?`, `durationMs?`, `modifier?`, `fromZoom?`, `deliveryMode?` | Arrastre ventana-local |
-| `computer_move_cursor` | `x`, `y`, `scope?=window`, `cursorId?` | Mueve el cursor overlay del agente (no el puntero real); `desktop` bloqueado en background-only |
-| `computer_verify` | `pid`, `windowId`, `expect[]`, `includeScreenshot?`, `timeoutMs?`, `stableSamples?` | `satisfied`/`unsatisfied`/`unknown`; `unknown` nunca cuenta como éxito |
-| `computer_steps` | `steps[]` (1–64), `pid?`, `windowId?`, `app?`, `window?`, `deliveryMode?`, `foregroundFallback?`, `observe?`, `delayMs?` | Lote de acciones con `wait_for`/`expect` y observación final |
+| `computer_drag` | `pid?`, `windowId?`, `scope?`, `fromX/fromY/toX/toY`, `button?`, `durationMs?`, `modifier?`, `deliveryMode?` | Arrastre ventana-local |
+| `computer_move_cursor` | `x`, `y`, `scope?=window\|desktop` | Mapea a `hover` (0.86+ retiró `move_cursor`): overlay en ventana; `desktop` mueve el puntero real y se bloquea en background-only |
+| `computer_verify` | `pid`, `windowId`, `expect[]`, `includeScreenshot?`, `timeoutMs?`, `stableSamples?` | Evaluado en Native Code sobre `get_window_state` (`elements`) porque 0.87.0 retiró `verify_state`; `satisfied`/`unsatisfied`/`unknown`, nunca éxito desde `unknown` |
+| `computer_steps` | `steps[]` (1–64), `pid?`, `windowId?`, `deliveryMode?`, `foregroundFallback?`, `observe?`, `delayMs?` | Lote `run_steps` de acciones exactas (`{tool,args}`: click/type_text/set_value/press_key/scroll/drag/hover); traduce `double_click`/`right_click`/`hotkey`/`move_cursor`; sin búsqueda por rol/nombre ni `wait_for`/`expect` (0.87.0) |
 
 Notas de contrato:
 
@@ -237,11 +283,19 @@ Notas de contrato:
   `ambiguous_window_target`, etc.
 - `computer_verify` acepta predicados `{element:{selector:{role?,
   label_contains?},exists?,value_equals?,enabled?,selected?}}` y
-  `{window:{exists?,bounds?}}`. Los rows dentro de `Document`/`WebArea` o
-  `embedded` se consideran superficie web no confiable y devuelven
-  `status=unknown` con `unknown_reason=untrusted_source`; usar predicados de
-  ventana o controles nativos (p. ej. `role:"Button"`) para verificar en
-  background.
+  `{window:{exists?,bounds?}}`. Native Code los evalúa sobre la lista
+  `elements` de una lectura fresca `get_window_state` (equivalente al retirado
+  `verify_state`); los elementos dentro de un subárbol `Document`/`WebArea`
+  devuelven `status=unknown` con `unknown_reason=untrusted_source` si no hay un
+  control nativo que satisfaga el predicado. `unknown` nunca es éxito.
+- `computer_zoom` recorta en Native Code (JPEG) una captura display-only a
+  resolución nativa; las coordenadas son las mismas del PNG de
+  `computer_snapshot` y los tokens siguen válidos.
+- `computer_press_key` con `modifiers` se envía como `press_key(modifiers)` en
+  lugar de `hotkey`; un chord que el target rechaza en background devuelve
+  `background_unavailable` con la indicación de reintentar en foreground solo si
+  el usuario lo permite. `computer_steps` acepta los nombres antiguos
+  `double_click`/`right_click`/`hotkey`/`move_cursor` y los traduce.
 
 ### CLI y MCP por turno
 
@@ -278,7 +332,7 @@ muere al terminar el turno (`computer_bridge.rs`).
   turno de Computer Use activo, un hilo dedicado (`nc-cua-stream`) captura
   periódicamente la ventana objetivo con `get_window_state {display_only:true,
   include_accessibility_tree:false, max_image_dimension:640}` (~290 ms por
-  captura de ventana medido con 0.76.3; contrato sin cambios en 0.81.1) o el
+  captura de ventana medido con 0.76.3; contrato de captura estable en 0.87.0) o el
   escritorio con `get_desktop_state`
   (~65 ms). El driver hace el downscale antes de codificar el PNG; Native Code
   decodifica a RGBA, guarda **un único frame** (se descarta el anterior, sin
@@ -308,8 +362,10 @@ muere al terminar el turno (`computer_bridge.rs`).
   de navegador existente, etc.).
 - **Limited** (`bounded`): manifiesto YAML deny-by-default generado en
   `<datos>/computer/bounded-manifest.yaml` con tools curadas y allowlist de apps
-  (Notepad resuelto a su `.exe` real, Mapa de caracteres). Herramientas de
-  archivos, portapapeles, browser y `run_script` quedan fuera.
+  (Notepad resuelto a su `.exe` real, Mapa de caracteres). La lista de tools
+  solo nombra las existentes en el registro 0.87.0 (un manifiesto con
+  `verify_state` u otra tool retirada no carga); herramientas de archivos,
+  portapapeles, browser y `run_script` quedan fuera.
 - **Stay in the background** (por defecto): bloquea en el servicio, antes de llamar al
   driver, `deliveryMode:"foreground"`, `foregroundFallback`, `scope:"desktop"`,
   `computer_move_cursor scope=desktop` y `computer_focus`. Desactivarlo habilita
@@ -340,14 +396,16 @@ muere al terminar el turno (`computer_bridge.rs`).
 ## Verificación
 
 Ver [`docs/VERIFICATION.md`](VERIFICATION.md) (secciones «Resultados de Computer
-Use y capacidades (2026-12-16)» y «Resultados de Computer Use con Cua Driver
-0.81.1 (2026-12-20)»): tests unitarios e integración real con Cua Driver
-0.81.1 (Notepad en background: windows, snapshot UIA + PNG, type con readback,
-click UIA, pressKey, steps, verify, foco preservado, preview en vivo y parada;
-modo Bounded), flujo de actualización real desde 0.76.3 instalado (detección
-outdated, descarga verificada, extracción, SHA, doctor y estado 0.81.1),
-fmt, Clippy, tests dirigidos y build `native-dev`. Capturas locales no
-versionadas en el repositorio.
+Use con Cua Driver 0.87.0 (2026-12-27)», «Resultados de Computer Use con Cua
+Driver 0.81.1 (2026-12-20)» y anteriores): tests unitarios e integración real
+con Cua Driver 0.87.0 (Notepad en background: windows, snapshot UIA + PNG,
+zoom local sin invalidar tokens, type con readback, click UIA, hover,
+pressKey, error accionable de chord, steps y traducción de nombres antiguos,
+verify local, foco preservado, preview en vivo y parada; modo Bounded real con
+manifiesto actualizado), escritorio Linux real en Docker con la imagen
+`native-code-cua:0.87.0-*` (privado/compartido, power tools, datos
+conservados, cola), fmt, Clippy, tests dirigidos y build `native-dev`.
+Capturas locales no versionadas en el repositorio.
 
 ## Limitaciones conocidas
 
@@ -357,17 +415,22 @@ versionadas en el repositorio.
   se observa y las acciones background van dirigidas a una ventana; las toolkits
   que ignoran input postado requieren habilitar foreground.
 - El stream del PiP para ventanas está limitado por la captura del driver
-  (~0,3 s por frame medido con 0.76.3; sin cambios de contrato en 0.81.1); el
+  (~0,3 s por frame; el contrato de captura se mantiene en 0.87.0); el
   escritorio llega a ~8–10 fps. No hay audio ni vídeo H.264; los frames son PNG
   acotados decodificados a RGBA.
 - En arranques en frío lentos de apps Store empaquetadas (p. ej. Notepad),
   `IApplicationActivationManager` puede activar la ventana antes de que termine
-  la restauración best-effort de foco de Cua Driver; se observó igual en 0.76.3
-  y 0.81.1. Las acciones background posteriores (snapshot, type, click,
+  la restauración best-effort de foco de Cua Driver; se observó igual en 0.76.3,
+  0.81.1 y 0.87.0. Las acciones background posteriores (snapshot, type, click,
   press_key, steps, verify) no roban foco ni mueven el cursor real.
 - El modo Bounded cubre Notepad y Mapa de caracteres; para el resto de apps usar
   Standard.
 - La instalación automática descarga el ZIP oficial de Windows x64 fijado a
-  0.81.1; en otras arquitecturas/OS se muestra el comando oficial.
+  0.87.0; en otras arquitecturas/OS se muestra el comando oficial.
+- Cua Driver 0.82+ retiró `verify_state`, `zoom`, `move_cursor`, `hotkey`,
+  `double_click`, `right_click`, `get_cursor_position` y `get_screen_size`.
+  Native Code mantiene sus equivalentes `computer_verify`, `computer_zoom` y
+  `computer_move_cursor` en su propia capa; los clientes que llamen al driver
+  directamente deben usar la superficie packed o `--legacy-mcp`.
 - El agente no puede usar el driver vía `run_script`, portapapeles ni
   grabación; esas superficies quedan fuera de la allowlist de Native Code.
