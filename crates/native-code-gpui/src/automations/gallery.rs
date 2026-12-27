@@ -70,18 +70,7 @@ impl Automations {
             }
         }) {
             let selected = template.clone();
-            let path = match template.icon.as_str() {
-                "alert" => "alert-circle",
-                "lock" => "lock",
-                "file" => "file",
-                "check" => "check",
-                "pr" => "git-pull-request",
-                "inbox" => "inbox",
-                "terminal" => "terminal",
-                "note" => "note",
-                "gauge" => "gauge",
-                _ => "search",
-            };
+            let path = template_icon(&template.icon);
             cards.push(
                 div()
                     .id(SharedString::from(format!("template-{}", template.id)))

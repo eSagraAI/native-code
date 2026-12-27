@@ -2,6 +2,8 @@
 use std::collections::HashMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
+pub mod templates;
+
 use serde::{Deserialize, Serialize};
 
 use chrono::{Datelike, Local, TimeZone, Timelike};

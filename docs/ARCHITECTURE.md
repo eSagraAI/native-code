@@ -757,28 +757,36 @@
   por defecto). El runtime arranca el bridge solo si la capacidad efectiva está
   activa y hay servicio global inicializado en `shell.rs` bajo
   `<data dir>/connectors`.
-- `crates/native-code-gpui/src/marketplace/mod.rs` (Marketplace → Apps) es un
-  destino de primer nivel (`AppView::Marketplace`, `Shell::open_marketplace`):
-  cabecera propia, sección **Apps** con contador de conectadas y acciones
-  **Connection settings** + **Add custom** en su cabecera, búsqueda redondeada
-  en vivo que en la vista por defecto muestra los curados por categoría y al
-  buscar consulta todo el catálogo combinado (curados primero, sección
-  **Results** acotada a 60 tarjetas con total de coincidencias), chips/secciones
-  por categoría con contador y See all, rejilla responsive de 1–2 columnas con
-  logos de marca embebidos (`crates/native-code-gpui/assets/connectors/*.svg`)
-  o monograma determinista para apps remotas, CTA Connect/Connected, estados de
-  carga/error de catálogo/vacío y popover por app con cuentas conectadas e
-  insignia **Active**, cambio de cuenta activa, campo de etiqueta +
-  **Connect another**, Test, Disconnect y selector de backend. El disclosure
-  **Connection settings** de la cabecera contiene el campo de API key de
-  Composio (guardada en el Vault, nunca en claro; incluye Save/Test/Forget y
-  estado validado) y el panel de detección directa con modos Auto/Direct
-  MCP/Composio; los avisos accionables abren Settings → Vault o MCP.
+- `crates/native-code-gpui/src/marketplace/{mod,detail,skills,templates}.rs`
+  (Marketplace) es un destino de primer nivel (`AppView::Marketplace`,
+  `Shell::open_marketplace`): cabecera con pestañas **Apps / Skills /
+  Templates**, búsqueda, filtros, orden y detalle con migas y acción principal.
+  **Apps** conserva el catálogo combinado (curados por categoría, búsqueda en
+  todo el catálogo remoto cacheado con curados primero y sección **Results**
+  acotada a 60 tarjetas), orden Curated / A–Z / Connected first, chips y
+  secciones con contador y See all, rejilla responsive 1–2 columnas con logos
+  de marca embebidos (`crates/native-code-gpui/assets/connectors/*.svg`) o
+  monograma determinista, CTA Connect/Connected, estados de
+  carga/error/vacío, popover por app (cuentas, **Active**, Connect another,
+  Test, Disconnect, backend) y página de detalle con conexión, cuentas,
+  backend, metadatos, uso y apps relacionadas; el disclosure **Connection
+  settings** mantiene el campo de API key de Composio en el Vault (Save/Test/
+  Forget, estado validado) y la detección directa Auto/Direct MCP/Composio.
+  **Skills** lee la biblioteca instalada y las skills descubiertas mediante
+  `native-code-core/src/skills/catalog.rs` (búsqueda, colecciones, orden,
+  secciones, preview de importación, Enable/Disable persistido en
+  `disabled_skill_paths`, Uninstall con confirmación, instrucciones Markdown,
+  recursos y Settings → Skills). **Templates** lee
+  `native-code-core/src/automations/templates.rs` (búsqueda, categorías,
+  popular, detalle con prompt/calendario y **Use template** que abre el editor
+  precargado vía `open_template`/`use_template`). Selectores estables, foco de
+  teclado visible, `role`/`aria` y rejillas 3/2/1 columnas en claro y oscuro.
   `settings/pages/computer.rs` conserva la capacidad global **Connector
   tools**, el enlace **Browse apps** y los overrides por hilo y Bot. La
   fila de la app en el chat muestra opcionalmente la etiqueta de cuenta
   pasada a `connectors_execute`. El detalle de APIs, fuentes, seguridad y
-  límites está en [`CONNECTORS.md`](CONNECTORS.md).
+  límites está en [`CONNECTORS.md`](CONNECTORS.md); skills en
+  [`SKILLS.md`](SKILLS.md) y plantillas en [`AUTOMATIONS.md`](AUTOMATIONS.md).
 - En el chat, las ejecuciones de conectores no se muestran como tools genéricas:
   `tool/connectors.rs` resuelve app/marca y acción humana, y
   `transcript/connectors.rs` las dibuja como una fila siempre visible (logo de

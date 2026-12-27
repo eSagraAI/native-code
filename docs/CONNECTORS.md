@@ -34,7 +34,7 @@ cuando la app admite ambos.
 | --- | --- |
 | `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, `RemoteApp` normalizado, categorías mapeadas, slug de Composio y soporte directo), `catalog_cache.rs` (caché versionada `catalog-cache.json` con TTL 24 h), `types.rs` (vistas `AppView`/`AccountView`, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado, catálogo paginado y `alias` en Connect Link), `service.rs` (`ConnectorsService` global, Vault, catálogo combinado, snapshot, connect/disconnect/test/search/execute, selección de cuenta activa y apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
 | `crates/native-code-core/src/connectors_bridge.rs` | Capability efímera por turno: MCP stdio `native-code connectors-mcp` (servidor `native_code_connectors`), CLI `native-code connectors ...`, entorno de servidores MCP directos y helpers de inyección para Claude, Codex y ACP. |
-| `crates/native-code-gpui/src/marketplace/mod.rs` | Marketplace → Apps (`AppView::Marketplace`, `Marketplace`): catálogo combinado (curados destacados + búsqueda en todo el catálogo remoto cacheado, curados primero), tarjetas con estado, popover por app con cuentas conectadas/activa, **Connect another** con etiqueta, Test/Disconnect/backend y disclosure **Connection settings** con la API key de Composio y la detección MCP directa. |
+| `crates/native-code-gpui/src/marketplace/{mod,detail,skills,templates}.rs` | Marketplace (`AppView::Marketplace`, `Marketplace`): pestañas Apps / Skills / Templates; en Apps, catálogo combinado (curados destacados + búsqueda en todo el catálogo remoto cacheado, curados primero), orden Curated / A–Z / Connected first, tarjetas con estado y acceso a detalle, popover por app con cuentas conectadas/activa, **Connect another** con etiqueta, Test/Disconnect/backend, disclosure **Connection settings** con la API key de Composio y detección MCP directa, y página de detalle con conexión, metadatos, uso y apps relacionadas. Skills y Templates viven en [`SKILLS.md`](SKILLS.md) y [`AUTOMATIONS.md`](AUTOMATIONS.md). |
 | `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connected apps**), enlace **Browse apps** y overrides por hilo/Bot (`Capability::Connectors`). |
 | `crates/native-code-core/src/capabilities.rs` | Capacidad `Connectors` (opt-in global, override por hilo y por Bot, igual que Browser/Computer/Sandbox/Vault/Email). |
 | `crates/native-code-gpui/src/runtime.rs` | Arranca el bridge solo si la capacidad efectiva está activa; inyecta el entorno de la capability (y los secretos directos detectados) y el `cli_hint` en transportes sin MCP por turno. |
@@ -428,14 +428,15 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
   icono `marketplace` en el rail de iconos junto a Automations, entrada en la
   navegación del sidebar clásico y en el rail compacto, pestaña de workspace,
   atajo `Ctrl/Cmd+Shift+M`, entrada en el menú View y en el command palette.
-  La página tiene una sección **Apps** preparada para futuras secciones
-  (Plantillas de Bots / Skills) sin secciones vacías ni stubs.
+  La página agrupa tres pestañas reales —**Apps**, **Skills** y **Templates**—
+  con búsqueda, filtros, orden, detalle y estados de carga/error/vacío; Apps es
+  la pestaña inicial y mantiene el flujo completo de conectores.
 - **Capacidad Connectors en Settings → Computer Use**: se conserva el toggle
   global **Connected apps** (`connectors_enabled`, opt-in por defecto), el
   enlace **Browse apps** y los overrides por hilo y por Bot
   (`capability:thread:connectors:toggle`, `bot-tool-connectors-*`). La antigua
   página Settings → Connectors ya no existe en la navegación.
-- La cabecera de **Apps** muestra `N connected · M available`, **Add custom**
+- La cabecera de **Apps** muestra `N connected · M apps`, **Add custom**
   (abre Settings → MCP) y la acción **Connection settings**, que despliega el
   panel con:
   - **Composio**: campo de API key enmascarado (`set_secret(true)`), botones
@@ -462,16 +463,26 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
     muestran 4 tarjetas de vista previa y el resto al entrar en la categoría.
     Si la búsqueda deja una sola sección se oculta el ruido de chips y una sola
     tarjeta ocupa una columna.
+  - Barra de orden conmutable **Curated / A–Z / Connected first**: mantiene los
+    curados primero al buscar, ordena alfabéticamente o agrupa las conectadas al
+    inicio conservando el orden relativo del resto.
   - Rejilla flexible de 2 columnas en Marketplace ancho y 1 columna en estrecho.
     Cada tarjeta lleva el logo de marca vectorial embebido
     (`assets/connectors/*.svg`; GitHub, Gmail, Google Calendar/Drive/Docs/
     Sheets, Slack, Notion, Linear, Jira, Microsoft 365, Discord, Figma,
     Dropbox, Stripe, Trello, Asana, HubSpot, Salesforce, Zoom, etc.) o un
-    monograma neutro con la inicial para apps desconocidas/futuras, nombre en
-    negrita, descripción truncada en una línea y a la derecha el CTA: botón
-    redondeado **+ Connect** (con estado busy/spinner y disabled) o pastilla
-    verde **✓ Connected** con detalle de cuenta/backend (Composio · cuenta o
-    Direct MCP).
+   monograma neutro con la inicial para apps desconocidas/futuras, nombre en
+   negrita, descripción en hasta dos líneas, pie con categoría y **Details**, y
+   a la derecha el CTA: botón redondeado **+ Connect** (con estado
+   busy/spinner y disabled) o pastilla verde **✓ Connected** con detalle de
+   cuenta/backend (Composio · cuenta o Direct MCP).
+  - **Detalle de app** (`marketplace-connectors-details-{id}`): migas con
+    **Back**, icono grande, nombre, estado, descripción, CTA principal **Connect**
+    o **Test connection**, **Disconnect** cuando aplica, **MCP settings**,
+    sección de conexión (estado, backend, cuenta activa, cuentas conectadas con
+    cambio de activa, campo + **Connect another account**, preferencia de backend
+    Auto/Direct MCP/Composio si la app la admite), **About this app**, **How
+    agents use it** y apps de la misma categoría para saltar entre detalles.
   - Las acciones por app viven en un popover anclado al CTA/estado o al botón
     `⋯`: lista de cuentas conectadas con etiqueta/`displayName`/estado e
     insignia **Active** (clic en otra cuenta activa para cambiarla), campo de

@@ -11,7 +11,7 @@ mod notification_preferences;
 mod pages;
 mod palettes;
 mod preferences;
-mod skill_document;
+pub(crate) mod skill_document;
 pub(crate) mod theme_file;
 pub(crate) use palettes::{PALETTES, palette};
 pub(crate) mod widgets;

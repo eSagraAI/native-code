@@ -16,6 +16,8 @@ pub(super) struct State {
     pub open_requested: Option<u64>,
     /// Automation to select in the Automations view opened from a Bot card.
     pub open_selected: Option<String>,
+    /// Template to prefill in the Automations editor (opened from Marketplace).
+    pub open_template: Option<String>,
     opening: bool,
     polling: bool,
     recovered: bool,
@@ -37,6 +39,7 @@ impl Default for State {
             service: None,
             open_requested: None,
             open_selected: None,
+            open_template: None,
             opening: false,
             polling: false,
             recovered: false,

@@ -151,6 +151,21 @@ ejecución automática nueva.
   a *Manage skills…*.
 - **Ajustes del Bot → Skills**: página completa con versión, descripción,
   autor/fuente, etiquetas, recursos y switches por Bot.
+- **Marketplace → Skills**: catálogo real de la biblioteca instalada y de las
+  skills de archivo descubiertas en proyecto, usuario y harness (excluyendo las
+  copias materializadas de la biblioteca). El núcleo expone `skills::catalog`
+  (`SkillScope`, `CatalogSkill`, búsqueda, filtros por colección
+  Installed/Project/Personal, orden Default/A–Z y agrupación en secciones) con
+  tests sin red. La pestaña muestra búsqueda, chips con contador, orden,
+  skeleton/error/vacío, tarjetas con **Enable/Disable** y **Details**; el
+  detalle incluye instrucciones Markdown (`SkillDocument`), recursos,
+  metadatos y acciones **Enable/Disable for agents**, **Uninstall…** con
+  confirmación en línea solo para instaladas, **Show in folder**, **Skills
+  settings** (abre Settings → Skills) e **Install from file… / From folder…**
+  con panel de preview (acción Install/Update/Up to date, avisos y
+  instrucciones) antes de instalar o actualizar. Activar/desactivar emite
+  `MarketplaceEvent::SetSkillEnabled`, que el shell persiste en
+  `disabled_skill_paths` y aplica al instante.
 
 Los selectores de archivo/carpeta usan el diálogo nativo de GPUI
 (`prompt_for_paths`).

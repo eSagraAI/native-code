@@ -819,12 +819,25 @@ impl Shell {
         .detach();
     }
 
-    /// Open the full-page Marketplace catalog (Apps), creating it on first use.
+    /// Open the full-page Marketplace catalog (apps, skills and templates),
+    /// creating it on first use.
     pub(crate) fn open_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_app_view(window, cx);
+        let cwd = self.workspace.project.clone();
+        let data_dir = self.settings_data_dir.get().cloned().or_else(|| {
+            locked(&self.store)
+                .ok()
+                .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
+        });
+        let library_root =
+            data_dir.map(|dir| native_code_core::skills::library::root_for_data(&dir));
+        let disabled = self.workspace.preferences.disabled_skill_paths.clone();
         let created = self.marketplace.is_none();
         if created {
             let view = cx.new(crate::marketplace::Marketplace::new);
+            view.update(cx, |view, cx| {
+                view.set_context(cwd.clone(), library_root.clone(), disabled.clone(), cx);
+            });
             self.app_view_events.push(cx.subscribe_in(
                 &view,
                 window,
@@ -832,11 +845,34 @@ impl Shell {
                     crate::marketplace::MarketplaceEvent::OpenSettings(section) => {
                         this.open_settings(*section, window, cx)
                     }
+                    crate::marketplace::MarketplaceEvent::OpenAutomations => {
+                        this.open_automations(window, cx)
+                    }
+                    crate::marketplace::MarketplaceEvent::UseAutomationTemplate(id) => {
+                        this.automation_state.open_template = Some(id.clone());
+                        this.open_automations(window, cx);
+                    }
+                    crate::marketplace::MarketplaceEvent::SetSkillEnabled { path, enabled } => {
+                        let path = path.clone();
+                        let enabled = *enabled;
+                        let disabled = &mut this.workspace.preferences.disabled_skill_paths;
+                        disabled.retain(|entry| entry != &path);
+                        if !enabled {
+                            disabled.push(path);
+                        }
+                        this.apply_preferences(cx);
+                        this.persist(cx);
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
                 },
             ));
             self.marketplace = Some(view);
         } else if let Some(view) = &self.marketplace {
-            view.update(cx, |view, cx| view.refresh(cx));
+            view.update(cx, |view, cx| {
+                view.set_context(cwd, library_root, disabled, cx);
+                view.refresh(cx);
+            });
         }
         self.show_app_view(AppView::Marketplace, window, cx);
     }
@@ -957,6 +993,7 @@ impl Shell {
             self.automations = Some(view);
         }
         let selected = self.automation_state.open_selected.take();
+        let template = self.automation_state.open_template.take();
         if let Some(view) = &self.automations {
             let cwd = self.workspace.project.clone();
             let projects = self.workspace.projects.clone();
@@ -973,7 +1010,9 @@ impl Shell {
                 view.set_trigger_connections(connections, cx);
                 view.set_context(cwd, projects, cx);
                 view.refresh(cx);
-                if let Some(id) = selected {
+                if let Some(id) = template {
+                    view.use_template(&id, cx);
+                } else if let Some(id) = selected {
                     view.open_automation(id, cx);
                 }
             });
