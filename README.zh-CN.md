@@ -43,8 +43,9 @@ Native Code 复用你的 CLI 及其会话：不卖 token，也不需要自有密
   授予权限或处理自己的请求；秘密只能由你输入。([docs](docs/INBOX.md))
 - **每个 Bot 的桌面** — 每个 Bot 自行选择工作位置：Docker 中的私有或
   共享 Linux 桌面、本机、云 sandbox、仅浏览器或无。不点 Download
-  不会下载任何东西，使用本机需要每个 Bot 单独授权。
-  ([docs](docs/BOT_DESKTOPS.md))
+  不会下载任何东西，使用本机需要每个 Bot 单独授权。Bot 可启动、停止
+  和重启自己的 Docker 桌面（`desktop_start`/`stop`/`restart`），
+  绝不触碰本机。([docs](docs/BOT_DESKTOPS.md))
 - **12 个智能体提供商** — Claude Code、Codex、Cursor、Grok Build、
   OpenCode、Antigravity、Pi、omp、fx、Hermes Agent、Devin 和 Mistral Vibe，
   以及任何 ACP 或 OpenAI 兼容引擎。([docs](docs/PROVIDERS.md))
@@ -52,7 +53,7 @@ Native Code 复用你的 CLI 及其会话：不卖 token，也不需要自有密
   内置终端，以及在 worktree 中并行执行任务。
 - **Rooms** — 最多 8 个 Bot 的房间，可选领导者、共享指令和 `@` 提及。
 - **版本化记忆** — 每次记忆写入都留下一个修订，带历史、diff 和确认后
-  回滚；每个线程有自己的笔记。
+  回滚。
 - **原生邮件** — 真正的 Rust IMAP/SMTP 客户端，实时同步，并提供工具让
   Bot 阅读和起草，但未经你确认绝不发送。([docs](docs/EMAIL.md))
 - **加密 Vault** — 秘密以 AES-256-GCM 和 DPAPI 保护；智能体经你批准后
@@ -65,7 +66,8 @@ Native Code 复用你的 CLI 及其会话：不卖 token，也不需要自有密
   按 Bot 的能力，以及悬浮 PiP。
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
 - **清晰的活动** — 智能体的内部工作折叠为一行，回复成为主角；
-  失败仍保持可见。
+  失败仍保持可见。Bot 打开的线程和后台任务会以实时卡片出现在聊天中，
+  带状态、计时和结果。
 - **预算、备份与日志** — 支出上限在 100% 时暂停、加密 `.ncbak` 备份
   带回滚恢复、日志在落盘前已脱敏秘密。
 - **本地用量与成本** — 每回合 token 与预估成本账本、仪表盘和配额。

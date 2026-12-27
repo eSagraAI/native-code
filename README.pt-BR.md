@@ -49,7 +49,9 @@ sessões: não vende tokens nem precisa de chaves próprias.
 - **Desktops por Bot** — cada Bot escolhe onde trabalha: desktop Linux
   privado ou compartilhado no Docker, este PC, sandbox na nuvem, só
   navegador ou nada. Nada baixa sem apertar Download, e usar este PC exige
-  permissão por Bot. ([docs](docs/BOT_DESKTOPS.md))
+  permissão por Bot. Os Bots ligam, param e reiniciam seu desktop Docker
+  (`desktop_start`/`stop`/`restart`) sem tocar nunca neste PC.
+  ([docs](docs/BOT_DESKTOPS.md))
 - **12 provedores de agentes** — Claude Code, Codex, Cursor, Grok Build,
   OpenCode, Antigravity, Pi, omp, fx, Hermes Agent, Devin e Mistral Vibe,
   mais qualquer motor ACP ou OpenAI-compatible. ([docs](docs/PROVIDERS.md))
@@ -58,7 +60,7 @@ sessões: não vende tokens nem precisa de chaves próprias.
 - **Rooms** — salas de até 8 Bots com líder opcional, instruções
   compartilhadas e menções com `@`.
 - **Memória versionada** — cada escrita de memória deixa uma revisão com
-  histórico, diff e revert com confirmação; notas próprias por fio.
+  histórico, diff e revert com confirmação.
 - **E-mail nativo** — cliente IMAP/SMTP real em Rust, com sync ao vivo e
   tools para os Bots lerem e redigirem sem enviar nunca sem seu OK.
   ([docs](docs/EMAIL.md))
@@ -73,7 +75,9 @@ sessões: não vende tokens nem precisa de chaves próprias.
   integrado, com capacidades por fio e por Bot e PiP flutuante.
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
 - **Atividade clara** — o trabalho interno do agente se resume em uma linha
-  dobrada e a resposta é a protagonista; o que falha segue à vista.
+  dobrada e a resposta é a protagonista; o que falha segue à vista. Os fios
+  que um Bot abre e seus trabalhos em segundo plano aparecem como cards
+  vivos no chat, com estado, relógio e resultado.
 - **Orçamentos, backup e logs** — tetos de gasto com pausa em 100%, cópia
   `.ncbak` criptografada com restauração com rollback e logs com segredos
   redigidos antes de tocar o disco.

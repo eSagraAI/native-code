@@ -50,7 +50,9 @@ sessions: it sells no tokens and needs no keys of its own.
 - **Bot desktops** — each Bot chooses where it works: a private or shared
   Linux desktop in Docker, this PC, a cloud sandbox, browser only, or
   nothing. Nothing downloads until you press Download, and using this PC
-  needs per-Bot permission. ([docs](docs/BOT_DESKTOPS.md))
+  needs per-Bot permission. Bots can start, stop and restart their Docker
+  desktop (`desktop_start`/`stop`/`restart`) — never this PC.
+  ([docs](docs/BOT_DESKTOPS.md))
 - **12 agent providers** — Claude Code, Codex, Cursor, Grok Build, OpenCode,
   Antigravity, Pi, omp, fx, Hermes Agent, Devin and Mistral Vibe, plus any
   ACP or OpenAI-compatible engine. ([docs](docs/PROVIDERS.md))
@@ -74,7 +76,9 @@ sessions: it sells no tokens and needs no keys of its own.
   browser, with per-thread and per-Bot capabilities and a floating PiP.
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
 - **Clear activity** — the agent's internal work folds into one line and the
-  reply takes center stage; failures stay in view.
+  reply takes center stage; failures stay in view. Threads a Bot opens and
+  its background jobs show as live cards in chat, with status, clock and
+  result.
 - **Budgets, backup and logs** — spending caps that pause at 100%, encrypted
   `.ncbak` backup with rollback restore, and logs with secrets redacted
   before they touch disk.
