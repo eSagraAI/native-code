@@ -155,6 +155,8 @@ pub(crate) struct A11y {
     /// The focus id we most recently reported as having no accessibility node,
     /// used to log at most once per focus change rather than every frame.
     last_focus_without_node: Option<FocusId>,
+    /// Element paths already reported as repeated, by node id.
+    duplicates: FxHashMap<NodeId, String>,
     /// Retains the last tree update (and, in debug builds, per-node provenance)
     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
     debug: debug::A11yDebug,
@@ -179,6 +181,7 @@ impl A11y {
             action_listeners: FxHashMap::default(),
             window_title,
             last_focus_without_node: None,
+            duplicates: FxHashMap::default(),
             debug: debug::A11yDebug::default(),
             #[cfg(debug_assertions)]
             view_type_names: FxHashMap::default(),
@@ -199,6 +202,27 @@ impl A11y {
                  instead. Give it both an `.id(...)` and a `.role(...)` to expose it."
             );
         }
+    }
+
+    /// Logs (once per element) that two elements of one frame share an id path.
+    /// The later one stays out of the accessibility tree and also shares the
+    /// earlier one's element state; the fix is to give each its own `.id(...)`.
+    pub(crate) fn note_duplicate(&mut self, id: NodeId, path: impl FnOnce() -> String) {
+        if !self.duplicates.contains_key(&id) {
+            let path = path();
+            log::warn!("a11y: repeated element id, left out of the tree: {path}");
+            self.duplicates.insert(id, path);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn activate(&self) {
+        self.active_flag.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn duplicates(&self) -> Vec<String> {
+        self.duplicates.values().cloned().collect()
     }
 
     pub(crate) fn set_window_title(&mut self, title: impl Into<SharedString>) {
@@ -232,14 +256,10 @@ impl A11y {
     pub(crate) fn set_focus(&mut self, node_id: NodeId) {
         // A focused node must have been registered as focusable this frame.
         if !self.focus_ids.contains_key(&node_id) {
-            if cfg!(debug_assertions) {
-                panic!("set_focus called for a node that was not registered with set_focusable");
-            } else {
-                log::warn!(
-                    "a11y: set_focus called for a node that was not registered with \
-                     set_focusable ({node_id:?})"
-                );
-            }
+            log::warn!(
+                "a11y: set_focus called for a node that was not registered with \
+                 set_focusable ({node_id:?})"
+            );
         }
         if self.nodes.has_node(node_id) {
             // The focused element is properly exposed; reset the dedup so a
@@ -259,11 +279,7 @@ impl A11y {
         // The active descendant must be a descendant of the focused container,
         // not the focused node itself.
         if self.nodes.node_is_focused(node_id) {
-            if cfg!(debug_assertions) {
-                panic!("set_active_descendant called on the focused node");
-            } else {
-                log::warn!("a11y: set_active_descendant called on the focused node ({node_id:?})");
-            }
+            log::warn!("a11y: set_active_descendant called on the focused node ({node_id:?})");
             return;
         }
         if self.nodes.has_node(node_id) && self.nodes.focus_is_ancestor_of_current() {
@@ -411,15 +427,7 @@ impl A11yNodeBuilder {
     fn can_push(&mut self, id: NodeId) -> bool {
         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
 
-        if !self.seen_ids.insert(id) {
-            debug_assert!(
-                false,
-                "Duplicate a11y node id: {id:?}. In a release build, this node would be silently discarded from the a11y tree."
-            );
-            return false;
-        }
-
-        true
+        self.seen_ids.insert(id)
     }
 
     /// Push a new node onto the stack. It becomes a child of the current
@@ -515,28 +523,20 @@ impl A11yNodeBuilder {
             .active_descendant
             .is_some_and(|existing| existing != id)
         {
-            if cfg!(debug_assertions) {
-                panic!("active descendant claimed by multiple nodes in one frame");
-            } else {
-                log::warn!(
-                    "a11y: multiple nodes claimed the active descendant this frame; \
-                     using last-wins ({id:?})"
-                );
-            }
+            log::warn!(
+                "a11y: multiple nodes claimed the active descendant this frame; \
+                 using last-wins ({id:?})"
+            );
         }
         self.active_descendant = Some(id);
     }
 
     pub(crate) fn set_focus(&mut self, id: NodeId) {
         if self.focus.is_some() {
-            if cfg!(debug_assertions) {
-                panic!("set_focus called more than once in a single frame");
-            } else {
-                log::warn!(
-                    "a11y: set_focus called more than once in a single frame; \
-                     using last-wins ({id:?})"
-                );
-            }
+            log::warn!(
+                "a11y: set_focus called more than once in a single frame; \
+                 using last-wins ({id:?})"
+            );
         }
         self.focus = Some(id);
     }
@@ -796,39 +796,27 @@ mod tests {
         builder.pop();
     }
 
-    // The double-claim guard panics only in debug builds; in release it falls
-    // back to last-wins with a warning.
+    // A double claim is logged and the last one wins; it never aborts the app.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        should_panic(expected = "active descendant claimed by multiple nodes")
-    )]
-    fn multiple_active_descendant_claims_panic_in_debug() {
+    fn multiple_active_descendant_claims_use_the_last() {
         let mut builder = new_builder();
         builder.set_active_descendant(NodeId(1));
         builder.set_active_descendant(NodeId(2));
+        assert_eq!(builder.active_descendant, Some(NodeId(2)));
     }
 
     // Setting focus twice in one frame means two elements both claimed window
-    // focus; that panics in debug and falls back to last-wins in release.
+    // focus; that is logged and the last one wins.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        should_panic(expected = "set_focus called more than once")
-    )]
-    fn setting_focus_twice_panics_in_debug() {
+    fn setting_focus_twice_uses_the_last() {
         let mut builder = new_builder();
         builder.set_focus(NodeId(1));
         builder.set_focus(NodeId(2));
+        assert_eq!(builder.focus, Some(NodeId(2)));
     }
 
-    // Focusing a node that was never registered as focusable is a bug: panic in
-    // debug, warn in release.
+    // Focusing a node that was never registered as focusable is only logged.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        should_panic(expected = "was not registered with set_focusable")
-    )]
     fn set_focus_without_set_focusable() {
         let mut a11y = new_a11y();
         let node = NodeId(1);
@@ -837,10 +825,9 @@ mod tests {
         a11y.set_focus(node);
     }
 
-    // The focused node cannot also be its own active descendant: panic in
-    // debug, warn in release.
+    // The focused node cannot also be its own active descendant: the claim is
+    // logged and ignored.
     #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "on the focused node"))]
     fn set_active_descendant_on_focused_node() {
         let mut a11y = new_a11y();
         let node = NodeId(1);
@@ -848,16 +835,13 @@ mod tests {
         a11y.set_focusable(node, FocusId::default());
         a11y.set_focus(node);
         a11y.set_active_descendant(node);
+        assert_eq!(a11y.nodes.active_descendant, None);
     }
 
     // Two sibling children of a focused container both claim the active
-    // descendant (both pass the focus gate). The second claim is a bug: panic
-    // in debug, last-wins + warn in release.
+    // descendant (both pass the focus gate). The second claim wins, with a
+    // warning.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        should_panic(expected = "active descendant claimed by multiple nodes")
-    )]
     fn two_siblings_claiming_active_descendant() {
         let mut a11y = new_a11y();
         let container = NodeId(1);
@@ -877,6 +861,7 @@ mod tests {
         a11y.nodes.pop(); // second
 
         a11y.nodes.pop(); // container
+        assert_eq!(a11y.nodes.active_descendant, Some(second));
     }
 
     // Node A is focused; node C (a child of the unfocused node B) claims the

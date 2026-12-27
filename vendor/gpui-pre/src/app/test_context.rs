@@ -462,6 +462,18 @@ impl TestAppContext {
         self.test_window(window_handle).simulate_resize(size);
     }
 
+    /// Resizes the window the way a platform does from inside a call the app
+    /// made: the notification arrives while the app is being updated.
+    pub fn simulate_window_resize_during_update(
+        &self,
+        window_handle: AnyWindowHandle,
+        size: Size<Pixels>,
+    ) {
+        let mut window = self.test_window(window_handle);
+        let _app = self.app.borrow_mut();
+        window.simulate_resize(size);
+    }
+
     /// Simulates a change in whether the platform is presenting the window.
     pub fn simulate_window_visibility_change(
         &self,
