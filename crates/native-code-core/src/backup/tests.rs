@@ -143,6 +143,7 @@ fn source_fixture() -> (tempfile::TempDir, Store) {
     write_file(root, "engines.json", b"{\"version\":1,\"engines\":[]}");
     write_file(root, "mcp-servers.json", b"{\"version\":1,\"servers\":[]}");
     write_file(root, "images.json", b"{\"version\":1}");
+    write_file(root, "web.json", b"{\"version\":1}");
     write_file(root, "remote-machines.json", b"[]");
     write_file(
         root,
@@ -310,6 +311,7 @@ fn round_trip_restores_threads_bots_memory_settings_and_artifacts() {
         "engines.json",
         "mcp-servers.json",
         "images.json",
+        "web.json",
         "remote-machines.json",
         "connectors/connectors.json",
         "backgrounds/wall.bin",

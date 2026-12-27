@@ -62,6 +62,90 @@ aislada se capturó con ventana mínima real de 836×900 (pedir 720 la limita a
 vertical de la página, no oculto por el pie de estado. No se añadieron
 capturas ni artefactos al repositorio.
 
+## Búsqueda web y lectura de páginas integradas (2026-12-27)
+
+Rama `nc/native-8060387197612287-1798394972514` sobre `dev` (`29437a9`),
+Windows 11 x64, perfil `native-dev`. No se tocó `main` ni se publicó release.
+
+### Smoke real aislado de la app
+
+Binario compilado en un target temporal (`C:\tmp\nc-web-target`, eliminado
+después) para no recompilar el `native-dev` principal. El smoke usó
+`NATIVE_CODE_DATA_DIR=C:\tmp\nc-web-appdata-3`, `--dev-data --cwd
+C:\tmp\nc-web-project-1` y capturas locales en `docs/screenshots/web/`
+(ignorado por git). La app abierta del usuario (PID 40544) y sus datos no se
+tocaron ni se reiniciaron.
+
+| Comprobación | Resultado |
+| --- | --- |
+| Arranque aislado | **OK** — log `Startup: web ready in 0 ms`; sin `web.json` previo, Settings → Web muestra **DuckDuckGo · No key** y **Built-in HTTP · No key**, ambos con badge `Ready · no key` |
+| Settings → Web, tema oscuro | **OK** — `docs/screenshots/web/settings-dark.png` |
+| Botón **Test** de búsqueda (DuckDuckGo real) | **OK** — aviso «DuckDuckGo responded in 744 ms (1 result).»; `settings-dark-test-search.png` |
+| Botón **Test** de lectura (HTTP integrado real) | **OK** — aviso «Built-in HTTP read https://example.org/ in 58 ms (156 characters, title: Example Domain).»; `settings-dark-test-fetch.png`. `https://example.com/` es recortado por la red de esta máquina (reset TLS), por eso el probe y el test real usan `https://example.org/` |
+| Cambio de proveedor y estado no disponible | **OK** — elegir **Brave Search · API key** persiste `web.json` con `"search_provider": "brave"`, muestra badge `Needs API key`, aviso naranja con **Use DuckDuckGo** y campo `Vault key` (`vault:brave-key`); `settings-light-brave-key.png` |
+| Vuelta al gratuito | **OK** — **Use DuckDuckGo** persiste `"search_provider": "duckduckgo"` y oculta el campo de clave |
+| Settings → Web, tema claro | **OK** — cambiado desde Appearance → Theme → Light; `settings-light.png` |
+| Test real de red sin UI (ignorado por defecto) | **OK** — `web::tests::real_duckduckgo_search_and_public_fetch`: 1 passed en 0,75 s con `WebService::start` (política SSRF estricta, endpoints oficiales, directorio temporal sin claves): búsqueda real en DuckDuckGo + lectura de `https://example.org/` + bloqueo de `http://127.0.0.1/` |
+
+### Pruebas dirigidas y checks
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo test … -p native-code-core --lib web::tests -- --test-threads=1` | **OK** — 14 passed, 0 failed, 1 ignored (el test real de red) |
+| `cargo test … -p native-code-core --lib web::tests::real_duckduckgo_search_and_public_fetch -- --ignored --test-threads=1` | **OK** — 1 passed (el fallo previo con `example.com` era de la red; con `example.org` pasa) |
+| `cargo test … -p native-code-core --lib web_bridge::tests -- --test-threads=1` | **OK** — 5 passed |
+| `cargo test … -p native-code-core --lib tool::presentation::visual_tests::web_tools -- --test-threads=1` | **OK** — 1 passed |
+| `cargo test … -p native-code-core --lib provider::tests::web_bridge -- --test-threads=1` | **OK** — 1 passed (Claude `--mcp-config`/`--allowedTools`/prompt diferido y Codex `-c mcp_servers.native_code_web` + developerInstructions) |
+| `cargo test … -p native-code-core --lib provider::acp::tests::web_bridge -- --test-threads=1` | **OK** — 1 passed (ACP añade `native_code_web` con su entorno; sin entorno no se inyecta) |
+| `cargo test … -p native-code-core --lib backup::tests -- --test-threads=1` | **OK** — 10 passed (`web.json` viaja y se restaura) |
+| `cargo test … -p native-code-gpui --bin native-code --profile native-dev web -- --test-threads=1` | **OK** — 11 passed, 0 failed; incluye `settings::pages::web::tests` (1), `transcript::tools::web::tests` (4) y `settings::model::tests::web_section_is_searchable_by_provider_and_key_terms` (1) |
+| `cargo test … -p native-code-gpui --bin native-code --profile native-dev settings::layout_tests -- --test-threads=1` | **OK** — 22 passed |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked … -p native-code-gpui --all-targets --profile native-dev` | **OK** (55 s incrementales) |
+| `cargo clippy --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (52 s incrementales) |
+| `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (85 archivos obligatorios, 400 enlaces en 57 `.md`, 873 archivos escaneados) |
+| `npm run check:fast` | **OK** — 23 passed, 2 skipped (25 tests) |
+
+### Endpoints comprobados con `curl` antes de implementar (2026-12-27)
+
+- DuckDuckGo HTML (`POST https://html.duckduckgo.com/html/` con `q` y
+  `kl=wt-wt`, UA de navegador) y Lite (`POST https://lite.duckduckgo.com/lite/`);
+  con UA propio de Native Code el endpoint HTML devuelve 202/challenge.
+- Brave `GET /res/v1/web/search` (422 sin `X-Subscription-Token`), Serper
+  `POST /search` (403 sin `X-API-KEY`), TinyFish `GET https://api.search.tinyfish.ai`
+  (401 `MISSING_API_KEY`; `X-API-Key`, no Bearer), Tavily `POST /search` y
+  `/extract` (401 sin Bearer).
+- Exa REST `/search` y `/contents`; Exa MCP alojado
+  `https://mcp.exa.ai/mcp` (initialize/tools/list/tools/call por SSE;
+  `web_search_exa` requiere `query` + `objective`; `web_fetch_exa` acepta
+  `urls`, `maxCharacters`; `isError` + `_meta.ai.exa/rateLimited` al agotar el
+  tier gratuito; clave opcional por `x-api-key`).
+- Firecrawl `/v2/search` y `/v2/scrape` responden 200 sin clave (tier gratuito)
+  y aceptan `Authorization: Bearer`; Jina Reader `https://r.jina.ai/<url>`
+  responde 200 sin clave con el bloque `Title:` / `URL Source:` / `Markdown
+  Content:`.
+
+Nota: las llamadas reales finales desde la app y los tests ignorados fueron
+DuckDuckGo + lector HTTP integrado. Los adaptadores con clave (Brave, Serper,
+Tavily, Exa REST, TinyFish, Firecrawl con clave y Jina con clave) se validaron
+con mocks HTTP deterministas (peticiones, cabeceras, parseo, errores
+401/402/403/429 y redacción de la clave); **no se ejecutaron llamadas reales
+con claves de pago**.
+
+### Límites
+
+- No se probó el lector HTTP ante PDF/JavaScript/login reales: por diseño no
+  ejecuta JavaScript y rechaza binarios; se sugiere navegador/Computer Use.
+- No se ejecutó la suite GPUI completa, ni build release/NSIS, ni publicación.
+- Las capturas `docs/screenshots/web/` son locales y no versionadas.
+- Nota de proceso: una compilación de tests contra el target compartido del
+  repo principal reemplazó temporalmente su hardlink `native-code.exe` por el
+  binario de este worktree; se restauró el binario previo (build de las 18:46)
+  antes de seguir. La app abierta (PID 40544) nunca se reinició y las
+  comprobaciones posteriores usaron target temporal (`C:\tmp\nc-web-target`,
+  ya borrado) o solo `check`/`clippy`; el `native-code.exe` final del repo
+  principal no contiene `web-mcp`.
+
 ## Escritorios de Bot (energía y Automatic) y Cua Driver 0.87.0 (2026-12-27)
 
 Rama `nc/native-5005332353554831-1798381796294` sobre `dev` (`e35f17e`),

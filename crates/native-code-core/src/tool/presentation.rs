@@ -197,6 +197,21 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             connector: None,
         };
     }
+    if let Some(step) = web_tool(&call.name) {
+        let (action, fallback_target) = web_activity(step, call.state.clone());
+        let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
+        let target = web_step_target(step, &input).unwrap_or_else(|| fallback_target.to_owned());
+        return ToolPresentation {
+            action: action.into(),
+            target,
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+            connector: None,
+        };
+    }
     if app_tool(&call.name) {
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
         let (action, target) = app_activity(
@@ -344,6 +359,16 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             let (action, target) = image_activity(step, call.state.clone());
             shown.action = action.into();
             shown.target = target.into();
+            return shown;
+        }
+        if let Some(step) = shown.command.as_deref().and_then(web_cli_action) {
+            let (action, fallback) = web_activity(step, call.state.clone());
+            shown.action = action.into();
+            shown.target = shown
+                .command
+                .as_deref()
+                .and_then(|command| web_cli_target(step, command))
+                .unwrap_or_else(|| fallback.into());
             return shown;
         }
         if let Some(intent) = shown.command.as_deref().and_then(shell_intent) {
@@ -544,6 +569,152 @@ pub fn image_activity(step: ImageStep, state: ToolState) -> (&'static str, &'sta
             ToolState::Cancelled => ("Image edit cancelled", ""),
         },
     }
+}
+
+/// A step of Native Code's built-in web search/reading tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebStep {
+    Docs,
+    Search,
+    Fetch,
+}
+
+/// Recognizes Native Code's web tools however a provider names an MCP tool:
+/// `web_search`, `native_code_web:web_search`,
+/// `mcp__native_code_web__web_search` or `native_code_web.web_search`.
+pub fn web_tool(name: &str) -> Option<WebStep> {
+    let (server, tool) = name
+        .rsplit_once("__")
+        .or_else(|| name.rsplit_once(':'))
+        .or_else(|| name.rsplit_once('.'))
+        .unwrap_or(("", name));
+    if !server.is_empty() && !server.contains("native_code_web") {
+        return None;
+    }
+    match tool {
+        "web_docs" => Some(WebStep::Docs),
+        "web_search" => Some(WebStep::Search),
+        "web_fetch" => Some(WebStep::Fetch),
+        _ => None,
+    }
+}
+
+/// The web action of a CLI fallback call in a shell command:
+/// `native-code web search --json …` or `.../native-code.exe web fetch …`.
+pub fn web_cli_action(command: &str) -> Option<WebStep> {
+    let parts: Vec<String> = shlex::split(command)
+        .unwrap_or_else(|| command.split_whitespace().map(str::to_owned).collect());
+    parts.windows(3).find_map(|window| {
+        let binary = window[0].trim_matches(|c| c == '\'' || c == '"');
+        let name = binary
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(binary)
+            .to_ascii_lowercase();
+        if !(name.starts_with("native-code") || name == "native-code.exe") || window[1] != "web" {
+            return None;
+        }
+        match window[2].trim_matches(|c| c == '\'' || c == '"') {
+            "search" | "web_search" => Some(WebStep::Search),
+            "fetch" | "web_fetch" => Some(WebStep::Fetch),
+            _ => None,
+        }
+    })
+}
+
+/// Caption for a web action: what it is doing, and its state-aware result.
+pub fn web_activity(step: WebStep, state: ToolState) -> (&'static str, &'static str) {
+    match step {
+        WebStep::Docs => match state {
+            ToolState::Running => ("Planning", "web use"),
+            ToolState::Completed => ("Planned", "web use"),
+            ToolState::Failed => ("Web tool check failed", ""),
+            ToolState::Cancelled => ("Web tool check cancelled", ""),
+        },
+        WebStep::Search => match state {
+            ToolState::Running => ("Searching the web", "the web"),
+            ToolState::Completed => ("Searched the web", "the web"),
+            ToolState::Failed => ("Web search failed", "the web"),
+            ToolState::Cancelled => ("Web search cancelled", "the web"),
+        },
+        WebStep::Fetch => match state {
+            ToolState::Running => ("Reading", "a web page"),
+            ToolState::Completed => ("Read", "a web page"),
+            ToolState::Failed => ("Page read failed", "a web page"),
+            ToolState::Cancelled => ("Page read cancelled", "a web page"),
+        },
+    }
+}
+
+fn collapse_single_line(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > max_chars {
+        let mut out: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect();
+        out.push('…');
+        out
+    } else {
+        collapsed
+    }
+}
+
+fn web_step_target(step: WebStep, input: &Value) -> Option<String> {
+    match step {
+        WebStep::Search => input
+            .get("query")
+            .and_then(Value::as_str)
+            .map(|query| collapse_single_line(query, 120))
+            .filter(|query| !query.is_empty()),
+        WebStep::Fetch => input
+            .get("url")
+            .and_then(Value::as_str)
+            .map(|url| collapse_single_line(url, 200))
+            .filter(|url| !url.is_empty()),
+        WebStep::Docs => None,
+    }
+}
+
+fn web_cli_target(step: WebStep, command: &str) -> Option<String> {
+    let parts: Vec<String> = shlex::split(command)
+        .unwrap_or_else(|| command.split_whitespace().map(str::to_owned).collect());
+    let mut input: Option<Value> = None;
+    let mut index = 0usize;
+    while index < parts.len() {
+        let part = parts[index].as_str();
+        if part == "--json" || part == "--input" {
+            if let Some(raw) = parts
+                .get(index + 1)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            {
+                input = Some(raw);
+            }
+            index += 2;
+            continue;
+        }
+        if part.starts_with('{') {
+            if let Ok(value) = serde_json::from_str::<Value>(part) {
+                input = Some(value);
+            }
+        } else if part == "--query" || part == "--url" {
+            if let Some(value) = parts.get(index + 1) {
+                let key = if part == "--query" { "query" } else { "url" };
+                let mut map = input.take().unwrap_or_else(|| serde_json::json!({}));
+                if !map.is_object() {
+                    map = serde_json::json!({});
+                }
+                map[key] = Value::String(value.clone());
+                input = Some(map);
+            }
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    input
+        .as_ref()
+        .and_then(|input| web_step_target(step, input))
 }
 
 /// A Bot's app tool however a provider names it: `mcp__native_code_app__app`,
@@ -1307,6 +1478,97 @@ mod visual_tests {
             (shown.action.as_str(), shown.target.as_str()),
             ("Drew", "Stars per week")
         );
+    }
+
+    #[test]
+    fn web_tools_and_cli_fallback_read_as_web_steps_under_every_name() {
+        for name in [
+            "web_search",
+            "native_code_web:web_search",
+            "mcp__native_code_web__web_search",
+            "native_code_web.web_search",
+        ] {
+            assert_eq!(web_tool(name), Some(WebStep::Search), "{name}");
+        }
+        for name in ["web_fetch", "mcp__native_code_web__web_fetch"] {
+            assert_eq!(web_tool(name), Some(WebStep::Fetch), "{name}");
+        }
+        assert_eq!(web_tool("web_docs"), Some(WebStep::Docs));
+        // Other MCP servers keep their own web_search/web_fetch tools.
+        assert_eq!(web_tool("mcp__searxng__web_search"), None);
+        assert_eq!(web_tool("other_server:web_fetch"), None);
+        assert_eq!(web_tool("web_scrape"), None);
+
+        let mut call = ToolCall::new("1", "mcp__native_code_web__web_search");
+        call.input = r#"{"query":"rust programming language","limit":5}"#.into();
+        call.state = ToolState::Running;
+        assert_eq!(call.web_step(), Some(WebStep::Search));
+        let shown = call.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Searching the web", "rust programming language")
+        );
+        call.state = ToolState::Completed;
+        let shown = call.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Searched the web", "rust programming language")
+        );
+        call.state = ToolState::Failed;
+        assert_eq!(call.presentation().action, "Web search failed");
+        call.state = ToolState::Cancelled;
+        assert_eq!(call.presentation().action, "Web search cancelled");
+
+        let mut fetch = ToolCall::new("2", "native_code_web:web_fetch");
+        fetch.input = r#"{"url":"https://example.com/docs"}"#.into();
+        fetch.state = ToolState::Running;
+        assert_eq!(fetch.web_step(), Some(WebStep::Fetch));
+        let shown = fetch.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Reading", "https://example.com/docs")
+        );
+        fetch.state = ToolState::Completed;
+        assert_eq!(fetch.presentation().action, "Read");
+        fetch.state = ToolState::Failed;
+        assert_eq!(fetch.presentation().action, "Page read failed");
+        let mut docs = ToolCall::new("3", "web_docs");
+        docs.state = ToolState::Running;
+        assert_eq!(
+            web_activity(WebStep::Docs, ToolState::Running).0,
+            "Planning"
+        );
+        assert_eq!(docs.presentation().target, "web use");
+
+        // CLI fallback inside a shell call keeps the same web presentation
+        // and reads the query/url from --json or --query/--url.
+        let mut shell = ToolCall::new("4", "Bash");
+        shell.input = serde_json::json!({
+            "command": "'C:/Program Files/Native Code/native-code.exe' web search --json '{\"query\":\"rust news\"}'"
+        })
+        .to_string();
+        shell.state = ToolState::Running;
+        assert_eq!(shell.web_step(), Some(WebStep::Search));
+        let shown = shell.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Searching the web", "rust news")
+        );
+        shell.input = serde_json::json!({
+            "command": "native-code web fetch --url https://example.com/ --max-chars 500"
+        })
+        .to_string();
+        shell.state = ToolState::Completed;
+        assert_eq!(shell.web_step(), Some(WebStep::Fetch));
+        let shown = shell.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Read", "https://example.com/")
+        );
+        assert_eq!(web_cli_action("native-code web docs"), None);
+        // Unrelated binaries and subcommands are ignored.
+        assert_eq!(web_cli_action("other-tool web search"), None);
+        assert_eq!(web_cli_action("native-code image generate"), None);
     }
 
     #[test]

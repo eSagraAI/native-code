@@ -138,6 +138,9 @@ impl Protocol {
             {
                 list.extend(image.iter().cloned());
             }
+            if let Some(web) = crate::web_bridge::acp_servers(&settings.environment).as_array() {
+                list.extend(web.iter().cloned());
+            }
             if let Some(connectors) =
                 crate::connectors_bridge::acp_servers(&settings.environment).as_array()
             {
@@ -1779,6 +1782,39 @@ mod tests {
             .unwrap();
         assert!(events.is_empty());
         assert_eq!(last(&mut out)["id"], 8);
+    }
+
+    #[test]
+    fn web_bridge_is_injected_into_acp_when_capability_environment_is_present() {
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.environment = std::collections::HashMap::from([
+            (
+                "NATIVE_CODE_WEB_ENDPOINT".to_string(),
+                "127.0.0.1:9".to_string(),
+            ),
+            ("NATIVE_CODE_WEB_TOKEN".to_string(), "token".to_string()),
+            ("NATIVE_CODE_WEB_SESSION".to_string(), "1".to_string()),
+            (
+                "NATIVE_CODE_WEB_EXECUTABLE".to_string(),
+                "/test/native-code".to_string(),
+            ),
+        ]);
+        let servers = p.mcp_servers();
+        let web = servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["name"] == "native_code_web")
+            .expect("native_code_web server");
+        assert_eq!(web["command"], "/test/native-code");
+        assert_eq!(web["args"], json!(["web-mcp"]));
+        assert_eq!(web["env"].as_array().unwrap().len(), 4);
+        let wire = serde_json::to_string(&web["env"]).unwrap();
+        assert!(wire.contains("NATIVE_CODE_WEB_ENDPOINT"));
+        assert!(!wire.contains("API_KEY"));
+        // Without the capability environment the bridge is not injected.
+        p.request.settings.environment.clear();
+        assert!(p.mcp_servers().as_array().unwrap().is_empty());
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub(crate) use mcp::McpState;
 pub(super) use skills::SkillsLibraryState;
 pub(crate) use usage::UsageBudgetState;
 mod vault;
+mod web;
 mod webhooks;
 mod worktrees;
 
@@ -39,6 +40,7 @@ pub(super) use mobile::MobileState;
 pub(crate) use providers::CustomEnginesState;
 pub(crate) use sandbox::SandboxState;
 pub(crate) use vault::VaultState;
+pub(crate) use web::WebState;
 pub(crate) use webhooks::WebhooksState;
 
 use super::{Section, SettingsView};
@@ -49,6 +51,7 @@ impl SettingsView {
     pub(super) fn page_action(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.section {
             Section::Mcp => Some(self.mcp_actions(cx)),
+            Section::Web => Some(self.web_action(cx)),
             Section::Vault => self.vault_action(cx),
             Section::Skills => Some(self.skills_actions(cx)),
             Section::Webhooks => Some(self.webhooks_action(cx)),
@@ -80,6 +83,7 @@ impl SettingsView {
             Section::Images => self.images_page(cx),
             Section::Sandbox => self.sandbox_page(cx),
             Section::Mcp => self.mcp_page(cx),
+            Section::Web => self.web_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Bots => self.bots_page(cx),
             Section::Inbox => self.inbox_page(cx),

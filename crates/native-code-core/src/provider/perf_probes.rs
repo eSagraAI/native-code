@@ -170,6 +170,12 @@ fn probe_prompt_path_cpu() {
                 crate::image_bridge::CLAUDE_ALLOWED_TOOLS,
             ),
             (
+                "native_code_web",
+                crate::web_bridge::instructions(env, true),
+                crate::web_bridge::mcp_server(env),
+                crate::web_bridge::CLAUDE_ALLOWED_TOOLS,
+            ),
+            (
                 "native_code_connectors",
                 crate::connectors_bridge::instructions(env, true),
                 crate::connectors_bridge::mcp_server(env),

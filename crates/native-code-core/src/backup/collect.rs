@@ -22,6 +22,7 @@ const ROOT_FILES: &[&str] = &[
     "engines.json",
     "mcp-servers.json",
     "images.json",
+    "web.json",
     "remote-machines.json",
     "connectors/connectors.json",
 ];
