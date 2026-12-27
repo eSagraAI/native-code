@@ -6,7 +6,8 @@ pub mod tasks;
 pub use connectors::{connector_app_ids, ConnectorPresentation};
 pub use presentation::{
     app_activity, app_cli_action, app_tool, image_activity, image_cli_action, image_tool,
-    visual_tool, CommandStep, ImageStep, ToolPresentation, VisualStep,
+    visual_tool, web_activity, web_cli_action, web_tool, CommandStep, ImageStep, ToolPresentation,
+    VisualStep, WebStep,
 };
 
 /// The app's own step while a conversation carries over from another model.
@@ -82,6 +83,14 @@ impl ToolCall {
             return Some(step);
         }
         image_cli_action(&command_from_input(&self.input)?)
+    }
+    /// One of Native Code's built-in web tools, directly or through the CLI
+    /// fallback from a shell call (`native-code web search|fetch …`).
+    pub fn web_step(&self) -> Option<WebStep> {
+        if let Some(step) = web_tool(&self.name) {
+            return Some(step);
+        }
+        web_cli_action(&command_from_input(&self.input)?)
     }
     pub fn summary(&self) -> (String, String) {
         match self.panel() {

@@ -723,6 +723,53 @@
   el trabajo del turno ni se ocultan en el panel de actividad del Bot. Detalle
   completo, CLI, límites y pruebas en [`IMAGES.md`](IMAGES.md).
 
+## Búsqueda web y lectura de páginas
+
+- `crates/native-code-core/src/web/` es el motor: `config.rs` (configuración
+  versionada `<datos>/web.json` con proveedor de búsqueda y de lectura y una
+  referencia `vault:<entrada>` por familia de API key, rechazando literales),
+  `http.rs` (cliente `ureq` con política SSRF: bloquea loopback, redes
+  privadas, link-local/metadata, CGNAT y rangos reservados; resuelve cada
+  hostname con un resolver que rechaza direcciones no públicas antes de
+  conectar; sigue redirecciones a mano revalidando cada salto, con máximo 8,
+  sin proxies de entorno y sin reenviar credenciales entre orígenes; límites de
+  8 s de conexión, 20 s por petición, 2 MiB en APIs y 4 MiB por página),
+  `html.rs` (extracción HTML → Markdown con `html5ever` +
+  `markup5ever_rcdom`: prefiere `<main>`/`<article>`, elimina scripts,
+  estilos, formularios, navegación y embeds, resuelve enlaces solo a http(s) y
+  no deja HTML crudo), `providers.rs` (adaptadores de búsqueda DuckDuckGo
+  HTML/Lite con detección de challenge, Brave, Serper, Tavily, Exa REST, Exa
+  MCP alojado sin clave con handshake `initialize`/`Mcp-Session-Id`/SSE,
+  TinyFish y Firecrawl; lectores HTTP integrado, Firecrawl, Tavily Extract, Exa
+  Contents, Exa MCP y Jina Reader; redacción de claves en todos los errores),
+  `service.rs` (`WebService` global, resolución de Vault por id o nombre único
+  en el momento de la tool en `Zeroizing<String>`, probes de Settings para
+  búsqueda y lectura), `tools.rs` (`web_search`, `web_fetch`; validación
+  estricta de argumentos, override de proveedor por llamada sin repartir
+  consultas, paginación por `offset`/`max_chars` y JSON compacto) y
+  `tool_spec.rs` (schemas y guía `web_docs`).
+- `crates/native-code-core/src/web_bridge.rs` expone por turno el servidor MCP
+  stdio `web-mcp` (`native_code_web`) y el CLI `native-code web …` con el patrón
+  de capability efímera (socket loopback, token SHA-256 por sesión, tramas
+  acotadas); el entorno del hijo solo lleva endpoint/token/sesión/ejecutable,
+  nunca API keys. `runtime.rs` lo arranca para hilos y Bots cuando
+  `web::available()` y el turno no es `text_only`; `provider.rs`,
+  `provider/acp.rs` y `provider/perf_probes.rs` lo añaden a Claude, Codex y ACP,
+  y los transportes sin MCP reciben `cli_hint`. `tool/presentation.rs` reconoce
+  `web_docs`/`web_search`/`web_fetch` bajo prefijos MCP y el CLI de respaldo
+  `native-code web search|fetch`.
+- `crates/native-code-gpui/src/settings/pages/web.rs` añade **Settings → Web**
+  (sección `Web` del rail): proveedores de búsqueda y lectura con su modo de
+  acceso y estado, referencia de Vault por proveedor, **Test** real en segundo
+  plano, avisos con vuelta al proveedor gratuito y **Use free defaults**. El
+  servicio global se inicializa en `shell.rs` junto a image/email/vault.
+- `crates/native-code-gpui/src/transcript/tools/web.rs` dibuja la tarjeta
+  nativa de búsqueda y lectura en hilos y Bots: estados
+  loading/error/cancelled/ok, chips de proveedor y recuento, resultados
+  clicables que abren la URL en el navegador del sistema, vista previa de la
+  página con `next_offset`, y sin plegarse con el trabajo del turno. Detalle
+  completo, proveedores, seguridad, CLI y pruebas en [`SEARCH.md`](SEARCH.md).
+
 ## Conectores (apps conectadas)
 
 - `crates/native-code-core/src/connectors/` es el motor: `catalog.rs` (catálogo

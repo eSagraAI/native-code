@@ -74,6 +74,11 @@ sesiones: no vende tokens ni requiere claves propias.
 - **Computer Use y navegador** — control nativo de Windows y navegador
   integrado, con capacidades por hilo y por Bot y PiP flotante.
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
+- **Búsqueda web y lectura de páginas** — DuckDuckGo + lector HTTP integrado
+  funcionan sin configurar nada; Brave, Serper, Tavily, Exa, TinyFish,
+  Firecrawl y Jina Reader se pueden elegir en Settings → Web con la clave en el
+  Vault, y el chat muestra los resultados en una tarjeta nativa.
+  ([docs](docs/SEARCH.md))
 - **Actividad clara** — el trabajo interno del agente se resume en una línea
   plegada y la respuesta es la protagonista; lo que falla sigue a la vista.
   Los hilos que abre un Bot y sus trabajos en segundo plano aparecen como
@@ -106,6 +111,7 @@ npm run check   # CI local completa: fmt, clippy, tests
 [Escritorios por Bot](docs/BOT_DESKTOPS.md) ·
 [Inbox](docs/INBOX.md) ·
 [Correo](docs/EMAIL.md) ·
+[Búsqueda web](docs/SEARCH.md) ·
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·
 [Limitaciones](docs/LIMITATIONS.md) ·

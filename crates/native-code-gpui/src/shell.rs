@@ -1086,6 +1086,12 @@ impl Shell {
             log::warn!("Image generation is unavailable: {error}");
         }
         startup_step!("image");
+        // Built-in web search and page reading (`<data>/web.json`); defaults
+        // need no key and Vault references resolve only while a tool runs.
+        if let Err(error) = native_code_core::web::init_global(remote_dir.clone()) {
+            log::warn!("Web tools are unavailable: {error}");
+        }
+        startup_step!("web");
         // Incoming webhooks live beside the app data; their secrets are Vault
         // entries, so the Vault above must be initialized first.
         if !cx.is_test()
