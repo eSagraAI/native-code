@@ -5,11 +5,26 @@ un worktree) cuando ocurre un evento. Este documento cubre el modelo de
 triggers, la deduplicación y el ciclo de vida de los disparadores de eventos de
 apps conectadas (`trigger_kind: "app_event"`, Composio Triggers v3.1).
 
+## Plantillas y Marketplace
+
+Las plantillas integradas viven en `native-code-core` (`automations::templates`):
+categorías Popular / Code Review / Security / Incidents & Triage / Data &
+Research / Environment, búsqueda por nombre, descripción, calendario o prompt,
+orden Featured/A–Z, chips con contador y secciones agrupadas. **Marketplace →
+Templates** lista el catálogo con tarjetas **Use** y **Details**, y el detalle
+muestra el prompt completo, el calendario y un CTA **Use template** que emite
+`MarketplaceEvent::UseAutomationTemplate`; el shell abre Automations con
+`open_template` y `Automations::use_template` deja el editor precargado
+(nombre, prompt y trigger) sin guardar nada hasta que el usuario lo confirme.
+La galería de Automations usa el mismo catálogo y `use_template` está cubierto
+por un test GPUI.
+
 ## Modelo y archivos
 
 | Ruta | Responsabilidad |
 | --- | --- |
 | `crates/native-code-core/src/automations.rs` | Definición persistida (`Automation`, `AutomationTrigger`), validación, `claim_event`/`automation_event_claims`, cola de limpieza `app_event_cleanup`, entregas `app_event_deliveries` y estado de suscripción (`AppEventSubscription`). |
+| `crates/native-code-core/src/automations/templates.rs` y `templates.json` | Catálogo local de 14 plantillas (`AutomationTemplate`, categorías, búsqueda, filtros, orden Featured/A–Z y secciones) compartido por la galería de Automations y **Marketplace → Templates**. |
 | `crates/native-code-core/src/app_events.rs` | Reconciliación de suscripciones (`plan_sync`/`execute_sync`/`apply_sync`), polling de entregas (`poll_targets`/`execute_poll`/`apply_poll_results`), filtro de payload, envoltorio no confiable, tarjetas para Bots y evento de prueba. |
 | `crates/native-code-core/src/connectors/{composio,service,trigger_cache,types}.rs` | Cliente Composio Triggers v3.1 (`triggers_types`, `trigger_instances/{slug}/upsert`, `manage/{id}`, `internal/trigger/logs`), caché `trigger-cache.json` (TTL 24 h) y resolución de cuenta conectada. |
 | `crates/native-code-gpui/src/shell/automation_runs.rs` | Tick de 30 s: reconcilia suscripciones, hace polling, reclama runs, lanza la automatización y entrega tarjetas `app_event` al chat del Bot. |

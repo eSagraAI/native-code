@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::scm::shell::dirs_home;
 
+pub mod catalog;
 pub mod library;
 fn expand_home(path: &str) -> PathBuf {
     crate::scm::expand_home(Path::new(path))

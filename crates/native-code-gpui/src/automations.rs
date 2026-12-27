@@ -16,12 +16,12 @@ use native_code_core::{
         self, APP_EVENT_STATUS_ERROR, APP_EVENT_STATUS_PAUSED, APP_EVENT_STATUS_SUBSCRIBED,
         AppEventDelivery, Automation, AutomationRun, AutomationTrigger, AutomationUpsert,
         DueAutomationRun, Service,
+        templates::{self, AutomationTemplate},
     },
     connectors::{AccountView, CatalogAppView, TriggerTypeView},
     provider::Kind,
     session_groups::Folder,
 };
-use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -30,6 +30,22 @@ use std::{
 mod editor;
 mod gallery;
 mod trigger_menu;
+
+/// Asset name for a template's `icon` field (shared by gallery and Marketplace).
+pub(crate) fn template_icon(icon: &str) -> &'static str {
+    match icon {
+        "alert" => "alert-circle",
+        "lock" => "lock",
+        "file" => "file",
+        "check" => "check",
+        "pr" => "git-pull-request",
+        "inbox" => "inbox",
+        "terminal" => "terminal",
+        "note" => "note",
+        "gauge" => "gauge",
+        _ => "search",
+    }
+}
 
 /// Event providers and schedules are separate from agent harness branding.
 fn trigger_mark(kind: &str, side: f32) -> AnyElement {
@@ -59,20 +75,6 @@ pub(crate) enum Event {
     OpenSession(String),
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Template {
-    id: String,
-    category: String,
-    #[serde(default)]
-    popular: bool,
-    icon: String,
-    name: String,
-    description: String,
-    prompt: String,
-    trigger: serde_json::Value,
-    trigger_label: String,
-}
 struct TriggerFields {
     id: String,
     time: Entity<Input>,
@@ -137,7 +139,7 @@ pub(crate) struct Automations {
     running: bool,
     gallery: bool,
     category: String,
-    templates: Vec<Template>,
+    templates: Vec<AutomationTemplate>,
     filter: Entity<Input>,
     focus: FocusHandle,
     _filter_subscription: Subscription,
@@ -200,8 +202,7 @@ impl Automations {
             running: false,
             gallery: true,
             category: "popular".into(),
-            templates: serde_json::from_str(include_str!("automations/templates.json"))
-                .unwrap_or_default(),
+            templates: templates::templates(),
             filter,
             focus: cx.focus_handle(),
             _filter_subscription: subscription,
@@ -383,7 +384,21 @@ impl Automations {
         })
         .detach();
     }
-    fn begin(&mut self, template: Option<Template>, cx: &mut Context<Self>) {
+    /// Opens the editor pre-filled from a bundled template (Marketplace CTA).
+    pub(crate) fn use_template(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(template) = self
+            .templates
+            .iter()
+            .find(|template| template.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        self.gallery = false;
+        self.history = false;
+        self.begin(Some(template), cx);
+    }
+    fn begin(&mut self, template: Option<AutomationTemplate>, cx: &mut Context<Self>) {
         let preferences = cx.try_global::<crate::settings::Preferences>();
         let kind = preferences
             .and_then(|p| p.project_providers.get(&self.cwd))
@@ -1810,6 +1825,48 @@ mod webhook_trigger_tests {
             .update(visual, |view, _, cx| view.collected(cx).unwrap_err())
             .unwrap();
         assert!(error.contains("valid JSON"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn marketplace_template_opens_the_editor_prefilled(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "nc-automations-template-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let service = Arc::new(Mutex::new(
+            Service::open(&dir.join("sessions.sqlite")).unwrap(),
+        ));
+        let view = cx.update(|cx| {
+            cx.new(|cx| Automations::new(service.clone(), cwd.clone(), vec![cwd.clone()], cx))
+        });
+        view.update(cx, |view, cx| {
+            assert!(view.gallery);
+            assert_eq!(view.templates.len(), 14);
+            view.use_template("scan-vulnerabilities", cx);
+            assert!(!view.gallery);
+            let editor = view.editor.as_ref().unwrap();
+            assert_eq!(editor.draft.name, "Scan codebase for vulnerabilities");
+            assert!(editor.draft.prompt.contains("security review"));
+            let triggers = editor.draft.triggers.as_ref().unwrap();
+            assert_eq!(triggers.len(), 1);
+            assert_eq!(triggers[0].kind, "time");
+            assert_eq!(triggers[0].event, "weekly");
+            assert_eq!(triggers[0].time, "10:00");
+            assert_eq!(triggers[0].day_of_week, 1);
+            // Unknown ids are ignored without clearing the open editor.
+            view.use_template("not-a-template", cx);
+            assert_eq!(
+                view.editor.as_ref().unwrap().draft.name,
+                "Scan codebase for vulnerabilities"
+            );
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
