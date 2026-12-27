@@ -23,7 +23,6 @@ pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
 mod submission_tests;
-mod thread_notes;
 mod title;
 mod worktree_naming;
 use crate::{
@@ -260,14 +259,6 @@ pub(crate) struct Conversation {
     plan_closed_sections: std::collections::HashSet<String>,
     plan_error: Option<String>,
     _plan_watch: gpui::Task<()>,
-    /// Short user-fixed notes for this thread, shown above the composer.
-    thread_notes: Vec<native_code_core::thread_notes::ThreadNote>,
-    thread_notes_open: bool,
-    thread_notes_edit: Option<String>,
-    thread_notes_field: Option<Entity<input::Input>>,
-    _thread_notes_sub: Option<Subscription>,
-    thread_notes_error: Option<String>,
-    _thread_notes_watch: gpui::Task<()>,
     controls: Option<std::sync::mpsc::Sender<Control>>,
     branch: Option<String>,
     git: Option<native_code_core::git::Snapshot>,
@@ -484,6 +475,98 @@ impl Conversation {
             detail: "npm run check:fast".into(),
             can_remember: true,
         });
+    }
+    /// Screenshots' fixture: live background work plus the composer shelf.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_preview_running(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+        self.busy = true;
+        self.status = "Trabajando…".into();
+        let now = native_code_core::time::now_ms();
+        self.set_background(
+            vec![
+                native_code_core::provider::BackgroundTask {
+                    id: "preview-check".into(),
+                    description: "cargo test -p native-code-core".into(),
+                    agent: false,
+                    command: Some("cargo test -p native-code-core -- --test-threads=1".into()),
+                    started_at: now.saturating_sub(8_000),
+                },
+                native_code_core::provider::BackgroundTask {
+                    id: "preview-agent".into(),
+                    description: "Revisar el plan de release".into(),
+                    agent: true,
+                    command: None,
+                    started_at: now.saturating_sub(3_000),
+                },
+            ],
+            cx,
+        );
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+    /// Screenshots' fixture: a provider permission request in the composer.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_preview_approval(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+        self.busy = true;
+        self.status = "Waiting for approval".into();
+        self.fixture_approval();
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+    /// Screenshots' fixture: the provider question card over the composer.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_preview_question(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+        let question = native_code_core::agent::Question {
+            id: "preview-question".into(),
+            title: "Publicar la release 0.8.3".into(),
+            items: vec![
+                native_code_core::agent::QuestionItem {
+                    id: "env".into(),
+                    prompt: "¿A qué entorno publicamos?".into(),
+                    multiple: false,
+                    allow_custom: true,
+                    options: vec![
+                        native_code_core::agent::QuestionOption {
+                            id: "staging".into(),
+                            label: "Staging".into(),
+                            description: "Datos de ejemplo durante 24 h".into(),
+                        },
+                        native_code_core::agent::QuestionOption {
+                            id: "prod".into(),
+                            label: "Producción".into(),
+                            description: "Disponible para todos los usuarios".into(),
+                        },
+                    ],
+                },
+                native_code_core::agent::QuestionItem {
+                    id: "notify".into(),
+                    prompt: "¿Qué canales avisamos al terminar?".into(),
+                    multiple: true,
+                    allow_custom: false,
+                    options: vec![
+                        native_code_core::agent::QuestionOption {
+                            id: "team".into(),
+                            label: "Equipo".into(),
+                            description: "#releases".into(),
+                        },
+                        native_code_core::agent::QuestionOption {
+                            id: "email".into(),
+                            label: "Clientes".into(),
+                            description: "Resumen por correo".into(),
+                        },
+                    ],
+                },
+            ],
+            auto_resolve_at: None,
+        };
+        let card = cx.new(|cx| crate::questions::QuestionCard::new(question, cx));
+        self.questions.push_back((card, Vec::new()));
+        self.status = "Waiting for your answer".into();
+        cx.emit(SessionChanged);
+        cx.notify();
     }
     pub(crate) fn needs_approval(&self) -> bool {
         !self.approvals.is_empty() || !self.questions.is_empty() || self.interaction_card.is_some()
@@ -827,24 +910,6 @@ impl Conversation {
                 }
             }
         });
-        let notes_store = store.clone();
-        let notes_session = summary.id;
-        let notes_watch = cx.spawn(async move |this, cx| {
-            let notes = cx
-                .background_executor()
-                .spawn(async move { locked(&notes_store)?.thread_notes(notes_session) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match notes {
-                    Ok(notes) => {
-                        this.thread_notes = notes;
-                        this.thread_notes_error = None;
-                    }
-                    Err(error) => this.thread_notes_error = Some(error),
-                }
-                cx.notify();
-            });
-        });
         Self {
             editing_last_turn: Default::default(),
             btw: None,
@@ -929,13 +994,6 @@ impl Conversation {
             plan_closed_sections: std::collections::HashSet::new(),
             plan_error: None,
             _plan_watch: plan_watch,
-            thread_notes: Vec::new(),
-            thread_notes_open: false,
-            thread_notes_edit: None,
-            thread_notes_field: None,
-            _thread_notes_sub: None,
-            thread_notes_error: None,
-            _thread_notes_watch: notes_watch,
             controls: None,
             branch: git.as_ref().and_then(|s| s.current.clone()),
             git,
@@ -1908,7 +1966,7 @@ impl Conversation {
                                 Some(std::time::Instant::now())
                             };
                             this.stopping = false;
-                            this.clear_background();
+                            this.clear_background(cx);
                             if this.is_remote() {
                                 this.refresh_remote_snapshot(cx);
                             }
@@ -4036,7 +4094,7 @@ impl Conversation {
             self.save_follow_ups(cx);
         }
         self.follow_ups.ready = false;
-        self.clear_background();
+        self.clear_background(cx);
         self.approvals.clear();
         self.questions.clear();
         self.controls = None;
@@ -4137,7 +4195,6 @@ impl Conversation {
             .child(self.composer_anchor.probe())
             .children(menu)
             .children(self.model_list_popover(cx))
-            .child(self.thread_notes_card(window, cx))
             .children(self.session_plan_card(cx))
             .children(self.orchestration_card(cx))
             .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })

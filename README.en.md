@@ -59,7 +59,7 @@ sessions: it sells no tokens and needs no keys of its own.
 - **Rooms** — rooms of up to 8 Bots with an optional leader, shared
   instructions and `@` mentions.
 - **Versioned memory** — every memory write leaves a revision with history,
-  diff and revert with confirmation; per-thread notes.
+  diff and revert with confirmation.
 - **Native email** — a real IMAP/SMTP client in Rust, with live sync and
   tools so Bots can read and draft without ever sending without your OK.
   ([docs](docs/EMAIL.md))

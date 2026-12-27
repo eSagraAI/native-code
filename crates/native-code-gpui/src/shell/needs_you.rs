@@ -501,6 +501,30 @@ impl Shell {
         }
     }
 
+    /// Debug-only screenshot fixture: open the interactions preview with its
+    /// composer surfaces and seed the sessions the inbox and questions show.
+    #[cfg(debug_assertions)]
+    pub(crate) fn seed_interactions_fixture(
+        &mut self,
+        parent: i64,
+        approval: i64,
+        question: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = self.ensure_session(parent, cx) {
+            chat.update(cx, |chat, cx| chat.fixture_preview_running(cx));
+        }
+        if let Some(chat) = self.ensure_session(approval, cx) {
+            chat.update(cx, |chat, cx| chat.fixture_preview_approval(cx));
+        }
+        if let Some(chat) = self.ensure_session(question, cx) {
+            chat.update(cx, |chat, cx| chat.fixture_preview_question(cx));
+        }
+        self.refresh_needs_you(cx);
+        self.activate_session(parent, window, cx);
+    }
+
     pub(crate) fn open_needs_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_app_view(window, cx);
         if self.needs_you.view.is_none() {

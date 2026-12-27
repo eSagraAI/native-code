@@ -4,19 +4,16 @@
 //! service) and the conversation removes it.
 use super::*;
 use crate::input;
-use crate::primitives::{keycap, option_index_for_key, option_keycap};
+use crate::interaction_ui;
+use crate::primitives::option_index_for_key;
 use crate::theme::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, KeyDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    Focusable, KeyDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use native_code_core::interact::{AskDecision, AskItem, AskKind, AskOption, PendingAskView};
 use native_code_core::vault::{EntryView, PendingRequestView, RequestDecision, VaultService};
 use std::sync::Arc;
-use std::time::Duration;
-
-const RADIUS: f32 = crate::tokens::radius::LG;
-const ENTER: Duration = Duration::from_millis(220);
 
 /// The oldest pending interaction for `session`, plus the total queue length.
 /// Runs on the background executor: polling never blocks the UI thread.
@@ -127,6 +124,7 @@ pub(crate) struct InteractionCard {
     vault_secret: Option<Entity<input::Input>>,
     busy: bool,
     resolved: bool,
+    narrow: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -251,6 +249,7 @@ impl InteractionCard {
             vault_secret,
             busy: false,
             resolved: false,
+            narrow: false,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -616,87 +615,35 @@ impl InteractionCard {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let highlighted = self.active_item == ix && self.highlighted == Some(oi);
-        div()
-            .id(("interaction-option", ix * 1024 + oi))
-            .debug_selector(move || format!("interaction-option-{ix}-{oi}"))
-            .role(if multiple {
+        let disabled = self.busy || self.resolved;
+        let description = (!option.description.is_empty()).then(|| option.description.clone());
+        interaction_ui::option_row(interaction_ui::OptionRow {
+            id: ("interaction-option", ix * 1024 + oi).into(),
+            debug: Some(format!("interaction-option-{ix}-{oi}").into()),
+            label: option.label.clone().into(),
+            description: description.map(Into::into),
+            keycap: Some(crate::primitives::option_keycap(oi).to_string()),
+            selected,
+            highlighted,
+            multiple,
+            disabled,
+            aria: if multiple {
                 Role::CheckBox
             } else {
                 Role::RadioButton
-            })
-            .aria_label(option.label.clone())
-            .aria_selected(selected)
-            .tab_index(0)
-            .focus(crate::primitives::focus_ring)
-            .group("interaction-option")
-            .flex()
-            .items_start()
-            .gap(px(10.))
-            .px(px(8.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if selected {
-                content(0.18)
-            } else {
-                content(0.06)
-            })
-            .bg(content(if selected {
-                0.07
-            } else if highlighted {
-                0.05
-            } else {
-                0.02
-            }))
-            .hover(|s| s.bg(content(0.06)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.choose(ix, oi, cx)))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.choose(ix, oi, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(keycap(
-                if selected && multiple {
-                    icon("check", 12.)
-                        .text_color(inverse_ink())
-                        .into_any_element()
-                } else {
-                    div()
-                        .child(option_keycap(oi).to_string())
-                        .into_any_element()
-                },
-                selected,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .line_height(px(17.))
-                            .text_color(content(if selected { 1. } else { 0.86 }))
-                            .child(option.label.clone()),
-                    )
-                    .when(!option.description.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(content(0.5))
-                                .child(option.description.clone()),
-                        )
-                    }),
-            )
-            .when(selected && !multiple, |d| {
-                d.child(icon("check", 13.).text_color(content(0.7)))
-            })
-            .into_any_element()
+            },
+        })
+        .when(!disabled, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| this.choose(ix, oi, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        this.choose(ix, oi, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+        })
+        .when(disabled && selected, |d| d.border_color(content(0.2)))
+        .into_any_element()
     }
 
     fn ask_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -704,49 +651,92 @@ impl InteractionCard {
             return div().into_any_element();
         };
         let items = view.items.clone();
-        let mut body = div()
-            .id("interaction-form")
-            .px(px(14.))
-            .pb(px(8.))
-            .flex()
-            .flex_col()
-            .gap(px(12.));
+        let total = items.len();
+        let disabled = self.busy || self.resolved;
+        let mut body = div().id("interaction-form").flex().flex_col().gap(px(14.));
         for (ix, item) in items.iter().enumerate() {
             let selected = self.selected.get(ix).cloned().unwrap_or_default();
             let multiple = item.multiple || item.kind == AskKind::MultiSelect;
-            let block = div().flex().flex_col().gap(px(6.)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(content(0.96))
-                            .child(item.prompt.clone()),
-                    )
-                    .when(!item.description.is_empty(), |d| {
-                        d.child(
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .when(ix > 0, |d| {
+                    d.pt(px(13.)).border_t_1().border_color(content(0.06))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .when(total > 1, |d| {
+                            d.child(
+                                div()
+                                    .mt(px(1.))
+                                    .size(px(19.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(content(0.07))
+                                    .border_1()
+                                    .border_color(content(0.1))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.6))
+                                    .child((ix + 1).to_string()),
+                            )
+                        })
+                        .child(
                             div()
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .text_color(content(0.5))
-                                .child(item.description.clone()),
-                        )
-                    })
-                    .when(multiple, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.45))
-                                .child("Select all that apply"),
-                        )
-                    }),
-            );
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .line_height(px(19.))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(content(0.96))
+                                                .child(item.prompt.clone()),
+                                        )
+                                        .when(item.required, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(content(0.38))
+                                                    .child("Required"),
+                                            )
+                                        })
+                                        .when(multiple && item.options.len() > 1, |d| {
+                                            d.child(interaction_ui::pill(
+                                                "Select all that apply",
+                                                content(0.55),
+                                            ))
+                                        }),
+                                )
+                                .when(!item.description.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .line_height(px(17.))
+                                            .text_color(content(0.54))
+                                            .child(item.description.clone()),
+                                    )
+                                }),
+                        ),
+                );
             if !item.options.is_empty() {
-                body = body.child(block.child(div().flex().flex_col().gap(px(3.)).children(
+                block = block.child(div().flex().flex_col().gap(px(4.)).children(
                     item.options.iter().enumerate().map(|(oi, option)| {
                         self.option_row(
                             ix,
@@ -757,9 +747,7 @@ impl InteractionCard {
                             cx,
                         )
                     }),
-                )));
-            } else {
-                body = body.child(block);
+                ));
             }
             let show_input = item.kind == AskKind::Text
                 || (item.allow_custom && !matches!(item.kind, AskKind::Confirm));
@@ -778,18 +766,33 @@ impl InteractionCard {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(9.))
+                    .min_h(px(36.))
+                    .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(8.))
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(content(0.1))
-                    .bg(content(0.03));
+                    .bg(content(0.025))
+                    .when(disabled, |d| d.opacity(0.55))
+                    .child(
+                        icon(
+                            if item.kind == AskKind::Text {
+                                "pencil-edit"
+                            } else {
+                                "comment-add"
+                            },
+                            13.,
+                        )
+                        .text_color(content(0.4)),
+                    );
                 if item.allow_custom && item.kind != AskKind::Text {
                     shell = shell.child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child("Other"),
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(content(0.42))
+                            .child("OTHER"),
                     );
                 }
                 if let Some(field) = field {
@@ -802,19 +805,15 @@ impl InteractionCard {
                             .child(placeholder.to_owned()),
                     );
                 }
-                body = body.child(shell);
+                block = block.child(shell);
             }
+            body = body.child(block);
         }
         if let Some(error) = &self.error {
-            body = body.child(
-                div()
-                    .id("interaction-error")
-                    .role(Role::Alert)
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(status_fail())
-                    .child(error.clone()),
-            );
+            body = body.child(interaction_ui::error_line(
+                "interaction-error",
+                error.clone(),
+            ));
         }
         body.into_any_element()
     }
@@ -824,62 +823,81 @@ impl InteractionCard {
             return div().into_any_element();
         };
         let entries = entries.clone();
+        let disabled = self.busy || self.resolved;
         let mut body = div()
             .id("vault-interaction-form")
-            .px(px(14.))
-            .pb(px(8.))
             .flex()
             .flex_col()
-            .gap(px(10.));
-        let mut facts = div().flex().flex_col().gap(px(3.)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(content(0.96))
-                        .child(view.name.clone()),
-                )
-                .child(
-                    div()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(content(0.12))
-                        .px(px(5.))
-                        .py(px(1.))
-                        .text_size(px(10.))
-                        .text_color(content(0.55))
-                        .child(view.kind.label()),
-                ),
-        );
+            .gap(px(12.));
+        // Requested credential: name, kind and why the agent wants it.
+        let mut facts = div()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(content(0.07))
+            .bg(content(0.025))
+            .px(px(12.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .line_height(px(19.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(content(0.96))
+                            .child(view.name.clone()),
+                    )
+                    .child(interaction_ui::pill(view.kind.label(), content(0.6))),
+            );
         if !view.description.is_empty() {
             facts = facts.child(
                 div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.5))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
                     .text_color(content(0.58))
                     .child(view.description.clone()),
             );
         }
         facts = facts.child(
             div()
-                .text_size(px(11.5))
-                .line_height(px(16.5))
-                .text_color(content(0.72))
-                .child(format!("Reason: {}", view.reason)),
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .pt(px(2.))
+                .child(
+                    icon("chatting", 12.)
+                        .flex_shrink_0()
+                        .mt(px(1.5))
+                        .text_color(content(0.42)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(content(0.72))
+                        .child(view.reason.clone()),
+                ),
         );
         body = body.child(facts);
+        // Mode switch: paste a new secret or reuse one already in the vault.
         if !entries.is_empty() {
-            let can_existing = true;
             let mut tabs = div()
                 .flex()
                 .gap(px(2.))
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .border_1()
-                .border_color(content(0.1))
+                .border_color(content(0.08))
+                .bg(content(0.02))
                 .p(px(2.))
                 .text_size(px(12.));
             for (mode, label) in [
@@ -889,47 +907,61 @@ impl InteractionCard {
                     format!("Use existing ({})", entries.len()),
                 ),
             ] {
-                if mode == VaultMode::Existing && !can_existing {
-                    continue;
-                }
                 let selected = self.vault_mode == mode;
+                let (tab_id, tab_debug) = if mode == VaultMode::New {
+                    (
+                        SharedString::from("vault-interaction-mode-new"),
+                        "vault-interaction-mode-new",
+                    )
+                } else {
+                    (
+                        SharedString::from("vault-interaction-mode-existing"),
+                        "vault-interaction-mode-existing",
+                    )
+                };
                 tabs = tabs.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "vault-interaction-mode-{}",
-                            if mode == VaultMode::New {
-                                "new"
-                            } else {
-                                "existing"
-                            }
-                        )))
+                        .id(tab_id)
+                        .debug_selector(move || tab_debug.into())
                         .role(Role::RadioButton)
                         .aria_label(label.clone())
                         .aria_selected(selected)
-                        .tab_index(0)
-                        .focus(crate::primitives::focus_ring)
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .justify_center()
-                        .rounded(px(6.))
+                        .rounded(px(8.))
                         .px(px(10.))
-                        .py(px(5.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .font_weight(if selected {
+                            gpui::FontWeight::MEDIUM
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
                         .when(selected, |d| d.bg(content(0.1)).text_color(content(1.)))
                         .when(!selected, |d| {
                             d.text_color(content(0.55))
                                 .cursor_pointer()
-                                .hover(|s| s.text_color(content(0.9)))
+                                .hover(|s| s.bg(content(0.05)).text_color(content(0.9)))
                         })
                         .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_vault_mode(mode, cx);
-                        }))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                this.set_vault_mode(mode, cx);
-                            }
-                        })),
+                        .when(!disabled, |d| {
+                            d.tab_index(0)
+                                .focus(crate::primitives::focus_ring)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_vault_mode(mode, cx);
+                                }))
+                                .on_key_down(cx.listener(
+                                    move |this, event: &KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            cx.stop_propagation();
+                                            this.set_vault_mode(mode, cx);
+                                        }
+                                    },
+                                ))
+                        }),
                 );
             }
             body = body.child(tabs);
@@ -941,137 +973,95 @@ impl InteractionCard {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(10.))
+                    .min_h(px(38.))
+                    .px(px(11.))
                     .py(px(7.))
-                    .rounded(px(8.))
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(content(0.12))
-                    .bg(content(0.03))
-                    .child(icon("key", 13.).text_color(content(0.45)));
+                    .bg(content(0.025))
+                    .when(disabled, |d| d.opacity(0.55))
+                    .child(interaction_ui::icon_tile("square-lock", content(0.55), 24.));
                 if let Some(field) = field {
                     input_box = input_box.child(div().flex_1().min_w_0().child(field));
                 }
-                body = body
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.5))
-                                    .child("Secret value"),
-                            )
-                            .child(input_box)
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(15.))
-                                    .text_color(content(0.4))
-                                    .child("Encrypted in the vault. The agent receives only a handle, never this value."),
-                            ),
-                    );
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(interaction_ui::section_label("Secret value"))
+                        .child(input_box)
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(5.))
+                                .child(
+                                    icon("shield-alert", 11.)
+                                        .flex_shrink_0()
+                                        .mt(px(2.))
+                                        .text_color(content(0.38)),
+                                )
+                                .child(interaction_ui::helper_text(
+                                    "Encrypted in the vault. The agent receives only a handle, never this value.",
+                                )),
+                        ),
+                );
             }
             VaultMode::Existing => {
                 let selected_id = self.vault_selected.clone();
                 let mut list = div()
                     .id("vault-existing-entries")
-                    .max_h(px(190.))
+                    .max_h(px(196.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(3.));
+                    .gap(px(4.));
                 for entry in &entries {
                     let selected = selected_id.as_deref() == Some(entry.id.as_str());
                     let entry_id = entry.id.clone();
-                    let label = entry.name.clone();
                     let meta = format!("{} · {} chars", entry.kind.label(), entry.length);
                     list = list.child(
-                        div()
-                            .id(SharedString::from(format!("vault-existing-{}", entry.id)))
-                            .role(Role::RadioButton)
-                            .aria_label(label.clone())
-                            .aria_selected(selected)
-                            .tab_index(0)
-                            .focus(crate::primitives::focus_ring)
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(8.))
-                            .py(px(7.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(if selected {
-                                content(0.18)
-                            } else {
-                                content(0.06)
-                            })
-                            .bg(content(if selected { 0.07 } else { 0.02 }))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(content(0.06)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.choose_existing(entry_id.clone(), cx);
-                            }))
-                            .on_key_down({
-                                let entry_id = entry.id.clone();
-                                cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        cx.stop_propagation();
-                                        this.choose_existing(entry_id.clone(), cx);
-                                    }
+                        interaction_ui::option_row(interaction_ui::OptionRow {
+                            id: SharedString::from(format!("vault-existing-{}", entry.id)).into(),
+                            debug: None,
+                            label: entry.name.clone().into(),
+                            description: Some(meta.into()),
+                            keycap: None,
+                            selected,
+                            highlighted: false,
+                            multiple: false,
+                            disabled,
+                            aria: Role::RadioButton,
+                        })
+                        .when(!disabled, |d| {
+                            d.tab_index(0)
+                                .focus(crate::primitives::focus_ring)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_existing(entry_id.clone(), cx);
+                                }))
+                                .on_key_down({
+                                    let entry_id = entry.id.clone();
+                                    cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            cx.stop_propagation();
+                                            this.choose_existing(entry_id.clone(), cx);
+                                        }
+                                    })
                                 })
-                            })
-                            .child(
-                                div()
-                                    .size(px(14.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(content(if selected { 0.65 } else { 0.25 }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(selected, |d| {
-                                        d.child(div().size(px(6.)).rounded_full().bg(content(0.9)))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(content(0.95))
-                                            .truncate()
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(content(0.45))
-                                            .truncate()
-                                            .child(meta),
-                                    ),
-                            ),
+                        }),
                     );
                 }
                 body = body.child(list);
             }
         }
         if let Some(error) = &self.error {
-            body = body.child(
-                div()
-                    .id("vault-interaction-error")
-                    .role(Role::Alert)
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(status_fail())
-                    .child(error.clone()),
-            );
+            body = body.child(interaction_ui::error_line(
+                "vault-interaction-error",
+                error.clone(),
+            ));
         }
         body.into_any_element()
     }
@@ -1086,59 +1076,18 @@ impl InteractionCard {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let busy = self.busy || self.resolved;
-        let button = |id: &'static str, label: &'static str, primary: bool, danger: bool| {
-            let mut button = div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(Role::Button)
-                .aria_label(label)
-                .flex_shrink_0()
-                .h(px(28.))
-                .px(px(12.))
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .text_size(px(12.))
-                .when(primary, |d| {
-                    d.bg(content(0.9))
-                        .text_color(inverse_ink())
-                        .hover(|s| s.bg(content(0.78)))
-                })
-                .when(!primary, |d| {
-                    d.border_1()
-                        .border_color(content(0.12))
-                        .text_color(if danger { content(0.75) } else { content(0.7) })
-                        .hover(|s| {
-                            if danger {
-                                s.bg(status_fail().opacity(0.12)).text_color(status_fail())
-                            } else {
-                                s.bg(content(0.08)).text_color(content(1.))
-                            }
-                        })
-                });
-            if busy {
-                button = button.opacity(0.45);
-            } else if primary && !can_submit {
-                button = button.opacity(0.4);
-            } else {
-                button = button
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .focus(crate::primitives::focus_ring);
-            }
-            button
+        let disabled = busy || !can_submit;
+        let deny_kind = if danger_deny {
+            interaction_ui::ButtonKind::Destructive
+        } else {
+            interaction_ui::ButtonKind::Secondary
         };
-        let deny = button(
-            if danger_deny {
-                "vault-interaction-deny"
-            } else {
-                "interaction-cancel"
-            },
-            deny_label,
-            false,
-            danger_deny,
-        )
-        .when(!busy, |d| {
+        let deny_id = if danger_deny {
+            "vault-interaction-deny"
+        } else {
+            "interaction-cancel"
+        };
+        let deny = interaction_ui::button(deny_id, deny_label, deny_kind, busy).when(!busy, |d| {
             d.on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -1152,31 +1101,104 @@ impl InteractionCard {
         } else {
             "interaction-submit"
         };
-        let approve =
-            button(submit_id, approve_label, true, false).when(!busy && can_submit, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.submit(cx);
-                        }
-                    }))
-            });
-        let mut row = div()
-            .mt(px(4.))
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(content(0.06))
-            .flex()
-            .justify_end()
-            .items_center()
-            .gap(px(8.))
-            .child(deny)
-            .child(approve);
-        if !reduced && self.resolved {
-            row = row.opacity(0.5);
-        }
-        row.into_any_element()
+        let submit = interaction_ui::button(
+            submit_id,
+            approve_label,
+            interaction_ui::ButtonKind::Primary,
+            disabled,
+        )
+        .when(!busy, |d| {
+            d.on_click(cx.listener(|this, _, _, cx| {
+                if this.vault_ready(cx) || this.ask_ready(cx) {
+                    this.submit(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    if this.vault_ready(cx) || this.ask_ready(cx) {
+                        this.submit(cx);
+                    }
+                }
+            }))
+        })
+        .when(busy, |d| {
+            d.child(interaction_ui::spinner(
+                SharedString::from(if danger_deny {
+                    "vault-interaction-spinner"
+                } else {
+                    "interaction-spinner"
+                }),
+                reduced,
+            ))
+        })
+        .when(self.resolved, |d| {
+            d.child(icon("check", 12.).flex_shrink_0())
+        });
+        let hint = if self.resolved {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        icon("check-circle-2", 14.)
+                            .text_color(crate::status::State::Completed.tone()),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(content(0.6)).child(
+                        if danger_deny {
+                            "Decision sent"
+                        } else {
+                            "Answer sent"
+                        },
+                    ))
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_x(px(8.))
+                    .gap_y(px(4.))
+                    .text_size(px(11.))
+                    .text_color(content(0.42))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(interaction_ui::hint_keycap("Esc", false))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(0.5))
+                                    .child("Ctrl+Enter"),
+                            )
+                            .child("Send"),
+                    )
+                    .into_any_element(),
+            )
+        };
+        interaction_ui::footer(
+            hint,
+            vec![deny.into_any_element(), submit.into_any_element()],
+            self.pad(),
+        )
+        .into_any_element()
+    }
+
+    fn pad(&self) -> f32 {
+        interaction_ui::compact_pad(self.narrow)
     }
 }
 
@@ -1281,16 +1303,6 @@ fn sanitize_env_name(name: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
-fn inverse_ink() -> Hsla {
-    let mut ink = shell_fill();
-    ink.a = 1.;
-    ink
-}
-
-fn ease_out(t: f32) -> f32 {
-    1. - (1. - t).powi(3)
-}
-
 impl Render for InteractionCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused {
@@ -1298,20 +1310,29 @@ impl Render for InteractionCard {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
-        let (icon_path, title, subtitle) = match &self.request {
+        self.narrow = interaction_ui::is_narrow(Some(window.viewport_size().width));
+        let reduced = cx.reduce_motion();
+        let vault = matches!(&self.request, Request::Vault { .. });
+        let (glyph, overline, title, subtitle) = match &self.request {
             Request::Ask { view } => {
-                let subtitle = if !view.description.is_empty() {
-                    view.description.clone()
-                } else if !view.title.trim().is_empty() && view.title != "The agent has a question"
-                {
+                let has_title =
+                    !view.title.trim().is_empty() && view.title != "The agent has a question";
+                let title = if has_title {
                     view.title.clone()
                 } else {
-                    String::new()
+                    "Question from the agent".to_owned()
                 };
-                ("sparkles", "Question from the agent".to_owned(), subtitle)
+                let subtitle = view.description.clone();
+                (
+                    "sparkles",
+                    "QUESTION FROM THE AGENT".to_owned(),
+                    title,
+                    subtitle,
+                )
             }
             Request::Vault { view, .. } => (
-                "key",
+                "square-lock",
+                "VAULT REQUEST".to_owned(),
                 "Secret requested".to_owned(),
                 if view.description.is_empty() {
                     "The agent is asking for a credential. It never sees the value.".to_owned()
@@ -1320,9 +1341,45 @@ impl Render for InteractionCard {
                 },
             ),
         };
-        let queue = (self.queue_len > 1).then(|| format!("1 of {}", self.queue_len));
-        let reduced = cx.reduce_motion();
-        let vault = matches!(&self.request, Request::Vault { .. });
+        let active_state = if self.resolved {
+            crate::status::State::Completed
+        } else {
+            crate::status::State::NeedsYou
+        };
+        let mut right = div().flex().flex_col().items_end().gap(px(5.));
+        if self.queue_len > 1 {
+            right = right.child(interaction_ui::pill(
+                format!("1 of {}", self.queue_len),
+                content(0.55),
+            ));
+        }
+        right = right.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(interaction_ui::attention_dot(
+                    SharedString::from(format!("interaction-wait-dot-{}", self.request.id())),
+                    active_state,
+                    reduced,
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if self.resolved {
+                            crate::status::State::Completed.tone()
+                        } else {
+                            content(0.5)
+                        })
+                        .child(if self.resolved {
+                            "Answered"
+                        } else {
+                            "Waiting for you"
+                        }),
+                ),
+        );
+        let pad = self.pad();
         let body = if vault {
             self.vault_body(cx)
         } else {
@@ -1345,172 +1402,77 @@ impl Render for InteractionCard {
             reduced,
             cx,
         );
-        let header = div()
-            .px(px(14.))
-            .pt(px(12.))
-            .pb(px(8.))
-            .flex()
-            .items_start()
-            .gap(px(10.))
-            .child(
-                div()
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.05))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(icon_path, 14.).text_color(content(0.72))),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(content(0.96))
-                            .child(title.clone()),
-                    )
-                    .when(!subtitle.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .text_color(content(0.5))
-                                .line_clamp(2)
-                                .child(subtitle),
-                        )
-                    }),
-            )
-            .when_some(queue, |d, queue| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(content(0.12))
-                        .px(px(7.))
-                        .py(px(2.))
-                        .text_size(px(10.5))
-                        .text_color(content(0.55))
-                        .child(queue),
-                )
-            })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(10.5))
-                    .text_color(content(0.45))
-                    .child(div().size(px(5.)).rounded_full().bg(content(0.55)))
-                    .child("Waiting for you"),
-            );
-        let card = div()
-            .id(SharedString::from(format!(
-                "interaction-card-{}",
-                self.request.id()
-            )))
-            .debug_selector(|| "interaction-card".into())
-            .key_context("InteractionCard")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
-                this.cancel(cx);
-                cx.stop_propagation();
-            }))
-            .role(Role::Group)
-            .aria_label(title.clone())
-            .relative()
-            .w_full()
-            .mb(px(8.))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(content(0.12))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.16),
-                offset: gpui::point(px(0.), px(6.)),
-                blur_radius: px(20.),
-                spread_radius: px(-6.),
-                inset: false,
-            }])
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if !this.focused {
-                        this.focused = true;
-                    }
-                    let _ = (this, cx);
-                }),
-            )
-            .child(composer_surface_div())
-            .child(
-                div()
-                    .relative()
-                    .child(header)
-                    .child(
-                        div()
-                            .id("interaction-scroll")
-                            .max_h(px(340.))
-                            .overflow_y_scroll()
-                            .child(body),
-                    )
-                    .child(div().px(px(14.)).pb(px(10.)).child(footer)),
-            );
+        let header = interaction_ui::header(
+            interaction_ui::Header {
+                overline: Some(overline.into()),
+                title: title.clone().into(),
+                subtitle: (!subtitle.is_empty()).then(|| subtitle.into()),
+                glyph,
+                glyph_tone: picked_accent(),
+                right: Some(right.into_any_element()),
+            },
+            self.narrow,
+        );
+        let scroll = div()
+            .id("interaction-scroll")
+            .max_h(px(if self.narrow { 300. } else { 360. }))
+            .overflow_y_scroll()
+            .px(px(pad))
+            .pb(px(6.))
+            .min_w_0()
+            .child(body);
+        let card = interaction_ui::card_shell(
+            SharedString::from(format!("interaction-card-{}", self.request.id())),
+            self.focus.is_focused(window),
+        )
+        .debug_selector(|| "interaction-card".into())
+        .key_context("InteractionCard")
+        .track_focus(&self.focus)
+        .on_key_down(cx.listener(Self::key))
+        .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
+            this.cancel(cx);
+            cx.stop_propagation();
+        }))
+        .role(Role::Group)
+        .aria_label(title)
+        .mb(px(8.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                if !this.any_input_focused(window, cx) && !this.focus.is_focused(window) {
+                    window.focus(&this.focus, cx);
+                }
+            }),
+        )
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(header)
+                .child(scroll)
+                .child(footer),
+        );
         if reduced || self.busy {
             card.into_any_element()
         } else {
             card.with_animation(
                 SharedString::from(format!("interaction-card-enter-{}", self.request.id())),
-                Animation::new(ENTER).with_easing(ease_out),
-                |d, t| d.opacity(t).top(px(4. * (1. - t))),
+                Animation::new(interaction_ui::ENTER).with_easing(interaction_ui::ease_out),
+                |d, t| d.opacity(t).top(px(5. * (1. - t))),
             )
             .into_any_element()
         }
     }
 }
 
-/// The card's surface, matching the composer's frosted fill.
-fn composer_surface_div() -> AnyElement {
-    let fill = composer_fill();
-    let blur = composer_blur();
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let surface = gpui::fill(bounds, fill).corner_radii(px(RADIUS - 1.));
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            let surface = if blur > 0. {
-                surface.border_color(gpui::backdrop_blur_marker(blur * window.scale_factor()))
-            } else {
-                surface
-            };
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let _ = blur;
-            window.paint_quad(surface);
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, size,
+    };
     use native_code_core::interact::{AskInput, AskItem, AskKind, AskOption};
     use native_code_core::vault::{EntryInput, EntryKind, Scope, SecretRequestInput};
     use std::cell::RefCell;
@@ -1781,12 +1743,15 @@ mod tests {
             })
             .unwrap()
         });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        click(visual, "vault-interaction-mode-existing");
         window
-            .update(cx, |card, _, cx| {
-                card.set_vault_mode(VaultMode::Existing, cx);
+            .read_with(visual, |card, _| {
+                assert!(matches!(card.vault_mode, VaultMode::Existing));
+                assert!(card.vault_selected.is_some());
             })
             .unwrap();
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
         click(visual, "vault-interaction-approve");
         let outcome = worker.join().unwrap().unwrap();
         assert_eq!(outcome.entry_id.as_deref(), Some(existing.id.as_str()));
@@ -1864,6 +1829,94 @@ mod tests {
                         .is_empty()
                 );
                 assert!(card.is_resolved());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_card_fits_a_narrow_window_and_surfaces_validation_errors(cx: &mut TestAppContext) {
+        let _guard = CARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let input = AskInput {
+            title: "Deploy target".into(),
+            description: "Where should this go?".into(),
+            items: vec![item("target", "Which environment?", AskKind::Text)],
+        };
+        let worker = std::thread::spawn(move || {
+            native_code_core::interact::ask_service().ask(44, input, Duration::from_secs(10))
+        });
+        let mut view = None;
+        for _ in 0..400 {
+            view = native_code_core::interact::ask_service()
+                .pending_requests()
+                .into_iter()
+                .find(|request| request.session == 44);
+            if view.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let request = Request::Ask {
+            view: view.unwrap(),
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(360.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| InteractionCard::new(request, 1, cx)),
+            )
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let card = visual.debug_bounds("interaction-card").unwrap();
+        assert!(
+            card.size.width <= px(360.),
+            "the interaction card fits a 360px window: {card:?}"
+        );
+        // Submitting an unanswered required question surfaces the inline error.
+        window
+            .update(visual, |card, _, cx| card.submit(cx))
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("interaction-error").is_some());
+        let card = visual.debug_bounds("interaction-card").unwrap();
+        for selector in ["interaction-cancel", "interaction-submit"] {
+            let bounds = visual
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            assert!(
+                bounds.left() >= card.left()
+                    && bounds.right() <= card.right()
+                    && bounds.bottom() <= card.bottom(),
+                "{selector} stays inside the card at narrow width"
+            );
+        }
+        // Typing clears the error and lets the primary action submit.
+        window
+            .update(visual, |card, _, cx| {
+                card.inputs[0].as_ref().unwrap().update(cx, |field, cx| {
+                    field.set_text("staging".into(), cx);
+                });
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("interaction-error").is_none());
+        click(visual, "interaction-submit");
+        let outcome = worker.join().unwrap().unwrap();
+        assert_eq!(outcome.answers["target"], "staging");
+        assert!(visual.debug_bounds("interaction-card").is_some());
+        window
+            .update(visual, |card, _, _| {
+                assert!(card.is_resolved());
+                assert!(!card.busy);
             })
             .unwrap();
     }

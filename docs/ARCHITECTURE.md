@@ -1317,11 +1317,10 @@ entidad `Bots`.
 - Los prompts de agentes y Bots (`runtime.rs`, `bot.rs`, `bot/bridge.rs`)
   separan explícitamente ambos dominios: `todos.*` para trabajo accionable,
   Artifacts/`visual_show` para entregables y `notes.*` solo como legado. Las
-  **notas por hilo** (`thread_notes.rs`, `store/thread_notes.rs`) son otra cosa:
-  decisiones/hechos cortos por sesión, independientes de la memoria del Bot,
-  con acciones `sessions.notes.*`, tool MCP `thread_notes_*`, CLI
-  `native-code thread-notes`, panel plegable en el chat y bloque compacto
-  `<thread_notes>` inyectado por `runtime.rs` en cada turno del hilo.
+  **notas por hilo** («Thread notes») se retiraron por completo: no hay UI,
+  acciones `sessions.notes.*`, tools MCP `thread_notes_*`, CLI ni inyección
+  `<thread_notes>` en el prompt. Los ajustes antiguos `thread-notes:<id>` que
+  sigan en la base de datos no se leen, no se muestran y no se borran.
 
 ## Bots
 
@@ -1356,7 +1355,7 @@ entidad `Bots`.
   hilos.
 - `crates/native-code-core/src/bot/api.rs` valida todas las acciones antes de
   mutar y `bot/bridge.rs` expone la tool MCP `app` / CLI `native-code app`
-  (`models.list`, `sessions.*`, `sessions.notes.*`, `worktrees.*`, `folders.*`,
+  (`models.list`, `sessions.*`, `worktrees.*`, `folders.*`,
   `todos.*`, `notes.*`, `artifacts.*`, `soul.*`, `memory.*` incluido
   `memory.history/show_revision/diff/revert`, `diary.*`, `habits.*`,
   `chat.card`, `cards.*`, `bots.*` incluidos `bots.threads.*` y
@@ -1477,19 +1476,18 @@ entidad `Bots`.
   y `WorkLine` clásico con firma de estado y calcula la prosa de acciones
   sobre el rango de `source` sin clonarlo (ver `docs/VERIFICATION.md`).
 - El CLI headless de conveniencia (`native-code run|wait|status|stop|export|
-  automations run|thread-notes`) vive en
+  automations run|inbox`) vive en
   `crates/native-code-core/src/headless_cli.rs` y se despacha desde esa misma
   tabla. Es un cliente del grant server existente: reutiliza
   `external_bridge::Client`, la sesión externa 0 y las acciones
-  `sessions.*` (incluidas `sessions.notes.*`), `events.wait`, `bots.*` y
+  `sessions.*`, `events.wait`, `bots.*` y
   `automations.read`/`automations.run` (estas dos añadidas al dispatch de
   `shell/external_commands.rs` reutilizando `automations::Service` y
   `launch_automation`), sin abrir listeners ni tocar la base de datos
   directamente. El token del grant nunca se imprime; la salida `--json` es
   estable y los códigos distinguen éxito, error, uso, timeout y app no
-  disponible (ver [`CLI.md`](CLI.md)). Las notas por hilo viven en los ajustes
-  del store (`thread-notes:<sessionId>`) y se limpian al borrar la sesión; el
-  tool MCP externo expone `thread_notes_list`/`thread_notes_add`.
+  disponible (ver [`CLI.md`](CLI.md)). Las notas por hilo se retiraron; sus
+  ajustes heredados (`thread-notes:<sessionId>`) quedan inertes en disco.
 - Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
   [`VISUALS.md`](VISUALS.md)). Los artifacts aplican límites propios por tipo

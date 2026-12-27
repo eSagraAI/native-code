@@ -240,6 +240,18 @@ impl Conversation {
         });
         cx.notify();
     }
+    /// Test hook: expose whether the retired Thread notes panel is painted and
+    /// which rows the transcript holds.
+    #[cfg(test)]
+    pub(crate) fn thread_notes_absent(&self, cx: &gpui::App) -> bool {
+        !self
+            .transcript
+            .read(cx)
+            .source_rows()
+            .iter()
+            .any(|row| row.text.contains("thread_notes") || row.text.contains("thread-notes"))
+    }
+
     /// The user's queued messages show in the transcript as bubbles; the one
     /// just delivered is already a transcript row.
     pub(super) fn sync_bot_pending(&mut self, cx: &mut Context<Self>) {
@@ -1044,7 +1056,6 @@ impl Conversation {
                 )
             })
             .children(self.model_list_popover(cx))
-            .child(self.thread_notes_card(window, cx))
             .children(self.pinned_bar(cx))
             .child(body)
             .child(

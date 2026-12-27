@@ -190,9 +190,13 @@ impl TranscriptView {
         if turn >= self.source.len() {
             return Vec::new();
         }
-        let end = (turn..self.source.len())
-            .find(|&at| self.source[at].is_prompt())
-            .unwrap_or(self.source.len());
+        let end = if self.bot {
+            self.bot_group_end(turn)
+        } else {
+            (turn..self.source.len())
+                .find(|&at| self.source[at].is_prompt())
+                .unwrap_or(self.source.len())
+        };
         self.source[turn..end]
             .iter()
             .filter(|row| {
@@ -211,10 +215,7 @@ impl TranscriptView {
     }
 
     pub(super) fn activity_live(&self, turn: usize) -> bool {
-        self.streaming
-            && self
-                .active_turn()
-                .is_some_and(|active| self.bot_group_start(active) == turn)
+        self.streaming && self.bot_live_group() == Some(turn)
     }
 
     /// Replace the child panel's rows, keeping its scroll and disclosures when
@@ -326,9 +327,13 @@ impl TranscriptView {
     pub(super) fn bot_turn_meta(&self, turn: usize, live: bool) -> BotTurnMeta {
         let rows = self.activity_rows_for(turn);
         let (stats, _) = ActivityStats::from_rows(&rows, live);
-        let end = (turn..self.source.len())
-            .find(|&at| self.source[at].is_prompt())
-            .unwrap_or(self.source.len());
+        let end = if self.bot {
+            self.bot_group_end(turn)
+        } else {
+            (turn..self.source.len())
+                .find(|&at| self.source[at].is_prompt())
+                .unwrap_or(self.source.len())
+        };
         let mut memory_saved = 0;
         let mut memory_forgotten = 0;
         let mut at = turn;

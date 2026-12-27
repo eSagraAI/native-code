@@ -7,11 +7,12 @@
 
 use crate::{
     conversation::interaction::{InteractionCard, Resolved, request_for},
-    primitives::{chip, keycap, option_index_for_key},
+    interaction_ui,
+    primitives::{option_index_for_key, option_keycap},
     questions::{Answered, KeptOpen, QuestionCard},
     shell::DismissMenu,
     theme::*,
-    tokens::{control, radius, space},
+    tokens::space,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -68,6 +69,7 @@ pub(crate) struct NeedsYou {
     error: Option<String>,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
+    narrow: bool,
 }
 
 impl EventEmitter<Event> for NeedsYou {}
@@ -122,51 +124,6 @@ fn question(item: &Item) -> Question {
     }
 }
 
-fn button(
-    id: &'static str,
-    label: &'static str,
-    key: Option<char>,
-    filled: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let ink = {
-        let mut ink = shell_fill();
-        ink.a = 1.;
-        ink
-    };
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .focus(crate::primitives::focus_ring)
-        .cursor_pointer()
-        .flex_shrink_0()
-        .h(px(control::SM + 4.))
-        .px(px(space::SM + 4.))
-        .gap(px(space::SM))
-        .rounded(px(radius::SM))
-        .border_1()
-        .border_color(content(if filled { 0. } else { 0.1 }))
-        .flex()
-        .items_center()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .when(filled, |d| {
-            d.bg(content(1.))
-                .text_color(ink)
-                .hover(move |s| s.bg(content(0.85)))
-        })
-        .when(!filled, |d| {
-            d.text_color(content(0.75))
-                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-        })
-        .when_some(key, |d, key| {
-            d.child(keycap(div().child(key.to_string()), filled))
-        })
-        .child(label)
-}
-
 impl NeedsYou {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
@@ -177,6 +134,7 @@ impl NeedsYou {
             error: None,
             focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
+            narrow: false,
         }
     }
 
@@ -374,6 +332,11 @@ impl NeedsYou {
         let selected = self.selected.as_ref() == Some(&item.id);
         let id = item.id.clone();
         let selector = item.id.clone();
+        let tone = match item.kind {
+            Kind::Approval => status_warn(),
+            Kind::Secret => status_warn(),
+            _ => picked_accent(),
+        };
         div()
             .id(SharedString::from(format!("needs-you-row-{}", item.id)))
             .debug_selector(move || format!("needs-you-row-{selector}"))
@@ -381,28 +344,32 @@ impl NeedsYou {
             .aria_label(format!("{}: {}", item.kind.label(), item.title))
             .aria_selected(selected)
             .cursor_pointer()
+            .relative()
             .flex()
             .items_start()
             .gap(px(10.))
             .mx(px(8.))
+            .mb(px(2.))
             .px(px(10.))
-            .py(px(8.))
-            .rounded(px(radius::MD))
+            .py(px(9.))
+            .rounded(px(11.))
             .border_1()
-            .border_color(content(if selected { 0.14 } else { 0. }))
-            .when(selected, |d| d.bg(content(0.08)))
-            .when(!selected, |d| d.hover(|s| s.bg(content(0.05))))
-            .child(
-                div()
-                    .pt(px(2.))
-                    .child(icon(kind_icon(item.kind), 14.).text_color(
-                        if item.kind == Kind::Approval {
-                            status_warn()
-                        } else {
-                            content(if selected { 0.85 } else { 0.5 })
-                        },
-                    )),
-            )
+            .border_color(content(if selected { 0.16 } else { 0. }))
+            .bg(content(if selected { 0.075 } else { 0. }))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(10.))
+                        .bottom(px(10.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(tone),
+                )
+            })
+            .when(!selected, |d| d.hover(|s| s.bg(content(0.045))))
+            .child(interaction_ui::icon_tile(kind_icon(item.kind), tone, 26.))
             .child(
                 div()
                     .flex_1()
@@ -414,20 +381,40 @@ impl NeedsYou {
                         div()
                             .truncate()
                             .text_size(px(13.))
-                            .text_color(content(if selected { 1. } else { 0.85 }))
+                            .line_height(px(18.))
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(content(if selected { 1. } else { 0.86 }))
                             .child(item.title.clone()),
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
                             .text_size(px(11.))
-                            .text_color(content(0.42))
-                            .child(item.kind.label()),
+                            .line_height(px(15.))
+                            .text_color(content(0.44))
+                            .child(item.kind.label())
+                            .when(!item.origin.project.trim().is_empty(), |d| {
+                                d.child(div().size(px(2.5)).rounded_full().bg(content(0.28)))
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .child(project_name(&item.origin.project).to_owned()),
+                                    )
+                            }),
                     ),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(11.))
+                    .pt(px(1.))
+                    .text_size(px(10.5))
                     .text_color(content(0.42))
                     .child(age_label(item.since_ms, now)),
             )
@@ -451,23 +438,23 @@ impl NeedsYou {
             .child(icon(if bot { "chatting" } else { "folder-01" }, 13.).text_color(content(0.45)))
             .child(
                 div()
-                    .min_w_0()
+                    .min_w(px(0.))
                     .truncate()
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(0.7))
+                    .text_color(content(0.72))
                     .child(item.group_label().to_owned()),
             )
             .child(
                 div()
-                    .min_w_0()
+                    .min_w(px(0.))
                     .flex_1()
                     .truncate()
                     .text_size(px(11.))
                     .text_color(content(0.35))
                     .child(if bot { "Bot".to_owned() } else { project }),
             )
-            .child(chip(count.to_string()))
+            .child(interaction_ui::pill(count.to_string(), content(0.55)))
             .into_any_element()
     }
 
@@ -490,16 +477,25 @@ impl NeedsYou {
         div()
             .id("needs-you-list")
             .role(Role::List)
-            .w(px(LIST_WIDTH))
-            .flex_shrink_0()
-            .h_full()
+            .when(self.narrow, |d| {
+                d.w_full()
+                    .flex_shrink_0()
+                    .max_h(px(200.))
+                    .border_b_1()
+                    .border_color(content(0.07))
+            })
+            .when(!self.narrow, |d| {
+                d.w(px(LIST_WIDTH))
+                    .flex_shrink_0()
+                    .h_full()
+                    .border_r_1()
+                    .border_color(content(0.07))
+            })
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
             .flex()
             .flex_col()
             .pb(px(12.))
-            .border_r_1()
-            .border_color(content(0.07))
             .children(children)
             .into_any_element()
     }
@@ -508,56 +504,100 @@ impl NeedsYou {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(12.))
             .when(!item.summary.is_empty(), |d| {
                 d.child(
                     div()
-                        .id("needs-you-detail-text")
-                        .role(Role::Label)
-                        .aria_label(item.summary.clone())
-                        .max_h(px(320.))
-                        .overflow_y_scroll()
-                        .rounded(px(radius::MD))
-                        .border_1()
-                        .border_color(content(0.08))
-                        .bg(content(0.03))
-                        .px(px(12.))
-                        .py(px(10.))
-                        .font_family(crate::fonts::mono())
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(content(0.8))
-                        .child(item.summary.clone()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(interaction_ui::section_label("COMMAND OR ACTION"))
+                        .child(
+                            div()
+                                .id("needs-you-detail-text")
+                                .role(Role::Label)
+                                .aria_label(item.summary.clone())
+                                .max_h(px(320.))
+                                .overflow_y_scroll()
+                                .rounded(px(11.))
+                                .border_1()
+                                .border_color(content(0.08))
+                                .bg(content(0.025))
+                                .px(px(12.))
+                                .py(px(10.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.82))
+                                .child(item.summary.clone()),
+                        ),
                 )
             })
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(space::SM))
+                    .items_center()
+                    .gap(px(space::SM + 2.))
                     .child(
-                        button("needs-you-allow", "Allow once", Some('A'), true).on_click(
-                            cx.listener(|this, _, _, cx| this.resolve(Action::Allow, cx)),
-                        ),
+                        interaction_ui::button(
+                            "needs-you-allow",
+                            "Allow once",
+                            interaction_ui::ButtonKind::Primary,
+                            false,
+                        )
+                        .child(interaction_ui::hint_keycap("A", true))
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve(Action::Allow, cx)))
+                        .on_key_down(cx.listener(
+                            |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.resolve(Action::Allow, cx);
+                                }
+                            },
+                        )),
                     )
                     .when(item.can_remember, |d| {
                         d.child(
-                            button(
+                            interaction_ui::button(
                                 "needs-you-session",
                                 "Allow for this session",
-                                Some('S'),
+                                interaction_ui::ButtonKind::Secondary,
                                 false,
                             )
+                            .child(interaction_ui::hint_keycap("S", false))
                             .on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.resolve(Action::AllowSession, cx)
                                 }),
-                            ),
+                            )
+                            .on_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        cx.stop_propagation();
+                                        this.resolve(Action::AllowSession, cx);
+                                    }
+                                },
+                            )),
                         )
                     })
                     .child(
-                        button("needs-you-deny", "Deny", Some('D'), false)
-                            .on_click(cx.listener(|this, _, _, cx| this.resolve(Action::Deny, cx))),
+                        interaction_ui::button(
+                            "needs-you-deny",
+                            "Deny",
+                            interaction_ui::ButtonKind::Destructive,
+                            false,
+                        )
+                        .child(interaction_ui::hint_keycap("D", false))
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve(Action::Deny, cx)))
+                        .on_key_down(cx.listener(
+                            |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.resolve(Action::Deny, cx);
+                                }
+                            },
+                        )),
                     ),
             )
             .into_any_element()
@@ -572,7 +612,7 @@ impl NeedsYou {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(12.))
             .when(!item.summary.is_empty(), |d| {
                 d.child(
                     div()
@@ -585,44 +625,56 @@ impl NeedsYou {
                         .child(item.summary.clone()),
                 )
             })
-            .child(div().flex().flex_col().items_start().gap(px(6.)).children(
+            .child(div().flex().flex_col().gap(px(5.)).children(
                 options.into_iter().enumerate().map(|(ix, option)| {
                     let reply = option.label.clone();
-                    div()
-                        .id(("needs-you-choice", ix))
-                        .debug_selector(move || format!("needs-you-choice-{ix}"))
-                        .role(Role::Button)
-                        .aria_label(option.label.clone())
-                        .tab_index(0)
-                        .focus(crate::primitives::focus_ring)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .max_w_full()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(radius::MD))
-                        .border_1()
-                        .border_color(content(0.1))
-                        .hover(|s| s.bg(content(0.05)).border_color(content(0.2)))
-                        .child(keycap(div().child((ix + 1).to_string()), false))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(13.))
-                                .text_color(content(0.95))
-                                .child(option.label.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.resolve(Action::Choose(reply.clone()), cx)
-                        }))
+                    let key = option_keycap(ix).to_string();
+                    interaction_ui::option_row(interaction_ui::OptionRow {
+                        id: ("needs-you-choice", ix).into(),
+                        debug: Some(format!("needs-you-choice-{ix}").into()),
+                        label: option.label.clone().into(),
+                        description: (!option.description.is_empty())
+                            .then(|| option.description.clone().into()),
+                        keycap: Some(key),
+                        selected: false,
+                        highlighted: false,
+                        multiple: false,
+                        disabled: false,
+                        aria: Role::Button,
+                    })
+                    .tab_index(0)
+                    .focus(crate::primitives::focus_ring)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.resolve(Action::Choose(reply.clone()), cx)
+                    }))
+                    .on_key_down(cx.listener(
+                        move |this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                let reply = option.label.clone();
+                                this.resolve(Action::Choose(reply), cx);
+                            }
+                        },
+                    ))
                 }),
             ))
             .child(
                 div().flex().child(
-                    button("needs-you-dismiss", "Dismiss", None, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.resolve(Action::Dismiss, cx))),
+                    interaction_ui::button(
+                        "needs-you-dismiss",
+                        "Dismiss",
+                        interaction_ui::ButtonKind::Quiet,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.resolve(Action::Dismiss, cx)))
+                    .on_key_down(cx.listener(
+                        |this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.resolve(Action::Dismiss, cx);
+                            }
+                        },
+                    )),
                 ),
             )
             .into_any_element()
@@ -648,6 +700,10 @@ impl NeedsYou {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+        let tone = match item.kind {
+            Kind::Approval | Kind::Secret => status_warn(),
+            _ => picked_accent(),
+        };
         let body = match (&self.embedded, item.kind) {
             (Some((id, card, _)), _) if id == &item.id => match card {
                 Embedded::Broker(card) => card.clone().into_any_element(),
@@ -661,14 +717,16 @@ impl NeedsYou {
                 .child("This request can only be answered in its thread.")
                 .into_any_element(),
         };
+        let pad = if self.narrow { 16. } else { 28. };
         div()
             .id("needs-you-detail")
+            .debug_selector(|| "needs-you-detail".into())
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
             .overflow_y_scroll()
-            .px(px(28.))
-            .py(px(22.))
+            .px(px(pad))
+            .py(px(if self.narrow { 16. } else { 22. }))
             .child(
                 div()
                     .w_full()
@@ -681,17 +739,35 @@ impl NeedsYou {
                             .flex()
                             .items_start()
                             .gap(px(12.))
+                            .child(interaction_ui::icon_tile(kind_icon(item.kind), tone, 34.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(0.))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(6.))
-                                    .child(div().flex().child(chip(item.kind.label())))
+                                    .gap(px(4.))
                                     .child(
                                         div()
-                                            .text_size(px(17.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .line_height(px(14.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(content(0.48))
+                                                    .child(item.kind.label().to_uppercase()),
+                                            )
+                                            .child(interaction_ui::pill(
+                                                "Waiting for you",
+                                                crate::status::State::NeedsYou.tone(),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
                                             .line_height(px(24.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(content(0.98))
@@ -700,13 +776,29 @@ impl NeedsYou {
                                     .child(
                                         div()
                                             .text_size(px(12.))
-                                            .text_color(content(0.45))
+                                            .line_height(px(17.))
+                                            .text_color(content(0.48))
                                             .child(context),
                                     ),
                             )
                             .child(
-                                button("needs-you-open", "Open thread", Some('O'), false)
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
+                                interaction_ui::button(
+                                    "needs-you-open",
+                                    "Open thread",
+                                    interaction_ui::ButtonKind::Secondary,
+                                    false,
+                                )
+                                .child(interaction_ui::hint_keycap("O", false))
+                                .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx)))
+                                .on_key_down(cx.listener(
+                                    |this, event: &KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            cx.stop_propagation();
+                                            this.open_selected(cx);
+                                        }
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -717,14 +809,7 @@ impl NeedsYou {
                             .child(body),
                     )
                     .when_some(self.error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .id("needs-you-error")
-                                .role(Role::Alert)
-                                .text_size(px(12.))
-                                .text_color(status_fail())
-                                .child(error),
-                        )
+                        d.child(interaction_ui::error_line("needs-you-error", error))
                     }),
             )
             .into_any_element()
@@ -745,32 +830,23 @@ impl NeedsYou {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .px(px(24.))
             .text_center()
+            .child(interaction_ui::icon_tile(glyph, picked_accent(), 48.))
             .child(
                 div()
-                    .size(px(44.))
-                    .rounded_full()
-                    .bg(content(0.05))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(glyph, 20.).text_color(content(0.55))),
-            )
-            .child(
-                div()
-                    .text_size(px(15.))
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(0.9))
+                    .text_color(content(0.94))
                     .child(title),
             )
             .child(
                 div()
-                    .max_w(px(360.))
+                    .max_w(px(380.))
                     .text_size(px(12.5))
                     .line_height(px(18.))
-                    .text_color(content(0.45))
+                    .text_color(content(0.48))
                     .child(detail),
             )
             .into_any_element()
@@ -778,14 +854,16 @@ impl NeedsYou {
 }
 
 impl Render for NeedsYou {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.narrow = window.viewport_size().width < px(900.);
         let now = native_code_core::time::now_ms();
         let count = self.items.len();
         let body = if let Some(item) = self.selected_item().cloned() {
             div()
                 .flex_1()
-                .min_h_0()
+                .min_h(px(0.))
                 .flex()
+                .when(self.narrow, |d| d.flex_col())
                 .child(self.list(now, cx))
                 .child(self.detail(&item, now, cx))
                 .into_any_element()
@@ -839,11 +917,17 @@ impl Render for NeedsYou {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap(px(10.))
                     .px(px(18.))
                     .py(px(12.))
                     .border_b_1()
                     .border_color(content(0.07))
+                    .child(crate::interaction_ui::icon_tile(
+                        "alert-circle",
+                        crate::status::State::NeedsYou.tone(),
+                        26.,
+                    ))
                     .child(
                         div()
                             .text_size(px(15.))
@@ -851,14 +935,24 @@ impl Render for NeedsYou {
                             .text_color(content(0.98))
                             .child("Needs you"),
                     )
-                    .when(count > 0, |d| d.child(chip(count.to_string())))
+                    .when(count > 0, |d| {
+                        d.child(crate::interaction_ui::pill(
+                            count.to_string(),
+                            crate::status::State::NeedsYou.tone(),
+                        ))
+                    })
                     .child(div().flex_1())
                     .when(count > 0, |d| {
                         d.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(content(0.35))
-                                .child("↑↓ move · Enter answer · O open thread · Esc close"),
+                                .line_height(px(16.))
+                                .text_color(content(0.38))
+                                .child(if self.narrow {
+                                    "↑↓ move · Enter answer · Esc close"
+                                } else {
+                                    "↑↓ move · Enter answer · O open thread · Esc close"
+                                }),
                         )
                     }),
             )

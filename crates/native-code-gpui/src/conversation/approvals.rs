@@ -79,8 +79,11 @@ impl Conversation {
         let mut ink = shell_fill();
         ink.a = 1.;
         let deny_id = approval.id.clone();
+        let deny_key = approval.id.clone();
         let session_id = approval.id.clone();
+        let session_key = approval.id.clone();
         let allow_id = approval.id.clone();
+        let allow_key = approval.id.clone();
         let actions = div()
             .flex_shrink_0()
             .flex()
@@ -88,22 +91,45 @@ impl Conversation {
             .gap(px(space::SM))
             .child(
                 approval_button("approval-deny", "Deny", 'D', false)
-                    .text_color(content(0.5))
-                    .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
+                    .text_color(content(0.55))
+                    .hover(|s| {
+                        s.bg(status_fail().opacity(0.12))
+                            .border_color(status_fail().opacity(0.3))
+                            .text_color(status_fail())
+                    })
                     .active(|s| s.bg(content(0.12)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.decide_notification_request(&deny_id, Decision::Deny, cx);
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.decide_notification_request(&deny_key, Decision::Deny, cx);
+                        }
                     })),
             )
             .when(approval.can_remember, |d| {
                 d.child(
                     approval_button("approval-session", "Allow for this session", 'S', false)
                         .bg(content(0.06))
-                        .hover(|s| s.bg(content(0.1)))
+                        .border_color(content(0.1))
+                        .hover(|s| s.bg(content(0.1)).border_color(content(0.16)))
                         .active(|s| s.bg(content(0.14)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.decide_notification_request(&session_id, Decision::Session, cx);
-                        })),
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.decide_notification_request(
+                                        &session_key,
+                                        Decision::Session,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
                 )
             })
             .child(
@@ -115,6 +141,12 @@ impl Conversation {
                     .active(move |s| s.bg(content(0.8)).text_color(ink))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.decide_notification_request(&allow_id, Decision::Allow, cx);
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.decide_notification_request(&allow_key, Decision::Allow, cx);
+                        }
                     })),
             );
         // The card owns the keyboard while it holds focus: A allows once, S
@@ -123,7 +155,7 @@ impl Conversation {
         let focused = focus.is_focused(window);
         let key_id = approval.id.clone();
         let can_remember = approval.can_remember;
-        // The question and its answers share one row; any detail follows below.
+        let queue = (self.approvals.len() > 1).then(|| format!("1 of {}", self.approvals.len()));
         let card = composer_shelf::card("approval-request", self.classic_layout)
             .role(Role::Group)
             .aria_label(approval.title.clone())
@@ -150,23 +182,57 @@ impl Conversation {
                     this.decide_notification_request(&key_id, decision, cx);
                 }),
             )
-            // A visible monochrome ring while the card holds the keyboard.
-            .when(focused, |d| d.border_color(content(0.3)))
+            // A visible accent-tinted edge while the card holds the keyboard.
+            .when(focused, |d| d.border_color(composer_border(true)))
             .child(
                 div()
                     .debug_selector(|| "approval-header".into())
-                    .min_h(px(32.))
+                    .min_h(px(36.))
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap(px(10.))
-                    .child(icon("square-lock", 14.).text_color(status_warn()))
+                    .py(px(3.))
+                    .child(crate::interaction_ui::icon_tile(
+                        "square-lock",
+                        status_warn(),
+                        26.,
+                    ))
                     .child(
                         div()
-                            .min_w_0()
+                            .min_w(px(140.))
                             .flex_1()
-                            .py_1()
-                            .text_color(content(0.75))
-                            .child(approval.title.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .min_w(px(0.))
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .line_height(px(13.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(content(0.45))
+                                            .child("PERMISSION REQUEST"),
+                                    )
+                                    .when_some(queue, |d, queue| {
+                                        d.child(crate::interaction_ui::pill(queue, content(0.55)))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(content(0.92))
+                                    .child(approval.title.clone()),
+                            ),
                     )
                     .child(actions),
             )
@@ -176,9 +242,14 @@ impl Conversation {
                         .id("approval-detail")
                         .role(Role::Label)
                         .aria_label(approval.detail.clone())
-                        .border_t_1()
-                        .border_color(content(0.05))
-                        .py_1()
+                        .mt(px(5.))
+                        .mb(px(5.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(content(0.06))
+                        .bg(content(0.025))
+                        .px(px(10.))
+                        .py(px(7.))
                         .max_h(px(180.))
                         .overflow_y_scroll()
                         .font_family(crate::fonts::mono())
@@ -207,6 +278,8 @@ fn approval_button(
         .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(label)
+        .tab_index(0)
+        .focus(crate::primitives::focus_ring)
         .cursor_pointer()
         .flex_shrink_0()
         .h(px(control::SM))

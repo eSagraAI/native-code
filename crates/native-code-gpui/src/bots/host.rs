@@ -2142,10 +2142,6 @@ impl Bots {
             | "memory.show_revision"
             | "memory.diff"
             | "memory.revert"
-            | "sessions.notes.list"
-            | "sessions.notes.add"
-            | "sessions.notes.update"
-            | "sessions.notes.delete"
             | "habits.list"
             | "habits.add"
             | "habits.update"
@@ -2169,17 +2165,6 @@ impl Bots {
                 let workspace_id = bot.id.clone();
                 let todos_mutation = action.starts_with("todos.")
                     && !matches!(action.as_str(), "todos.list" | "todos.read");
-                let notes_session = if action.starts_with("sessions.notes.") {
-                    match session_id(&self.store, &input, "sessionId") {
-                        Ok(id) => Some(id),
-                        Err(error) => {
-                            self.finish_call(call, Err(error), cx);
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                };
                 self.call_work(call,target.clone(),move|store|{
                     let workspace = bot::workspace(&workspace_root, &workspace_id);
                     let in_workspace = native_code_core::files::path_key(&project)
@@ -2202,21 +2187,6 @@ impl Bots {
                         "memory.show_revision"=>json!(memory::show_revision(&root,&target,&text(&input,"id",128)?)?),
                         "memory.diff"=>json!(memory::diff_revision(&root,&target,&text(&input,"id",128)?)?),
                         "memory.revert"=>{let id=text(&input,"id",128)?;json!(memory::revert_revision(&root,&target,&id,memory::Origin::Agent)?)},
-                        "sessions.notes.list"|"sessions.notes.add"|"sessions.notes.update"|"sessions.notes.delete"=>{
-                            let session=notes_session.ok_or("Provide sessionId")?;
-                            let db=locked(&store)?;
-                            let summary=db.sessions()?.into_iter().find(|s|s.id==session).ok_or("Session not found in the assigned projects")?;
-                            if !bot.works_on(&root,&summary.cwd) {
-                                return Err("Session is outside the assigned projects".into());
-                            }
-                            if let Some(requested)=input.get("project").and_then(Value::as_str) {
-                                let chosen=bot.project(&root,Some(requested))?;
-                                if native_code_core::files::path_key(&chosen)!=native_code_core::files::path_key(&summary.cwd) {
-                                    return Err("Session is outside the chosen project".into());
-                                }
-                            }
-                            app::thread_notes_action(&db,session,&action,&input)?
-                        },
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule:habits::Schedule=serde_json::from_value(input.get("schedule").cloned().ok_or("Provide schedule")?).map_err(|e|e.to_string())?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{if h.running_since.is_some(){return Ok(json!({"id":h.id,"running":true,"alreadyRunning":true}));}h.run_requested=true;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}

@@ -730,6 +730,289 @@ pub(crate) fn todos(
     store.list_todos().map(|todos| todos.len()).unwrap_or(0)
 }
 
+/// Screenshots' fixture: every redesigned Bot↔user surface in three sessions.
+/// Returns `(interactions, approval, question)` session ids; the Ask and Vault
+/// sessions present their pending requests through the real brokers.
+#[cfg(debug_assertions)]
+pub(crate) fn interactions(db: &mut native_code_core::store::Store, cwd: &str) -> (i64, i64, i64) {
+    use native_code_core::{
+        interact::{AskInput, AskItem, AskKind, AskOption},
+        session_plan,
+        tool::{ToolCall, ToolState},
+        transcript::{Interjection, Transcript},
+        vault::{EntryInput, EntryKind, Scope, SecretRequestInput},
+    };
+    use serde_json::json;
+    use std::time::Duration;
+
+    let existing = db.sessions().unwrap_or_default();
+    let find = |title: &str| {
+        existing
+            .iter()
+            .find(|session| session.title == title)
+            .map(|session| session.id)
+    };
+
+    let (child_id, child_new) = match find("Preview · Hilo lanzado") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd).expect("create launch preview").id,
+            true,
+        ),
+    };
+    if child_new {
+        db.title(child_id, "Preview · Hilo lanzado").unwrap();
+        let mut ct = Transcript::default();
+        ct.begin("user");
+        ct.append("Revisa el flujo de pago y resume los riesgos antes de publicar.");
+        ct.begin("assistant");
+        ct.append("He revisado el flujo de pago: el reintento duplicaba cargos cuando Stripe devolvía un timeout. El arreglo está en `payments/retry.rs` y la cobertura nueva pasa en local. Queda pendiente la captura con el entorno de producción.");
+        db.write_rows(child_id, 0, &ct.rows).unwrap();
+    }
+
+    let (parent_id, parent_new) = match find("Preview · Interacciones") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd)
+                .expect("create interactions preview")
+                .id,
+            true,
+        ),
+    };
+    if parent_new {
+        db.title(parent_id, "Preview · Interacciones").unwrap();
+        let mut t = Transcript::default();
+        t.begin("user");
+        t.append("Prepara la release, lanza el hilo de seguimiento y deja las comprobaciones en segundo plano.");
+        t.begin("assistant");
+        t.append("Lanzo el hilo de seguimiento y las comprobaciones mientras preparo el plan.");
+        let mut launch = ToolCall::new("preview-launch", "exec_command");
+        launch.input = json!({
+            "cmd": "native-code app sessions.start --json '{\"title\":\"Preview · Hilo lanzado\"}'"
+        })
+        .to_string();
+        launch.output = json!({
+            "ok": true,
+            "result": {"sessionId": child_id, "accepted": true}
+        })
+        .to_string();
+        launch.state = ToolState::Completed;
+        t.begin("tool");
+        t.rows.last_mut().unwrap().text = serde_json::to_string(&launch).unwrap();
+        let mut job = |text: &str| {
+            let note = Interjection {
+                text: format!("<system-notice>\n{text}\n</system-notice>"),
+                custom_type: "async-result".into(),
+                severity: None,
+            };
+            t.begin("interjection");
+            t.append(&serde_json::to_string(&note).unwrap());
+        };
+        job(
+            "Background job cargo-check (cargo check --locked --all-targets) has completed.\nResume your work using the result below.\n    Finished `dev` profile in 41.20s\n\nexit=0",
+        );
+        job(
+            "Background job cargo-test (cargo test -p native-code-gpui 2>&1) has completed.\nResume your work using the result below.\nrunning 212 tests\nerror[E0425]: cannot find value `channel` in this scope\n\nexit=101",
+        );
+        t.begin("assistant");
+        t.append("El hilo de seguimiento ya está abierto y las comprobaciones terminaron con un fallo que conviene revisar.");
+        db.write_rows(parent_id, 0, &t.rows).unwrap();
+        let _ = session_plan::apply_update(
+            &*db,
+            parent_id,
+            Some("codex"),
+            Some(cwd),
+            &json!({
+                "title": "Preparar la release 0.8.3",
+                "explanation": "Plan vinculado al tablero de To-dos de este hilo.",
+                "steps": [
+                    {"title": "Revisar el flujo de pago", "status": "done", "section": "Preparación"},
+                    {"title": "Lanzar el hilo de seguimiento", "status": "in_progress", "section": "Preparación"},
+                    {"title": "Ejecutar cargo check y cargo test", "status": "pending", "section": "Verificación"},
+                    {"title": "Publicar la release", "status": "pending", "section": "Verificación"}
+                ]
+            }),
+        );
+    }
+
+    let (approval_id, approval_new) = match find("Preview · Aprobación") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd).expect("create approval preview").id,
+            true,
+        ),
+    };
+    if approval_new {
+        db.title(approval_id, "Preview · Aprobación").unwrap();
+        let mut at = Transcript::default();
+        at.begin("user");
+        at.append("Ejecuta la suite completa antes de etiquetar la release.");
+        at.begin("assistant");
+        at.append("Necesito tu permiso para ejecutar `npm run check:fast` en el proyecto.");
+        db.write_rows(approval_id, 0, &at.rows).unwrap();
+    }
+
+    let (question_id, question_new) = match find("Preview · Pregunta del proveedor") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd).expect("create question preview").id,
+            true,
+        ),
+    };
+    if question_new {
+        db.title(question_id, "Preview · Pregunta del proveedor")
+            .unwrap();
+        let mut qt = Transcript::default();
+        qt.begin("user");
+        qt.append("Publica la release en el entorno correcto.");
+        qt.begin("assistant");
+        qt.append("Antes de publicar necesito confirmar el entorno y el canal de aviso.");
+        db.write_rows(question_id, 0, &qt.rows).unwrap();
+    }
+
+    let (ask_id, ask_new) = match find("Preview · Pregunta ask_user") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd).expect("create ask preview").id,
+            true,
+        ),
+    };
+    if ask_new {
+        db.title(ask_id, "Preview · Pregunta ask_user").unwrap();
+        let mut askt = Transcript::default();
+        askt.begin("user");
+        askt.append("¿Qué entorno quieres usar para publicar?");
+        askt.begin("assistant");
+        askt.append("Necesito confirmar el entorno y el canal de aviso antes de desplegar.");
+        db.write_rows(ask_id, 0, &askt.rows).unwrap();
+    }
+    std::thread::spawn(move || {
+        let input = AskInput {
+            title: "Publicar la release".into(),
+            description: "Confirma el entorno y el canal de aviso antes de continuar.".into(),
+            items: vec![
+                AskItem {
+                    id: "env".into(),
+                    prompt: "¿A qué entorno publicamos?".into(),
+                    description: "La release se firma y se sube a este entorno.".into(),
+                    kind: AskKind::Select,
+                    multiple: false,
+                    allow_custom: true,
+                    required: true,
+                    placeholder: Some("Otro entorno".into()),
+                    options: vec![
+                        AskOption {
+                            id: "staging".into(),
+                            label: "Staging".into(),
+                            description: "Datos de ejemplo durante 24 h".into(),
+                        },
+                        AskOption {
+                            id: "prod".into(),
+                            label: "Producción".into(),
+                            description: "Disponible para todos los usuarios".into(),
+                        },
+                    ],
+                },
+                AskItem {
+                    id: "notify".into(),
+                    prompt: "¿Qué canales avisamos al terminar?".into(),
+                    description: String::new(),
+                    kind: AskKind::MultiSelect,
+                    multiple: true,
+                    allow_custom: false,
+                    required: true,
+                    placeholder: None,
+                    options: vec![
+                        AskOption {
+                            id: "team".into(),
+                            label: "Equipo".into(),
+                            description: "#releases".into(),
+                        },
+                        AskOption {
+                            id: "email".into(),
+                            label: "Clientes".into(),
+                            description: "Resumen por correo".into(),
+                        },
+                    ],
+                },
+                AskItem {
+                    id: "notes".into(),
+                    prompt: "¿Algo que deba saber quien revise?".into(),
+                    description: String::new(),
+                    kind: AskKind::Text,
+                    multiple: false,
+                    allow_custom: true,
+                    required: false,
+                    placeholder: Some("Notas opcionales".into()),
+                    options: Vec::new(),
+                },
+            ],
+        };
+        let _ =
+            native_code_core::interact::ask_service().ask(ask_id, input, Duration::from_secs(3600));
+    });
+
+    let (vault_id, vault_new) = match find("Preview · Petición Vault") {
+        Some(id) => (id, false),
+        None => (
+            db.create("codex", cwd).expect("create vault preview").id,
+            true,
+        ),
+    };
+    if vault_new {
+        db.title(vault_id, "Preview · Petición Vault").unwrap();
+        let mut vt = Transcript::default();
+        vt.begin("user");
+        vt.append("Comprueba la facturación de la release con Stripe.");
+        vt.begin("assistant");
+        vt.append("Necesito la clave de Stripe para ejecutar la comprobación de facturación. Nunca veré su valor.");
+        db.write_rows(vault_id, 0, &vt.rows).unwrap();
+    }
+    std::thread::spawn(move || {
+        for _ in 0..600 {
+            if let Some(service) = native_code_core::vault::global() {
+                if service
+                    .list(None, None, None)
+                    .is_ok_and(|entries| entries.is_empty())
+                {
+                    let _ = service.add_entry(EntryInput {
+                        name: "Stripe producción".into(),
+                        kind: EntryKind::ApiKey,
+                        value: Some("fixture-stripe-value".into()),
+                        notes: "Fixture de preview".into(),
+                        tags: vec!["payments".into()],
+                        scope: Scope::Global,
+                    });
+                    let _ = service.add_entry(EntryInput {
+                        name: "Stripe staging".into(),
+                        kind: EntryKind::ApiKey,
+                        value: Some("fixture-stripe-staging".into()),
+                        notes: "Fixture de preview".into(),
+                        tags: vec!["payments".into()],
+                        scope: Scope::Global,
+                    });
+                }
+                let _ = service.request_secret(
+                    vault_id,
+                    SecretRequestInput {
+                        name: "Stripe".into(),
+                        kind: EntryKind::ApiKey,
+                        description: "Clave para comprobar la facturación".into(),
+                        reason: "Ejecutar la comprobación de facturación de la release".into(),
+                        scope: Scope::Global,
+                        ttl_seconds: 3600,
+                        env_name: Some("STRIPE_API_KEY".into()),
+                    },
+                    Duration::from_secs(3600),
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    (parent_id, approval_id, question_id)
+}
+
 #[cfg(test)]
 mod tests {
     use native_code_core::artifacts::ROLE;

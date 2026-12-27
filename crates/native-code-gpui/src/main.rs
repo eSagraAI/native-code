@@ -59,6 +59,7 @@ mod image_memory;
 mod inbox;
 mod ink_field;
 mod input;
+mod interaction_ui;
 mod markdown;
 mod markdown_model;
 mod marketplace;
@@ -267,6 +268,8 @@ fn main() {
     let any_fixture = options.any_fixture();
     #[cfg(debug_assertions)]
     let dock_fixture = options.dock_fixture;
+    #[cfg(debug_assertions)]
+    let interactions_fixture = options.interactions_fixture;
     let cli::LaunchOptions {
         fixture,
         chat_fixture,
@@ -523,6 +526,12 @@ fn main() {
         db.write_rows(s.id, 0, &fixtures::visual_story().rows)
             .unwrap();
     }
+    #[cfg(debug_assertions)]
+    let interactions_sessions = if interactions_fixture {
+        Some(fixtures::interactions(&mut db, &cwd))
+    } else {
+        None
+    };
     if any_fixture {
         sessions = db.sessions().unwrap_or_else(|error| {
             eprintln!("Cannot read saved sessions: {error}");
@@ -681,6 +690,10 @@ fn main() {
                         #[cfg(debug_assertions)]
                         if dock_fixture {
                             shell.seed_dock_fixture(cx);
+                        }
+                        #[cfg(debug_assertions)]
+                        if let Some((parent, approval, question)) = interactions_sessions {
+                            shell.seed_interactions_fixture(parent, approval, question, window, cx);
                         }
                     });
                     #[cfg(target_os = "macos")]
