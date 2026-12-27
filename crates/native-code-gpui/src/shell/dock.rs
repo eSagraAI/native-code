@@ -152,11 +152,12 @@ impl Shell {
         self.dock_opening = true;
         let display = cx.primary_display();
         let size = gpui::size(px(window::WIDTH), px(window::HEIGHT));
+        let offset = self.workspace.preferences.dock_offset;
         let bounds = match display.as_ref().map(|display| display.visible_bounds()) {
             Some(area) => Bounds {
                 origin: gpui::point(
                     area.right() - size.width,
-                    area.top() + (area.size.height - size.height) / 2.,
+                    window::vertical(area.top(), area.size.height, size.height, offset),
                 ),
                 size,
             },

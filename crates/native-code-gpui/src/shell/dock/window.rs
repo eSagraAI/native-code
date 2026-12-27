@@ -1,6 +1,7 @@
 //! The dock's own window: always the same size, on the right side of the
 //! screen, and open to clicks only where something is drawn.
 use super::shape::{MARGIN, PANEL_HEIGHT, Rect, SIDE};
+use gpui::{Pixels, px};
 
 pub(super) const WIDTH: f32 = MARGIN + SIDE;
 pub(super) const HEIGHT: f32 = PANEL_HEIGHT + MARGIN * 2.;
@@ -11,6 +12,22 @@ pub(super) fn offset_at(top: i32, area_top: i32, travel: i32) -> f32 {
         return 0.5;
     }
     ((top - area_top) as f32 / travel as f32).clamp(0., 1.)
+}
+
+/// The window's top in logical pixels, for the initial frame before Win32
+/// can place it from the work area. A window taller than the area is centred.
+pub(super) fn vertical(
+    area_top: Pixels,
+    area_height: Pixels,
+    window_height: Pixels,
+    offset: f32,
+) -> Pixels {
+    let travel = area_height - window_height;
+    if travel <= px(0.) {
+        area_top + travel / 2.
+    } else {
+        area_top + px(travel.as_f32() * offset.clamp(0., 1.))
+    }
 }
 
 /// The window's top for an offset; a window taller than the screen is centred.
@@ -163,6 +180,13 @@ mod tests {
         assert_eq!(top_at(0., 0, -80), -40);
         assert_eq!(top_at(1., 0, -80), -40);
         assert_eq!(offset_at(-40, 0, -80), 0.5);
+    }
+
+    #[test]
+    fn the_initial_frame_uses_the_saved_offset_and_stays_on_screen() {
+        assert_eq!(vertical(px(40.), px(900.), px(640.), 0.25), px(105.));
+        assert_eq!(vertical(px(40.), px(900.), px(640.), 2.), px(300.));
+        assert_eq!(vertical(px(0.), px(560.), px(640.), 0.5), px(-40.));
     }
 
     #[test]
