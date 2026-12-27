@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-27
+
 ### Añadido
 
 - **Control de energía de los escritorios de Bot** ([`docs/BOT_DESKTOPS.md`](docs/BOT_DESKTOPS.md)):
