@@ -119,6 +119,10 @@ impl MockServer {
                 while !owner.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Accepted sockets inherit the listener's non-blocking
+                            // flag on Windows; I/O must block for the full request
+                            // and response to be exchanged deterministically.
+                            let _ = stream.set_nonblocking(false);
                             let response = {
                                 let mut queue = responses.lock().unwrap();
                                 if queue.is_empty() {
