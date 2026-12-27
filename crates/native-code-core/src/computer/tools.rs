@@ -111,7 +111,7 @@ fn desktop_scope(
         return Err(format!(
             "Desktop-scope input is disabled in background-only mode because it moves the real pointer \
              and changes the foreground window. {tool} was not sent. Use window-scoped actions on a \
-             specific pid/windowId, or enable Allow foreground fallback in Settings → Computer Use."
+             specific pid/windowId, or turn off \"Stay in the background\" in Settings → Computer Use."
         ));
     }
     Ok(desktop)
@@ -137,6 +137,73 @@ fn apply_target(args: &Map<String, Value>, driver: &mut Map<String, Value>, desk
     if let Some(y) = number(args, "y") {
         driver.insert("y".into(), json!(y));
     }
+    if let Some(capture_id) = optional_str(args, "captureId") {
+        driver.insert("capture_id".into(), json!(capture_id));
+    }
+}
+
+/// Cua Driver 0.82+ retired `double_click`, `right_click`, `hotkey` and
+/// `move_cursor`; batches name the surviving tools and carry the old intent as
+/// arguments. Keeps existing `computer_steps` payloads working.
+fn normalize_step(step: &mut Value) {
+    strip_session(step);
+    let Some(map) = step.as_object_mut() else {
+        return;
+    };
+    // Shorthand `{double_click: {...}}` becomes `{tool: "click", args: {...}}`.
+    const RETIRED: [&str; 4] = ["double_click", "right_click", "hotkey", "move_cursor"];
+    if !map.contains_key("tool") {
+        let shorthand = map
+            .keys()
+            .find(|key| RETIRED.contains(&key.as_str()))
+            .cloned();
+        if let Some(key) = shorthand {
+            if map.len() == 1 {
+                let args = map.remove(&key).unwrap_or_else(|| json!({}));
+                map.insert("tool".into(), json!(key));
+                map.insert("args".into(), args);
+            }
+        }
+    }
+    let Some(tool) = map.get("tool").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    let (name, patch) = match tool.as_str() {
+        "double_click" => ("click", Some(json!({"count": 2}))),
+        "right_click" => ("click", Some(json!({"button": "right"}))),
+        "hotkey" => ("press_key", None),
+        "move_cursor" => ("hover", None),
+        _ => return,
+    };
+    map.insert("tool".into(), json!(name));
+    if !map.get("args").is_some_and(Value::is_object) {
+        map.insert("args".into(), json!({}));
+    }
+    if let Some(args) = map.get_mut("args").and_then(Value::as_object_mut) {
+        if let Some(patch) = patch.as_ref().and_then(Value::as_object) {
+            for (key, value) in patch {
+                args.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        if tool == "double_click" || tool == "right_click" {
+            args.remove("role");
+            args.remove("name");
+        }
+        if tool == "hotkey" {
+            // Old hotkey steps used `keys: ["ctrl","shift","c"]`; 0.82+
+            // press_key takes `key` plus `modifiers`.
+            if let Some(keys) = args.remove("keys").and_then(|v| v.as_array().cloned()) {
+                if let Some((last, rest)) = keys.split_last() {
+                    args.entry("key".to_string())
+                        .or_insert_with(|| last.clone());
+                    if !rest.is_empty() {
+                        args.entry("modifiers".to_string())
+                            .or_insert_with(|| json!(rest));
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn require_window_target(args: &Map<String, Value>, tool: &str) -> Result<(i64, i64), String> {
@@ -151,8 +218,8 @@ fn guard_background_only(tool: &str, args: &Value) -> Result<(), String> {
     if tool == "computer_focus" {
         return Err(
             "computer_focus changes the user's foreground window and is disabled in background-only mode \
-             (Settings → Computer Use). computer_launch starts apps hidden without stealing focus; enable \
-             Allow foreground fallback only if the user needs a window brought forward."
+             (Settings → Computer Use). computer_launch starts apps hidden without stealing focus; turn off \
+             \"Stay in the background\" only if the user needs a window brought forward."
                 .into(),
         );
     }
@@ -212,6 +279,7 @@ fn guard_background_only(tool: &str, args: &Value) -> Result<(), String> {
                 }
                 if step_args.get("scope").and_then(Value::as_str) == Some("desktop")
                     && tool_name != "set_value"
+                    && step_args.get("delivery_mode").and_then(Value::as_str) != Some("foreground")
                 {
                     return Err(format!(
                         "computer_steps step {} ({tool_name}) requests scope=\"desktop\", which is disabled in background-only mode because it moves the real pointer.",
@@ -390,18 +458,19 @@ pub fn build_call(
                 "max_image_dimension".into(),
                 json!(integer(args, "maxDimension").unwrap_or(1280).clamp(0, 3000)),
             );
+            if optional_str(args, "metadataOnly").is_some_and(|kind| !kind.is_empty()) {
+                driver.insert(
+                    "metadata_only".into(),
+                    json!(optional_str(args, "metadataOnly")),
+                );
+            }
             ("get_desktop_state", Duration::from_secs(20))
         }
         "computer_zoom" => {
-            let (pid, window_id) = require_window_target(args, tool)?;
-            driver.insert("pid".into(), json!(pid));
-            driver.insert("window_id".into(), json!(window_id));
-            for key in ["x1", "y1", "x2", "y2"] {
-                let value = number(args, key)
-                    .ok_or_else(|| format!("computer_zoom requires numeric \"{key}\"."))?;
-                driver.insert(key.into(), json!(value));
-            }
-            ("zoom", Duration::from_secs(20))
+            // Cropped locally from a fresh window capture: Cua Driver 0.82+
+            // retired its `zoom` tool. The driver still accepts the old
+            // x1..y2 keys for 0.76–0.81, but the framing here is ours.
+            return Ok(None);
         }
         "computer_click" => {
             let desktop = desktop_scope(args, background_only, tool)?;
@@ -419,12 +488,6 @@ pub fn build_call(
             }
             if let Some(modifier) = string_array(args, "modifier")? {
                 driver.insert("modifier".into(), json!(modifier));
-            }
-            if boolean(args, "fromZoom") == Some(true) {
-                driver.insert("from_zoom".into(), json!(true));
-            }
-            if let Some(capture_id) = optional_str(args, "captureId") {
-                driver.insert("capture_id".into(), json!(capture_id));
             }
             if !desktop && driver.get("pid").is_none() && driver.get("element_token").is_none() {
                 return Err("computer_click needs \"elementToken\" or \"pid\" (with coordinates or windowId).".into());
@@ -453,16 +516,15 @@ pub fn build_call(
             let modifiers = string_array(args, "modifiers")?.unwrap_or_default();
             apply_target(args, &mut driver, desktop);
             driver.insert("delivery_mode".into(), json!(mode));
-            if modifiers.is_empty() {
-                driver.insert("key".into(), json!(key));
-                ("press_key", Duration::from_secs(20))
-            } else {
-                let mut keys: Vec<String> =
+            // 0.82+ merged `hotkey` into press_key(modifiers); the old tool is
+            // gone from the registry and fails as an unknown tool.
+            driver.insert("key".into(), json!(key));
+            if !modifiers.is_empty() {
+                let modifiers: Vec<String> =
                     modifiers.iter().map(|item| item.to_lowercase()).collect();
-                keys.push(key.to_lowercase());
-                driver.insert("keys".into(), json!(keys));
-                ("hotkey", Duration::from_secs(20))
+                driver.insert("modifiers".into(), json!(modifiers));
             }
+            ("press_key", Duration::from_secs(20))
         }
         "computer_set_value" => {
             let mode = delivery_mode(args, background_only, tool)?;
@@ -525,50 +587,32 @@ pub fn build_call(
             if let Some(modifier) = string_array(args, "modifier")? {
                 driver.insert("modifier".into(), json!(modifier));
             }
-            if boolean(args, "fromZoom") == Some(true) {
-                driver.insert("from_zoom".into(), json!(true));
-            }
             if !desktop && driver.get("pid").is_none() {
                 return Err("computer_drag needs \"pid\" (or scope=desktop when foreground input is allowed).".into());
             }
             ("drag", Duration::from_secs(25))
         }
         "computer_move_cursor" => {
+            // `move_cursor` was retired in 0.82. A window-scope hover only
+            // moves the agent cursor; moving the real pointer requires the
+            // explicit desktop scope, which background-only mode refuses.
+            let desktop = desktop_scope(args, background_only, tool)?;
+            let mode = delivery_mode(args, background_only, tool)?;
             let x = number(args, "x").ok_or("computer_move_cursor requires numeric \"x\".")?;
             let y = number(args, "y").ok_or("computer_move_cursor requires numeric \"y\".")?;
+            if desktop {
+                driver.insert("scope".into(), json!("desktop"));
+            } else {
+                driver.insert("scope".into(), json!("window"));
+            }
             driver.insert("x".into(), json!(x));
             driver.insert("y".into(), json!(y));
-            driver.insert(
-                "scope".into(),
-                json!(optional_str(args, "scope").unwrap_or("window")),
-            );
-            if let Some(cursor_id) = optional_str(args, "cursorId") {
-                driver.insert("cursor_id".into(), json!(cursor_id));
+            if !desktop {
+                driver.insert("delivery_mode".into(), json!(mode));
             }
-            ("move_cursor", Duration::from_secs(15))
+            ("hover", Duration::from_secs(15))
         }
-        "computer_verify" => {
-            let (pid, window_id) = require_window_target(args, tool)?;
-            let expect = args
-                .get("expect")
-                .and_then(Value::as_array)
-                .filter(|items| !items.is_empty())
-                .ok_or("computer_verify requires a non-empty \"expect\" array of predicates.")?;
-            driver.insert("pid".into(), json!(pid));
-            driver.insert("window_id".into(), json!(window_id));
-            driver.insert("expect".into(), json!(expect));
-            driver.insert(
-                "include_screenshot".into(),
-                json!(boolean(args, "includeScreenshot").unwrap_or(false)),
-            );
-            if let Some(timeout) = integer(args, "timeoutMs") {
-                driver.insert("timeout_ms".into(), json!(timeout.clamp(0, 30_000)));
-            }
-            if let Some(samples) = integer(args, "stableSamples") {
-                driver.insert("stable_samples".into(), json!(samples.clamp(1, 5)));
-            }
-            ("verify_state", Duration::from_secs(35))
-        }
+        "computer_verify" => return Ok(None),
         "computer_steps" => {
             let mode = delivery_mode(args, background_only, tool)?;
             let steps = args
@@ -578,22 +622,30 @@ pub fn build_call(
                 .ok_or("computer_steps requires a non-empty \"steps\" array.")?;
             let mut clean_steps = Vec::with_capacity(steps.len());
             for mut step in steps.clone() {
-                strip_session(&mut step);
+                normalize_step(&mut step);
                 clean_steps.push(step);
             }
+            // 0.86+ refuses a batch-level delivery_mode and only takes exact
+            // {tool, args} steps. Copy the default onto each step; older
+            // drivers accept the per-step key too.
+            for step in clean_steps.iter_mut() {
+                if let Some(map) = step.as_object_mut() {
+                    if map.get("tool").and_then(Value::as_str).is_some() {
+                        let step_args = map.entry("args").or_insert_with(|| json!({}));
+                        if let Some(step_args) = step_args.as_object_mut() {
+                            step_args
+                                .entry("delivery_mode")
+                                .or_insert_with(|| json!(mode));
+                        }
+                    }
+                }
+            }
             driver.insert("steps".into(), json!(clean_steps));
-            driver.insert("delivery_mode".into(), json!(mode));
             if let Some(pid) = integer(args, "pid") {
                 driver.insert("pid".into(), json!(pid));
             }
             if let Some(window_id) = integer(args, "windowId") {
                 driver.insert("window_id".into(), json!(window_id));
-            }
-            if let Some(app) = optional_str(args, "app") {
-                driver.insert("app".into(), json!(app));
-            }
-            if let Some(window) = optional_str(args, "window") {
-                driver.insert("window".into(), json!(window));
             }
             if boolean(args, "foregroundFallback") == Some(true) {
                 if background_only {
@@ -641,6 +693,341 @@ fn strip_session(value: &mut Value) {
             }
         }
     }
+}
+
+/// Coordinates of the `computer_zoom` region: numeric, ordered, finite.
+pub fn zoom_box(args: &Value) -> Result<(f64, f64, f64, f64), String> {
+    let number = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("computer_zoom requires numeric \"{key}\"."))
+    };
+    let (x1, y1, x2, y2) = (number("x1")?, number("y1")?, number("x2")?, number("y2")?);
+    if x2 <= x1 || y2 <= y1 {
+        return Err("computer_zoom needs x2 > x1 and y2 > y1.".into());
+    }
+    Ok((x1, y1, x2, y2))
+}
+
+/// Clamps a zoom region to the captured window pixels.
+pub fn clamp_zoom(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    width: u32,
+    height: u32,
+) -> (u32, u32, u32, u32) {
+    let clamp_x = |value: f64| value.max(0.0).min(f64::from(width)) as u32;
+    let clamp_y = |value: f64| value.max(0.0).min(f64::from(height)) as u32;
+    (clamp_x(x1), clamp_y(y1), clamp_x(x2), clamp_y(y2))
+}
+
+/// Maps a region given in the last snapshot's PNG pixels (capped by its
+/// `maxDimension`) onto the native-resolution capture used for zooming.
+pub fn map_zoom_box(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    snapshot: Option<(u32, u32)>,
+    width: u32,
+    height: u32,
+) -> (u32, u32, u32, u32) {
+    match snapshot {
+        Some((sw, sh)) if sw > 0 && sh > 0 && (sw != width || sh != height) => {
+            let fx = f64::from(width) / f64::from(sw);
+            let fy = f64::from(height) / f64::from(sh);
+            clamp_zoom(x1 * fx, y1 * fy, x2 * fx, y2 * fy, width, height)
+        }
+        _ => clamp_zoom(x1, y1, x2, y2, width, height),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyPredicate {
+    pub status: &'static str,
+    pub observed: String,
+    pub unknown_reason: Option<String>,
+}
+
+fn element_role(element: &Value) -> &str {
+    element.get("role").and_then(Value::as_str).unwrap_or("")
+}
+
+/// `Document`/`WebArea` subtrees and embedded surfaces show web content that a
+/// page can rewrite; predicates over them stay `unknown`.
+fn untrusted_elements(state: &Value) -> std::collections::HashSet<i64> {
+    let elements = state.get("elements").and_then(Value::as_array);
+    let mut untrusted: std::collections::HashSet<i64> = Default::default();
+    let Some(elements) = elements else {
+        return untrusted;
+    };
+    let index_of = |element: &Value| element.get("element_index").and_then(Value::as_i64);
+    let mut parents: std::collections::HashMap<i64, i64> = Default::default();
+    for element in elements {
+        if let (Some(index), Some(parent)) = (
+            index_of(element),
+            element.get("parent_index").and_then(Value::as_i64),
+        ) {
+            parents.insert(index, parent);
+        }
+    }
+    let by_index: std::collections::HashMap<i64, &Value> = elements
+        .iter()
+        .filter_map(|element| index_of(element).map(|index| (index, element)))
+        .collect();
+    for element in elements {
+        let Some(index) = index_of(element) else {
+            continue;
+        };
+        let mut cursor = Some(index);
+        let mut hops = 0;
+        while let Some(current) = cursor {
+            let Some(node) = by_index.get(&current) else {
+                break;
+            };
+            if matches!(element_role(node), "Document" | "WebArea" | "embedded") {
+                untrusted.insert(index);
+                break;
+            }
+            hops += 1;
+            if hops > 64 {
+                break;
+            }
+            cursor = parents.get(&current).copied();
+        }
+    }
+    untrusted
+}
+
+fn selector_matches(selector: &Value, element: &Value) -> bool {
+    let role = selector.get("role").and_then(Value::as_str);
+    if let Some(role) = role {
+        if !element_role(element).eq_ignore_ascii_case(role) {
+            return false;
+        }
+    }
+    if let Some(needle) = selector.get("label_contains").and_then(Value::as_str) {
+        let label = element.get("label").and_then(Value::as_str).unwrap_or("");
+        if !label.to_lowercase().contains(&needle.to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn observed_match(element: Option<&Value>, matches: usize) -> String {
+    let mut observed = json!({"matches": matches});
+    if let Some(element) = element {
+        for key in ["role", "label", "value", "enabled", "selected"] {
+            if let Some(value) = element.get(key).filter(|value| !value.is_null()) {
+                observed[key] = value.clone();
+            }
+        }
+    }
+    observed.to_string()
+}
+
+fn evaluate_predicate(predicate: &Value, state: &Value) -> VerifyPredicate {
+    if let Some(window) = predicate.get("window") {
+        let exists = state
+            .get("window_id")
+            .and_then(Value::as_i64)
+            .is_some_and(|id| id != 0)
+            && state.get("pid").and_then(Value::as_i64).is_some();
+        let bounds = state.get("window_bounds");
+        let observed = json!({"exists": exists, "bounds": bounds}).to_string();
+        let has_window = state.get("window_bound").is_some() || bounds.is_some();
+        if !has_window {
+            // get_window_state from an unreadable window has no bounds: the
+            // state cannot tell us whether it exists.
+            return VerifyPredicate {
+                status: "unknown",
+                observed,
+                unknown_reason: Some("window_unreadable".into()),
+            };
+        }
+        if let Some(want) = window.get("exists").and_then(Value::as_bool) {
+            if want != exists {
+                return VerifyPredicate {
+                    status: "unsatisfied",
+                    observed,
+                    unknown_reason: None,
+                };
+            }
+        }
+        if let Some(expected) = window.get("bounds").and_then(Value::as_object) {
+            if !exists {
+                return VerifyPredicate {
+                    status: "unsatisfied",
+                    observed,
+                    unknown_reason: None,
+                };
+            }
+            let tolerance = expected
+                .get("tolerance_px")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .max(0.0);
+            let actual = bounds.unwrap_or(&Value::Null);
+            for (key, alias) in [("x", "x"), ("y", "y"), ("width", "w"), ("height", "h")] {
+                let Some(want) = expected.get(key).and_then(Value::as_f64) else {
+                    continue;
+                };
+                let got = actual
+                    .get(key)
+                    .or_else(|| actual.get(alias))
+                    .and_then(Value::as_f64);
+                if !got.is_some_and(|got| (got - want).abs() <= tolerance) {
+                    return VerifyPredicate {
+                        status: "unsatisfied",
+                        observed,
+                        unknown_reason: None,
+                    };
+                }
+            }
+        }
+        return VerifyPredicate {
+            status: "satisfied",
+            observed,
+            unknown_reason: None,
+        };
+    }
+    let Some(spec) = predicate.get("element") else {
+        return VerifyPredicate {
+            status: "unknown",
+            observed: "{}".into(),
+            unknown_reason: Some("unsupported_predicate".into()),
+        };
+    };
+    let selector = spec.get("selector").cloned().unwrap_or(Value::Null);
+    let elements = state
+        .get("elements")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let untrusted = untrusted_elements(state);
+    let (trusted, untrusted_matches): (Vec<&Value>, Vec<&Value>) = elements
+        .iter()
+        .filter(|element| selector_matches(&selector, element))
+        .partition(|element| {
+            !element
+                .get("element_index")
+                .and_then(Value::as_i64)
+                .is_some_and(|index| untrusted.contains(&index))
+        });
+    let matching = trusted;
+    let wants_exists = spec.get("exists").and_then(Value::as_bool);
+    if let Some(want) = wants_exists {
+        if !want {
+            if matching.is_empty() && untrusted_matches.is_empty() {
+                return VerifyPredicate {
+                    status: "satisfied",
+                    observed: observed_match(None, 0),
+                    unknown_reason: None,
+                };
+            }
+            return VerifyPredicate {
+                status: if matching.is_empty() {
+                    "unknown"
+                } else {
+                    "unsatisfied"
+                },
+                observed: observed_match(
+                    matching
+                        .first()
+                        .or_else(|| untrusted_matches.first())
+                        .copied(),
+                    matching.len() + untrusted_matches.len(),
+                ),
+                unknown_reason: matching.is_empty().then(|| "untrusted_source".into()),
+            };
+        }
+        if matching.is_empty() {
+            return VerifyPredicate {
+                status: if untrusted_matches.is_empty() {
+                    "unsatisfied"
+                } else {
+                    "unknown"
+                },
+                observed: observed_match(
+                    untrusted_matches.first().copied(),
+                    untrusted_matches.len(),
+                ),
+                unknown_reason: (!untrusted_matches.is_empty()).then(|| "untrusted_source".into()),
+            };
+        }
+    }
+    if matching.is_empty() {
+        if !untrusted_matches.is_empty() {
+            return VerifyPredicate {
+                status: "unknown",
+                observed: observed_match(
+                    untrusted_matches.first().copied(),
+                    untrusted_matches.len(),
+                ),
+                unknown_reason: Some("untrusted_source".into()),
+            };
+        }
+        return VerifyPredicate {
+            status: "unsatisfied",
+            observed: observed_match(None, 0),
+            unknown_reason: None,
+        };
+    }
+    let value_equals = spec.get("value_equals").and_then(Value::as_str);
+    let enabled = spec.get("enabled").and_then(Value::as_bool);
+    let selected = spec.get("selected").and_then(Value::as_bool);
+    let matches_element = |element: &Value| {
+        value_equals.is_none_or(|want| element.get("value").and_then(Value::as_str) == Some(want))
+            && enabled
+                .is_none_or(|want| element.get("enabled").and_then(Value::as_bool) == Some(want))
+            && selected
+                .is_none_or(|want| element.get("selected").and_then(Value::as_bool) == Some(want))
+    };
+    let satisfied = matching.iter().any(|element| matches_element(element));
+    let observed = matching
+        .iter()
+        .find(|element| matches_element(element))
+        .or_else(|| matching.first())
+        .copied();
+    if !satisfied && !untrusted_matches.is_empty() {
+        return VerifyPredicate {
+            status: "unknown",
+            observed: observed_match(observed, matching.len()),
+            unknown_reason: Some("untrusted_source".into()),
+        };
+    }
+    VerifyPredicate {
+        status: if satisfied {
+            "satisfied"
+        } else {
+            "unsatisfied"
+        },
+        observed: observed_match(observed, matching.len()),
+        unknown_reason: None,
+    }
+}
+
+pub fn evaluate_verify(expect: &[Value], state: &Value) -> Vec<VerifyPredicate> {
+    expect
+        .iter()
+        .map(|predicate| evaluate_predicate(predicate, state))
+        .collect()
+}
+
+/// Whether retrying cannot change an `unsatisfied` result. A missing or
+/// mismatched element may still appear or change within the timeout, so it
+/// keeps waiting; a readable window whose bounds miss tolerance is settled.
+pub fn verify_is_settled(expect: &[Value], state: &Value, results: &[VerifyPredicate]) -> bool {
+    if state.get("window_bounds").is_none() {
+        return false;
+    }
+    !expect.iter().zip(results).any(|(predicate, result)| {
+        result.status == "unsatisfied" && predicate.get("element").is_some()
+    })
 }
 
 fn clip(text: &str, max_chars: usize) -> String {
@@ -950,6 +1337,12 @@ fn format_snapshot(
     if let Some(reason) = structured.get("degraded_reason").and_then(Value::as_str) {
         out.push_str(&format!("degraded: {reason}\n"));
     }
+    if let Some(revision) = structured.get("ui_tree_revision").and_then(Value::as_i64) {
+        out.push_str(&format!("revision={revision}\n"));
+    }
+    if let Some(capture) = structured.get("capture_id").and_then(Value::as_str) {
+        out.push_str(&format!("capture_id={capture}\n"));
+    }
     if let Some(since) = structured.get("since_status").and_then(Value::as_str) {
         out.push_str(&format!("since={since}\n"));
     }
@@ -1133,9 +1526,15 @@ pub fn compact_success(
             out
         }
         "computer_desktop" => {
+            if let Some(structured) = structured.filter(|s| s.get("width").is_some()) {
+                return format!(
+                    "Display: {}x{} pixels @ {}x (metadata only; no screenshot taken)",
+                    structured["width"], structured["height"], structured["scale_factor"]
+                );
+            }
             let mut out = match media {
                 Some(media) => format!("Desktop screenshot: {}", media.path),
-                None => "Desktop screenshot completed (no image path).".into(),
+                None => "Desktop screenshot captured (no image returned).".into(),
             };
             if let Some(structured) = structured {
                 let cw = structured
@@ -1178,7 +1577,7 @@ pub fn compact_success(
                     .unwrap_or(0);
                 out.push_str(&format!(" ({w}x{h})"));
             }
-            out.push_str("\nUse fromZoom=true for clicks whose x,y are in this zoomed image.");
+            out.push_str("\nRead-only: snapshot tokens stay valid. Coordinates are window screenshot pixels, like computer_snapshot.");
             out
         }
         "computer_verify" => format_verify(structured, &result.text),
@@ -1239,6 +1638,7 @@ pub fn compact_error(tool: &str, result: &ToolResult, context: CompactContext) -
     let extra = if lower.contains("background_unavailable")
         || lower.contains("foreground_unavailable")
         || lower.contains("requires foreground")
+        || lower.contains("background delivery is not available")
     {
         if context.background_only {
             Some(
@@ -1252,6 +1652,13 @@ pub fn compact_error(tool: &str, result: &ToolResult, context: CompactContext) -
         }
     } else if lower.contains("stale_element_token") || lower.contains("stale snapshot") {
         Some("Call computer_snapshot for this window again and use the new elementToken.")
+    } else if lower.contains("screenshot_context_missing") {
+        Some("Call computer_snapshot for this window first (same chat) and take pixel coordinates from that snapshot's screenshot.")
+    } else if lower.contains("unsupported_step")
+        || lower.contains("unknown arguments")
+        || (tool == "computer_steps" && lower.contains("invalid_batch"))
+    {
+        Some("computer_steps steps must be {tool, args} with the surviving driver tools (click, type_text, set_value, press_key, scroll, drag, hover) and raw driver argument names (pid, window_id, element_token, delivery_mode). Resolve targets with computer_snapshot first; waiting is done with a fresh snapshot.")
     } else if lower.contains("outside the capability manifest")
         || lower.contains("bounded_resource")
         || lower.contains("permission_denied")
@@ -1405,21 +1812,77 @@ mod tests {
         assert_eq!(click.arguments["count"], 2);
         assert_eq!(click.arguments["delivery_mode"], "background");
 
+        // 0.82+ retired `hotkey`: chords are press_key + modifiers.
         let key = call(
             "computer_press_key",
             json!({"pid": 10, "key": "c", "modifiers": ["ctrl", "Shift"]}),
         );
-        assert_eq!(key.tool, "hotkey");
-        assert_eq!(key.arguments["keys"], json!(["ctrl", "shift", "c"]));
+        assert_eq!(key.tool, "press_key");
+        assert_eq!(key.arguments["key"], "c");
+        assert_eq!(key.arguments["modifiers"], json!(["ctrl", "shift"]));
+        assert!(key.arguments.get("keys").is_none());
 
         let single = call("computer_press_key", json!({"pid": 10, "key": "return"}));
         assert_eq!(single.tool, "press_key");
         assert_eq!(single.arguments["key"], "return");
+        assert!(single.arguments.get("modifiers").is_none());
+
+        // 0.86+ retired `move_cursor`; hover keeps the agent cursor window-safe.
+        let cursor = call(
+            "computer_move_cursor",
+            json!({"x": 3, "y": 4, "scope": "window"}),
+        );
+        assert_eq!(cursor.tool, "hover");
+        assert_eq!(cursor.arguments["x"].as_f64(), Some(3.0));
+        assert_eq!(cursor.arguments["y"].as_f64(), Some(4.0));
+        assert_eq!(cursor.arguments["scope"], "window");
+        assert_eq!(cursor.arguments["delivery_mode"], "background");
 
         let shot = call("computer_screenshot", json!({"pid": 10, "windowId": 20}));
         assert_eq!(shot.tool, "get_window_state");
         assert_eq!(shot.arguments["include_accessibility_tree"], false);
         assert_eq!(shot.arguments["display_only"], true);
+
+        // Retired driver tools are framed locally or normalized, never sent raw.
+        assert!(build_call(
+            "computer_verify",
+            &json!({"pid": 1, "windowId": 2, "expect": [{"window": {"exists": true}}]}),
+            "nc-7",
+            true
+        )
+        .unwrap()
+        .is_none());
+        assert!(build_call(
+            "computer_zoom",
+            &json!({"pid": 1, "windowId": 2, "x1": 0, "y1": 0, "x2": 9, "y2": 9}),
+            "nc-7",
+            true
+        )
+        .unwrap()
+        .is_none());
+        let steps = call(
+            "computer_steps",
+            json!({
+                "pid": 10,
+                "windowId": 20,
+                "steps": [
+                    {"tool": "double_click", "args": {"element_token": "s00000001:4"}},
+                    {"tool": "right_click", "args": {"element_token": "s00000001:4"}},
+                    {"tool": "hotkey", "args": {"key": "c", "modifiers": ["ctrl"]}},
+                    {"tool": "move_cursor", "args": {"x": 1, "y": 2}}
+                ]
+            }),
+        );
+        assert_eq!(steps.tool, "run_steps");
+        let list = steps.arguments["steps"].as_array().unwrap();
+        assert_eq!(list[0]["tool"], "click");
+        assert_eq!(list[0]["args"]["count"], 2);
+        assert_eq!(list[0]["args"]["delivery_mode"], "background");
+        assert_eq!(list[1]["tool"], "click");
+        assert_eq!(list[1]["args"]["button"], "right");
+        assert_eq!(list[2]["tool"], "press_key");
+        assert_eq!(list[3]["tool"], "hover");
+        assert!(steps.arguments.get("delivery_mode").is_none());
     }
 
     #[test]
@@ -1646,5 +2109,138 @@ mod tests {
         assert!(text.starts_with("verify: unknown"));
         assert!(text.contains("Not satisfied"));
         assert!(text.contains("untrusted_source"));
+    }
+
+    #[test]
+    fn local_verify_evaluates_window_and_element_predicates() {
+        let state = json!({
+            "pid": 10,
+            "window_id": 20,
+            "window_bounds": {"x": 0, "y": 0, "w": 800, "h": 600},
+            "elements": [
+                {"element_index": 0, "role": "Window", "label": "Demo", "enabled": true},
+                {"element_index": 1, "parent_index": 0, "role": "Button", "label": "Save", "enabled": true},
+                {"element_index": 2, "parent_index": 0, "role": "Edit", "label": "Name", "value": "Ada", "enabled": false},
+                {"element_index": 3, "parent_index": 0, "role": "Document", "label": "Page"},
+                {"element_index": 4, "parent_index": 3, "role": "Button", "label": "Web save"},
+                {"element_index": 5, "parent_index": 0, "role": "TabItem", "label": "One", "selected": true}
+            ]
+        });
+        let expect = vec![
+            json!({"window": {"exists": true, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}}),
+            json!({"element": {"selector": {"role": "Button", "label_contains": "save"}, "exists": true}}),
+            json!({"element": {"selector": {"role": "Edit"}, "value_equals": "Ada", "enabled": false}}),
+            json!({"element": {"selector": {"role": "TabItem"}, "selected": true}}),
+        ];
+        let results = evaluate_verify(&expect, &state);
+        assert_eq!(
+            results.iter().map(|p| p.status).collect::<Vec<_>>(),
+            ["satisfied"; 4]
+        );
+        assert!(verify_is_settled(&expect, &state, &results));
+
+        // Bounds outside tolerance and missing element fail visibly.
+        let failed = evaluate_verify(
+            &[
+                json!({"window": {"exists": true, "bounds": {"x": 10, "y": 0, "width": 800, "height": 600, "tolerance_px": 2}}}),
+                json!({"element": {"selector": {"role": "Button", "label_contains": "Delete"}, "exists": true}}),
+            ],
+            &state,
+        );
+        assert_eq!(failed[0].status, "unsatisfied");
+        assert_eq!(failed[1].status, "unsatisfied");
+
+        // Content inside Document is a web surface the page can rewrite.
+        let untrusted = evaluate_verify(
+            &[
+                json!({"element": {"selector": {"role": "Button", "label_contains": "Web save"}, "exists": true}}),
+            ],
+            &state,
+        );
+        assert_eq!(untrusted[0].status, "unknown");
+        assert_eq!(
+            untrusted[0].unknown_reason.as_deref(),
+            Some("untrusted_source")
+        );
+    }
+
+    #[test]
+    fn local_zoom_validates_and_clamps_the_region() {
+        let args = json!({"x1": 10.0, "y1": 20.0, "x2": 110.0, "y2": 220.0});
+        assert_eq!(zoom_box(&args).unwrap(), (10.0, 20.0, 110.0, 220.0));
+        assert_eq!(
+            clamp_zoom(10.0, 20.0, 110.0, 220.0, 200, 150),
+            (10, 20, 110, 150)
+        );
+        assert_eq!(clamp_zoom(-5.0, -3.0, 50.0, 40.0, 100, 100), (0, 0, 50, 40));
+        // Snapshot PNG (100×50) scaled from a 200×100 native window.
+        assert_eq!(
+            map_zoom_box(10.0, 5.0, 50.0, 25.0, Some((100, 50)), 200, 100),
+            (20, 10, 100, 50)
+        );
+        // No snapshot yet, or equal sizes: native pixels as given.
+        assert_eq!(
+            map_zoom_box(10.0, 5.0, 50.0, 25.0, None, 200, 100),
+            (10, 5, 50, 25)
+        );
+        assert_eq!(
+            map_zoom_box(10.0, 5.0, 50.0, 25.0, Some((200, 100)), 200, 100),
+            (10, 5, 50, 25)
+        );
+        assert!(zoom_box(&json!({"x1": 5, "y1": 5, "x2": 5, "y2": 9})).is_err());
+        assert!(zoom_box(&json!({"x1": 0, "y1": 0, "x2": 9})).is_err());
+        assert!(zoom_box(&json!({"x1": 0, "y1": 0, "x2": 9, "y2": f64::INFINITY})).is_err());
+    }
+
+    #[test]
+    fn compact_errors_name_the_new_driver_codes_and_settings() {
+        let stale = ToolResult {
+            is_error: true,
+            structured: Some(json!({"refusal": {"code": "stale_element_token"}})),
+            text: "element_token is stale".into(),
+            ..Default::default()
+        };
+        let text = compact_error("computer_click", &stale, CompactContext::default());
+        assert!(text.contains("computer_snapshot"));
+        let missing = ToolResult {
+            is_error: true,
+            structured: Some(json!({"code": "screenshot_context_missing"})),
+            text: "No screenshot of window in this session".into(),
+            ..Default::default()
+        };
+        let text = compact_error("computer_click", &missing, CompactContext::default());
+        assert!(text.contains("computer_snapshot"));
+        let snapshot = ToolResult {
+            structured: Some(json!({
+                "snapshot_id": "s00000001", "pid": 1, "window_id": 2,
+                "window_title": "Demo", "app_name": "Demo.exe",
+                "element_count": 1, "returned_element_count": 1,
+                "total_element_count": 1, "elements_complete": true,
+                "truncated": false, "screenshot_width": 640, "screenshot_height": 480,
+                "ui_tree_revision": 42, "capture_id": "capture_1",
+                "tree_markdown": "- Window \"Demo\""
+            })),
+            ..Default::default()
+        };
+        let text = compact_success(
+            "computer_snapshot",
+            &json!({"pid": 1, "windowId": 2}),
+            &snapshot,
+            None,
+            CompactContext::default(),
+        );
+        assert!(text.contains("revision=42") && text.contains("capture_id=capture_1"));
+        let meta = ToolResult {
+            structured: Some(json!({"width": 1920, "height": 1080, "scale_factor": 1})),
+            ..Default::default()
+        };
+        let text = compact_success(
+            "computer_desktop",
+            &json!({"metadataOnly": "display"}),
+            &meta,
+            None,
+            CompactContext::default(),
+        );
+        assert!(text.contains("1920x1080") && text.contains("metadata only"));
     }
 }

@@ -13,19 +13,22 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const PINNED_VERSION: &str = "0.81.1";
+pub const PINNED_VERSION: &str = "0.87.0";
+/// First release that lists only the packed MCP tools by default and needs
+/// `--legacy-mcp` to serve the individual tools Native Code maps onto.
+pub const LEGACY_MCP_SINCE: &str = "0.82.0";
 pub const MIN_VERSION: &str = "0.76.0";
-pub const RELEASE_TAG: &str = "cua-driver-rs-v0.81.1";
+pub const RELEASE_TAG: &str = "cua-driver-rs-v0.87.0";
 pub const RELEASE_ZIP_URL: &str =
-    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-binary.zip";
-/// SHA-256 published in the release's checksums.txt and SHA256SUMS for
-/// cua-driver-rs-0.81.1-windows-x86_64-binary.zip.
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-binary.zip";
+/// SHA-256 published in the release's checksums.txt for
+/// cua-driver-rs-0.87.0-windows-x86_64-binary.zip (27 014 034 bytes).
 pub const RELEASE_ZIP_SHA256: &str =
-    "32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471";
+    "5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78";
 /// SHA-256 reported by `cua-driver doctor --json` for the extracted
-/// cua-driver.exe of that archive (build feb50f0db820).
+/// cua-driver.exe of that archive (build 58fd2cf726de).
 pub const RELEASE_EXE_SHA256: &str =
-    "97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481";
+    "4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57";
 pub const INSTALL_COMMAND: &str = "irm https://cua.ai/driver/install.ps1 | iex";
 pub const DOCS_URL: &str = "https://cua.ai/docs/cua-driver";
 const MAX_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
@@ -575,6 +578,11 @@ pub fn write_bounded_manifest(root: &Path) -> Result<PathBuf, String> {
     let apps = bounded_apps();
     let mut yaml =
         String::from("version: 3\nexpires_after: 8h\nidle_timeout: 30m\nallow:\n  tools:\n");
+    // Only tools that exist in the pinned registry: a manifest naming a
+    // removed tool (verify_state, double_click, right_click, hotkey,
+    // move_cursor, zoom, get_cursor_position, get_screen_size) refuses to load.
+    // Native Code's computer_steps normalizes those names before the driver
+    // sees them, and computer_verify/computer_zoom run locally.
     for tool in [
         "list_apps",
         "list_windows",
@@ -583,20 +591,13 @@ pub fn write_bounded_manifest(root: &Path) -> Result<PathBuf, String> {
         "kill_app",
         "bring_to_front",
         "click",
-        "double_click",
-        "right_click",
         "type_text",
         "press_key",
-        "hotkey",
         "set_value",
         "scroll",
         "drag",
-        "move_cursor",
-        "verify_state",
+        "hover",
         "get_desktop_state",
-        "get_cursor_position",
-        "get_screen_size",
-        "zoom",
         "run_steps",
     ] {
         yaml.push_str(&format!("    - {tool}\n"));
@@ -809,6 +810,10 @@ mod tests {
     #[test]
     fn parses_versions_and_compares_against_pinned_release() {
         assert_eq!(
+            parse_version(&format!("cua-driver {PINNED_VERSION}\n")).unwrap(),
+            Version::parse(PINNED_VERSION).unwrap()
+        );
+        assert_eq!(
             parse_version("cua-driver 0.81.1\n").unwrap(),
             Version::parse("0.81.1").unwrap()
         );
@@ -859,11 +864,11 @@ mod tests {
 
     #[test]
     fn previous_pinned_version_is_detected_as_outdated_but_supported() {
-        let previous = engine_probe_with_version("0.76.3");
+        let previous = engine_probe_with_version("0.81.1");
         assert!(previous.found);
         assert!(previous.supported);
         assert!(previous.needs_update);
-        assert_eq!(previous.version.as_deref(), Some("0.76.3"));
+        assert_eq!(previous.version.as_deref(), Some("0.81.1"));
         assert_eq!(previous.pinned_version, PINNED_VERSION);
         assert!(previous.error.is_none());
 
@@ -887,15 +892,15 @@ mod tests {
         let payload = serde_json::json!({
             "build": {
                 "exe_sha256": RELEASE_EXE_SHA256,
-                "git_sha": "feb50f0db82006a4253d083696acafbe4ed3af5b",
+                "git_sha": "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1",
                 "version": PINNED_VERSION
             },
             "ok": true,
             "probes": [
                 {
-                    "detail": "git: feb50f0db820\nsha256: 97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481",
+                    "detail": "git: 58fd2cf726de\nsha256: 4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57",
                     "label": "binary",
-                    "message": "cua-driver 0.81.1 (x86_64-windows)",
+                    "message": "cua-driver 0.87.0 (x86_64-windows)",
                     "status": "ok"
                 },
                 {
@@ -933,8 +938,21 @@ mod tests {
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("version: 3"));
         assert!(text.contains("- get_window_state"));
-        assert!(text.contains("- verify_state"));
-        assert!(!text.contains("run_script"));
+        assert!(text.contains("- hover"));
+        assert!(text.contains("- run_steps"));
+        for removed in [
+            "verify_state",
+            "double_click",
+            "right_click",
+            "hotkey",
+            "move_cursor",
+            "zoom",
+            "get_cursor_position",
+            "get_screen_size",
+            "run_script",
+        ] {
+            assert!(!text.contains(&format!("- {removed}\n")), "{removed}");
+        }
         assert!(text.contains("display: true"));
         assert_eq!(
             yaml_single_quoted(r"C:\Program Files\It's\app.exe"),
@@ -965,6 +983,41 @@ mod tests {
         assert!(standard
             .iter()
             .any(|(k, v)| k == "CUA_DRIVER_PERMISSION_MODE" && v == "standard"));
+    }
+
+    #[test]
+    #[ignore = "downloads the pinned release from GitHub"]
+    fn real_install_pinned_downloads_verifies_and_installs_the_release() {
+        if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = install_pinned(root.path()).unwrap();
+        assert_eq!(path, managed_driver_path(root.path()));
+        assert_eq!(
+            sha256_file(&path).unwrap().to_lowercase(),
+            RELEASE_EXE_SHA256
+        );
+        assert_eq!(
+            driver_version(&path).unwrap(),
+            Version::parse(PINNED_VERSION).unwrap()
+        );
+        // 0.87.0 ships extra helper files beside the executable; all kept.
+        let dir = managed_driver_dir(root.path());
+        assert!(dir.join("cua-driver-uia.exe").is_file());
+        assert!(dir.join("cua_driver_sdk.dll").is_file());
+        let report = run_doctor(root.path());
+        assert!(report.ok, "doctor failed: {report:?}");
+        assert_eq!(report.version.as_deref(), Some(PINNED_VERSION));
+        assert_eq!(report.exe_sha256.as_deref(), Some(RELEASE_EXE_SHA256));
+        // No archives or staging dirs left behind.
+        let leftovers: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("staging") || name.ends_with(".zip"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

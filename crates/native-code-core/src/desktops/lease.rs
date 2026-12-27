@@ -212,6 +212,34 @@ impl ScreenQueue {
             waiting: state.waiting.iter().map(|w| w.label.clone()).collect(),
         }
     }
+
+    /// Labels of everyone else holding or waiting for the screen besides
+    /// `session`. Used to refuse stopping/restarting a desktop in use.
+    pub fn others(&self, session: i64) -> Vec<String> {
+        let state = self.lock();
+        let mut others = Vec::new();
+        if let Some(holder) = &state.holder {
+            if holder.session != session {
+                others.push(holder.label.clone());
+            }
+        }
+        for waiter in &state.waiting {
+            if waiter.session != session && !others.contains(&waiter.label) {
+                others.push(waiter.label.clone());
+            }
+        }
+        others
+    }
+
+    /// 1-based place in line when `session` is waiting, None when not queued.
+    pub fn position(&self, session: i64) -> Option<usize> {
+        let state = self.lock();
+        state
+            .waiting
+            .iter()
+            .position(|waiter| waiter.session == session)
+            .map(|place| place + 1)
+    }
 }
 
 #[cfg(test)]

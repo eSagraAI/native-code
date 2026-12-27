@@ -4,8 +4,9 @@
 //! screens.
 use super::{
     audit::{self, Entry},
-    place::{self, DesktopTarget, Plan, PolicyInput},
-    service::{DesktopService, Seat},
+    docker::ContainerState,
+    place::{self, DesktopTarget, Plan, PolicyInput, Workplace},
+    service::{DesktopService, Seat, StopOutcome},
     tools,
 };
 use crate::computer::{self, ComputerService, ToolOutput};
@@ -137,12 +138,21 @@ impl TurnRouter {
 
     fn choose(&self) -> Result<Place, String> {
         let _one = lock(&self.choosing);
+        self.choose_locked()
+    }
+
+    /// Destination choice shared by `computer_*` and `desktop_start`. Owns
+    /// `self.choosing`.
+    fn choose_locked(&self) -> Result<Place, String> {
         if let Some(place) = &lock(&self.state).place {
             return Ok(place.clone());
         }
         if self.ended.load(Ordering::Acquire) {
             return Err("This turn already ended.".into());
         }
+        // Stale Docker knowledge must not decide a turn's fallback: refresh
+        // once when the first call actually needs a desktop.
+        self.service.refresh_if_stale();
         let plan = self.plan();
         if plan.desktop.is_empty() {
             return Err(if plan.notes.is_empty() {
@@ -151,10 +161,9 @@ impl TurnRouter {
                 plan.notes.join(" ")
             });
         }
-        // What the plan already ruled out explains a fallback too.
-        let mut notes = plan.notes.clone();
-        for target in plan.desktop {
-            match self.open(target) {
+        let mut errors: Vec<String> = Vec::new();
+        for target in &plan.desktop {
+            match self.open(*target) {
                 Ok(place) => {
                     let mut state = lock(&self.state);
                     if state.ended {
@@ -162,23 +171,39 @@ impl TurnRouter {
                         self.close(&place);
                         return Err("This turn already ended.".into());
                     }
+                    let mut notes = errors;
+                    // Plan notes explain missing pieces; only a PC fallback
+                    // needs them on success (why this PC instead of Docker).
+                    // For a Docker destination they would be noise (for
+                    // example the unattended-PC warning when Docker works).
+                    if *target == DesktopTarget::Host {
+                        let mut plan_notes = plan.notes.clone();
+                        plan_notes.extend(notes);
+                        notes = plan_notes;
+                    }
                     state.place = Some(place.clone());
                     state.notes = if notes.is_empty() {
                         Vec::new()
                     } else {
-                        notes.insert(0, format!("Working on the {}.", target.label()));
+                        notes.insert(0, working_on(*target));
                         notes
                     };
                     return Ok(place);
                 }
                 Err(error) => {
-                    if !notes.contains(&error) {
-                        notes.push(error);
+                    if !errors.contains(&error) {
+                        errors.push(error);
                     }
                 }
             }
         }
-        Err(notes.join(" "))
+        let mut all = plan.notes;
+        for error in errors {
+            if !all.contains(&error) {
+                all.push(error);
+            }
+        }
+        Err(all.join(" "))
     }
 
     fn open(&self, target: DesktopTarget) -> Result<Place, String> {
@@ -193,7 +218,7 @@ impl TurnRouter {
         }
         let name = self.service.container_name(target, &self.owner.bot);
         // Attached first, so the idle check cannot stop it while it starts.
-        self.service.attach(&name, session);
+        self.service.attach(&name, session, &self.owner.name);
         let opened = (|| {
             let seat = self
                 .service
@@ -239,6 +264,7 @@ impl TurnRouter {
             "computer_docs" => return Ok(tools::text(tools::documentation_text())),
             "computer_status" if self.host_only() => {}
             "desktop_status" | "computer_status" => return Ok(tools::text(self.status())),
+            "desktop_start" | "desktop_stop" | "desktop_restart" => return self.power(tool),
             _ if computer::TOOL_NAMES.contains(&tool) || tools::NAMES.contains(&tool) => {}
             _ => {
                 return Err(format!(
@@ -333,6 +359,344 @@ impl TurnRouter {
         tools::format_exec(&output, seconds, background)
     }
 
+    /// Agent-facing power control: `desktop_start`, `desktop_stop` and
+    /// `desktop_restart`. Every path follows this turn's plan and ownership;
+    /// none of them ever starts, stops or restarts the user's own PC.
+    fn power(&self, tool: &str) -> Result<ToolOutput, String> {
+        let outcome = match tool {
+            "desktop_start" => self.start_desktop(),
+            "desktop_stop" => self.stop_desktop(),
+            "desktop_restart" => self.restart_desktop(),
+            _ => Err((format!("Unknown power tool {tool:?}."), "none".into())),
+        };
+        let notes = std::mem::take(&mut lock(&self.state).notes);
+        match outcome {
+            Ok(outcome) => {
+                self.audit_power(tool, &outcome.target, true, &outcome.detail);
+                let mut text = outcome.text;
+                if !notes.is_empty() {
+                    text = format!("Note: {}\n\n{text}", notes.join(" "));
+                }
+                Ok(tools::text(text))
+            }
+            Err((error, target)) => {
+                self.audit_power(tool, &target, false, "refused");
+                Err(if notes.is_empty() {
+                    error
+                } else {
+                    format!("{error}\n\nNote: {}", notes.join(" "))
+                })
+            }
+        }
+    }
+
+    fn audit_power(&self, tool: &str, target: &str, ok: bool, detail: &str) {
+        self.service.audit.record(&Entry {
+            at_ms: now_ms(),
+            bot: self.owner.bot.clone(),
+            session: self.owner.session,
+            target: target.into(),
+            tool: tool.into(),
+            detail: detail.into(),
+            unattended: self.input.unattended,
+            ok,
+        });
+    }
+
+    fn host_power_refusal(&self) -> String {
+        "This turn works on this PC through Computer Use. Native Code never stops, restarts or starts your computer; these tools only manage a Bot desktop in Docker.".into()
+    }
+
+    /// The Docker destination this turn corresponds to right now, if any.
+    fn docker_target(&self, plan: &Plan, place: Option<&Place>) -> Option<DesktopTarget> {
+        match place {
+            Some(Place::Docker { seat, .. }) => Some(seat.target),
+            Some(Place::Host(_)) => None,
+            None => plan
+                .desktop
+                .iter()
+                .copied()
+                .find(|target| *target != DesktopTarget::Host),
+        }
+    }
+
+    fn no_desktop_target(&self, plan: &Plan) -> (String, String) {
+        let host = plan.place == Workplace::Host || plan.desktop.contains(&DesktopTarget::Host);
+        if host {
+            (self.host_power_refusal(), DesktopTarget::Host.id().into())
+        } else if !plan.notes.is_empty() {
+            (
+                format!(
+                    "There is no Bot desktop to manage. {}",
+                    plan.notes.join(" ")
+                ),
+                plan.place.id().into(),
+            )
+        } else {
+            (
+                format!("{} has no Bot desktop.", self.owner.name),
+                plan.place.id().into(),
+            )
+        }
+    }
+
+    fn clear_place(&self, container: &str) {
+        let taken = {
+            let mut state = lock(&self.state);
+            match &state.place {
+                Some(Place::Docker { seat, .. }) if seat.container == container => {
+                    state.place.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some(place) = taken {
+            self.close(&place);
+        }
+    }
+
+    fn start_desktop(&self) -> Result<PowerOutcome, (String, String)> {
+        let _one = lock(&self.choosing);
+        if self.ended.load(Ordering::Acquire) {
+            return Err(("This turn already ended.".into(), "none".into()));
+        }
+        let existing = lock(&self.state).place.clone();
+        match existing {
+            Some(Place::Host(_)) => {
+                let text = "This turn works on this PC through Computer Use. There is nothing to start, and Native Code never powers this PC on or off.".into();
+                Ok(PowerOutcome {
+                    text,
+                    target: DesktopTarget::Host.id().into(),
+                    detail: "host: nothing to start".into(),
+                })
+            }
+            Some(Place::Docker { seat, .. }) => {
+                // Idempotent: bring it back if something stopped it underneath
+                // this turn, otherwise confirm it is running.
+                let ensured = self
+                    .service
+                    .ensure_for(seat.target, &self.owner.bot, Some(self.owner.session))
+                    .and_then(|seat| {
+                        self.service.prepare_seat(&seat)?;
+                        Ok(seat)
+                    });
+                match ensured {
+                    Ok(seat) => Ok(PowerOutcome {
+                        text: format!(
+                            "The {} ({}) is running. Folder: {} (inside the desktop).",
+                            seat.target.label(),
+                            seat.container,
+                            seat.workdir
+                        ),
+                        target: seat.target.id().into(),
+                        detail: "running".into(),
+                    }),
+                    Err(error) => {
+                        self.clear_place(&seat.container);
+                        Err((error, seat.target.id().into()))
+                    }
+                }
+            }
+            None => {
+                // A PC-only destination has nothing to start; report its real
+                // state without opening a session on the host PC.
+                self.service.refresh_if_stale();
+                let planned = self.plan();
+                if planned.desktop.is_empty() {
+                    let message = if planned.notes.is_empty() {
+                        format!("{} has no desktop.", self.owner.name)
+                    } else {
+                        planned.notes.join(" ")
+                    };
+                    return Err((message, planned.place.id().into()));
+                }
+                if planned.desktop == [DesktopTarget::Host] {
+                    return Ok(PowerOutcome {
+                        text: "This turn uses this PC through Computer Use; there is nothing to start, and Native Code never powers this PC on or off.".into(),
+                        target: DesktopTarget::Host.id().into(),
+                        detail: "host: nothing to start".into(),
+                    });
+                }
+                let place = match self.choose_locked() {
+                    Ok(place) => place,
+                    Err(error) => {
+                        let target = self.power_target_for_audit();
+                        return Err((error, target));
+                    }
+                };
+                let target = place.target();
+                let text = match &place {
+                    Place::Host(_) => "This turn uses this PC through Computer Use (the destination allowed by its policy). There is nothing to start; Native Code never powers this PC on or off.".to_string(),
+                    Place::Docker { seat, .. } => {
+                        let state = self.service.cached_state(&seat.container);
+                        let already = state.as_ref().is_some_and(|c| c.state == ContainerState::Running);
+                        if already {
+                            format!(
+                                "The {} ({}) is running. Folder: {} (inside the desktop).",
+                                seat.target.label(),
+                                seat.container,
+                                seat.workdir
+                            )
+                        } else {
+                            format!(
+                                "Started the {} ({}). Folder: {} (inside the desktop).",
+                                seat.target.label(),
+                                seat.container,
+                                seat.workdir
+                            )
+                        }
+                    }
+                };
+                Ok(PowerOutcome {
+                    text,
+                    target: target.id().into(),
+                    detail: if target == DesktopTarget::Host {
+                        "host: nothing to start".into()
+                    } else {
+                        "running".into()
+                    },
+                })
+            }
+        }
+    }
+
+    fn power_target_for_audit(&self) -> String {
+        let plan = self.plan();
+        if plan.place == Workplace::Host || plan.desktop == [DesktopTarget::Host] {
+            return "host".into();
+        }
+        if plan.desktop.is_empty() {
+            return plan.place.id().into();
+        }
+        match &lock(&self.state).place {
+            Some(Place::Docker { seat, .. }) => seat.target.id().into(),
+            Some(Place::Host(_)) => "host".into(),
+            None => plan
+                .desktop
+                .iter()
+                .find(|target| **target != DesktopTarget::Host)
+                .map_or_else(|| "host".into(), |target| target.id().into()),
+        }
+    }
+
+    fn stop_desktop(&self) -> Result<PowerOutcome, (String, String)> {
+        let _one = lock(&self.choosing);
+        if self.ended.load(Ordering::Acquire) {
+            return Err(("This turn already ended.".into(), "none".into()));
+        }
+        let existing = lock(&self.state).place.clone();
+        if matches!(existing, Some(Place::Host(_))) {
+            return Err((self.host_power_refusal(), DesktopTarget::Host.id().into()));
+        }
+        self.service.refresh_if_stale();
+        let plan = self.plan();
+        let Some(target) = self.docker_target(&plan, existing.as_ref()) else {
+            let (error, audit) = self.no_desktop_target(&plan);
+            return Err((error, audit));
+        };
+        let seat = self.service.seat(target, &self.owner.bot);
+        match self.service.stop_for_turn(&seat, self.owner.session) {
+            Ok(outcome) => {
+                // The cached driver belongs to the stopped container; drop it
+                // so the next computer_* call starts the desktop again cleanly.
+                self.clear_place(&seat.container);
+                let (text, detail) = match outcome {
+                    StopOutcome::Stopped => (
+                        format!(
+                            "Stopped the {} ({}) without deleting data: /home/cua and the Bot's folder are kept. desktop_start or the next computer_* call starts it again.",
+                            target.label(),
+                            seat.container
+                        ),
+                        "stopped; data kept".to_string(),
+                    ),
+                    StopOutcome::AlreadyStopped(detail) => {
+                        let why = if detail.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", detail.trim())
+                        };
+                        (
+                            format!(
+                                "The {} ({}) is already stopped{why}. Its data is kept.",
+                                target.label(),
+                                seat.container
+                            ),
+                            "already stopped".to_string(),
+                        )
+                    }
+                    StopOutcome::Missing => (
+                        format!(
+                            "No {} container exists for this Bot yet; nothing to stop.",
+                            target.label()
+                        ),
+                        "not created yet".to_string(),
+                    ),
+                };
+                Ok(PowerOutcome {
+                    text,
+                    target: target.id().into(),
+                    detail,
+                })
+            }
+            Err(error) => Err((error, target.id().into())),
+        }
+    }
+
+    fn restart_desktop(&self) -> Result<PowerOutcome, (String, String)> {
+        let _one = lock(&self.choosing);
+        if self.ended.load(Ordering::Acquire) {
+            return Err(("This turn already ended.".into(), "none".into()));
+        }
+        let existing = lock(&self.state).place.clone();
+        if matches!(existing, Some(Place::Host(_))) {
+            return Err((self.host_power_refusal(), DesktopTarget::Host.id().into()));
+        }
+        self.service.refresh_if_stale();
+        let plan = self.plan();
+        let Some(target) = self.docker_target(&plan, existing.as_ref()) else {
+            let (error, audit) = self.no_desktop_target(&plan);
+            return Err((error, audit));
+        };
+        let seat = self.service.seat(target, &self.owner.bot);
+        match self.service.restart_for_turn(&seat, self.owner.session) {
+            Ok(()) => {
+                // The restart stopped this turn's driver runtime; reconnect the
+                // same destination so later computer_* calls keep working.
+                self.clear_place(&seat.container);
+                match self.open(target) {
+                    Ok(place) => {
+                        let mut state = lock(&self.state);
+                        if state.ended {
+                            drop(state);
+                            self.close(&place);
+                            return Err(("This turn already ended.".into(), target.id().into()));
+                        }
+                        state.place = Some(place);
+                    }
+                    Err(error) => {
+                        return Err((
+                            format!(
+                                "The {} restarted, but this turn could not reconnect: {error}",
+                                target.label()
+                            ),
+                            target.id().into(),
+                        ))
+                    }
+                }
+                Ok(PowerOutcome {
+                    text: format!(
+                        "Restarted the {} ({}). Its data is kept and it is running again.",
+                        target.label(),
+                        seat.container
+                    ),
+                    target: target.id().into(),
+                    detail: "restarted; data kept".into(),
+                })
+            }
+            Err(error) => Err((error, target.id().into())),
+        }
+    }
+
     fn release(&self) -> &'static str {
         let place = lock(&self.state).place.clone();
         match place {
@@ -352,6 +716,7 @@ impl TurnRouter {
     fn status(&self) -> String {
         let plan = self.plan();
         let place = lock(&self.state).place.clone();
+        let checking_snapshot = self.service.overview();
         let mut lines = vec![format!("works in: {}", plan.place.label())];
         match &place {
             Some(place) => lines.push(format!("this turn uses: {}", place.target().label())),
@@ -365,24 +730,79 @@ impl TurnRouter {
                     .join(", then ")
             )),
         }
+        if matches!(&place, Some(Place::Host(_))) || plan.desktop == [DesktopTarget::Host] {
+            lines.push(
+                "power: this PC (managed by you; the Bot desktop power tools never start, stop or restart it)"
+                    .into(),
+            );
+        }
         let docker_seat = match &place {
             Some(Place::Docker { seat, .. }) => Some(seat.clone()),
             Some(Place::Host(_)) => None,
             None => plan
                 .desktop
-                .first()
-                .filter(|target| **target != DesktopTarget::Host)
-                .map(|target| self.service.seat(*target, &self.owner.bot)),
+                .iter()
+                .copied()
+                .find(|target| *target != DesktopTarget::Host)
+                .map(|target| self.service.seat(target, &self.owner.bot)),
         };
-        if let Some(seat) = docker_seat {
+        if let Some(seat) = &docker_seat {
+            if !checking_snapshot.checked {
+                lines.push("power: unknown (Docker has not been checked yet)".into());
+            } else if let Some(container) = checking_snapshot.find(&seat.container) {
+                let mut power = format!("power: {}", container.state.label().to_lowercase());
+                if container.outdated {
+                    power.push_str(" (older image or limits; updates on its next start)");
+                }
+                if container.state == ContainerState::Stopped {
+                    let reason = if !container.detail.trim().is_empty() {
+                        container.detail.trim().to_string()
+                    } else {
+                        self.service
+                            .stop_reason(&seat.container)
+                            .unwrap_or_else(|| "stopped".into())
+                    };
+                    power.push_str(&format!(
+                        " — {reason}; desktop_start or the next computer_* call starts it again"
+                    ));
+                } else if !container.detail.trim().is_empty() {
+                    power.push_str(&format!(" — {}", container.detail.trim()));
+                }
+                lines.push(power);
+            } else {
+                lines.push(
+                    "power: not created yet (desktop_start or the first computer_* call creates it)"
+                        .into(),
+                );
+            }
+            match self.service.last_used_secs(&seat.container) {
+                Some(secs) => lines.push(format!("last used: {secs}s ago")),
+                None => lines.push("last used: not yet in this app session".into()),
+            }
+            let config = self.service.config();
+            lines.push(if config.idle_minutes == 0 {
+                "idle limit: off (stays running until the app closes)".into()
+            } else {
+                format!(
+                    "idle limit: stops after {} min without use",
+                    config.idle_minutes
+                )
+            });
+            lines.push(format!(
+                "private desktops: {} of {} running (limit)",
+                self.service.running_private(),
+                config.max_private
+            ));
             lines.push(format!(
                 "folder: {} in the desktop is {} on this computer",
                 seat.workdir,
                 seat.host_dir.display()
             ));
-            let queue = self.service.desk(&seat.container).queue.view();
-            if let Some(holder) = queue.holder {
-                lines.push(format!("screen in use by: {holder}"));
+            let desk = self.service.desk(&seat.container);
+            let queue = desk.queue.view();
+            match queue.holder {
+                Some(holder) => lines.push(format!("screen in use by: {holder}")),
+                None => lines.push("screen: free".into()),
             }
             if !queue.waiting.is_empty() {
                 lines.push(format!(
@@ -390,18 +810,44 @@ impl TurnRouter {
                     queue.waiting.join(", ")
                 ));
             }
+            if let Some(position) = desk.queue.position(self.owner.session) {
+                lines.push(format!("your place in line: {position}"));
+            }
             lines.push(if self.service.config().full_input {
                 "input: background, or deliveryMode \"foreground\" for keys, scrolling and pixels"
                     .into()
             } else {
                 "input: background only; keys and scrolling need \"Full input\" in Settings → Bot desktops".into()
             });
+        } else if matches!(&place, Some(Place::Host(_))) {
+            // Host power line was already added above.
+        } else if plan.desktop.contains(&DesktopTarget::Host)
+            && !matches!(&place, Some(Place::Host(_)))
+        {
+            lines.push(
+                "fallback: this PC is allowed if the Bot desktop cannot run; the power tools never touch it"
+                    .into(),
+            );
         }
         if self.input.unattended {
             lines.push("nobody is in front of this turn".into());
         }
         lines.extend(plan.notes.iter().map(|note| format!("note: {note}")));
         lines.join("\n")
+    }
+}
+
+struct PowerOutcome {
+    text: String,
+    target: String,
+    detail: String,
+}
+
+fn working_on(target: DesktopTarget) -> String {
+    match target {
+        DesktopTarget::Host => "Working on this PC.".into(),
+        DesktopTarget::Private => "Working on the private desktop.".into(),
+        DesktopTarget::Shared => "Working on the shared desktop.".into(),
     }
 }
 
