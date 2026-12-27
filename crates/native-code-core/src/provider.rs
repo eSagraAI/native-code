@@ -748,6 +748,16 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) = crate::web_bridge::instructions(
+                            &self.request.settings.environment,
+                            false,
+                        ) {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(instructions) = crate::connectors_bridge::instructions(
                             &self.request.settings.environment,
                             false,
@@ -1701,6 +1711,7 @@ fn launch_command(
                 crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::image_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::web_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::connectors_bridge::configure_codex(
                     &mut command,
                     &request.settings.environment,
@@ -1855,6 +1866,15 @@ fn launch_command(
                     allowed.push(crate::image_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                     if let Some(instructions) =
                         crate::image_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::web_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::web_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::web_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::web_bridge::instructions(&settings.environment, true)
                     {
                         system.push(instructions);
                     }
@@ -2537,6 +2557,125 @@ mod tests {
             .map(|at| args[at + 1].clone())
             .expect("system prompt");
         assert!(sys.contains("<native_code_control>Native rules and catalog</native_code_control>"));
+    }
+
+    fn web_capability_env() -> HashMap<String, String> {
+        HashMap::from([
+            (
+                "NATIVE_CODE_WEB_ENDPOINT".to_string(),
+                "127.0.0.1:9".to_string(),
+            ),
+            ("NATIVE_CODE_WEB_TOKEN".to_string(), "token".to_string()),
+            ("NATIVE_CODE_WEB_SESSION".to_string(), "1".to_string()),
+            (
+                "NATIVE_CODE_WEB_EXECUTABLE".to_string(),
+                "/test/native-code".to_string(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn web_bridge_reaches_claude_and_codex_launch_commands_and_instructions() {
+        // Codex: developer instructions and mcp_servers config.
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.environment = web_capability_env();
+        let mut out = Vec::new();
+        p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+        let started: Value = String::from_utf8_lossy(&out)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|message| message["method"] == "thread/start")
+            .unwrap();
+        let instructions = started["params"]["developerInstructions"].as_str().unwrap();
+        assert!(instructions.contains("native_code_web"));
+        assert!(instructions.contains("web_search"));
+        assert!(instructions.contains("web_fetch"));
+        assert!(!instructions.contains("NATIVE_CODE_WEB_TOKEN"));
+
+        let request = Request {
+            kind: Kind::Codex,
+            binary: "codex".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                environment: web_capability_env(),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("mcp_servers.native_code_web.command=\"/test/native-code\""));
+        assert!(joined.contains("mcp_servers.native_code_web.args=[\"web-mcp\"]"));
+        assert!(joined.contains("NATIVE_CODE_WEB_TOKEN"));
+        assert!(!joined.contains("API_KEY"));
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            env.get("NATIVE_CODE_WEB_ENDPOINT").map(String::as_str),
+            Some("127.0.0.1:9")
+        );
+
+        // Claude: --mcp-config entry, allowedTools and deferred system prompt.
+        let request = Request {
+            kind: Kind::Claude,
+            binary: "claude".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                environment: web_capability_env(),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let position = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("--mcp-config");
+        let config: Value = serde_json::from_str(&args[position + 1]).unwrap();
+        assert_eq!(
+            config["mcpServers"]["native_code_web"]["command"],
+            "/test/native-code"
+        );
+        assert_eq!(
+            config["mcpServers"]["native_code_web"]["args"],
+            json!(["web-mcp"])
+        );
+        let allowed = args
+            .iter()
+            .position(|arg| arg == "--allowedTools")
+            .map(|at| args[at + 1].clone())
+            .expect("--allowedTools");
+        assert!(allowed
+            .split(',')
+            .any(|tool| tool == "mcp__native_code_web"));
+        let system = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .map(|at| args[at + 1].clone())
+            .expect("system prompt");
+        assert!(system.contains("### Web search and page reading"));
+        assert!(system.contains("web_search"));
+        assert!(system.contains("ToolSearch"));
+        assert!(!args.join(" ").contains("NATIVE_CODE_WEB_TOKEN"));
     }
 
     #[test]

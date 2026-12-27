@@ -22,6 +22,7 @@ pub(crate) enum Section {
     Images,
     Sandbox,
     Mcp,
+    Web,
     Skills,
     #[serde(alias = "monos")]
     Bots,
@@ -46,6 +47,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
             Section::Instructions,
             Section::Skills,
             Section::Mcp,
+            Section::Web,
             Section::Images,
         ],
     ),
@@ -88,7 +90,7 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 23] = [
+    pub(crate) const ALL: [Section; 24] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
@@ -97,6 +99,7 @@ impl Section {
         Section::Instructions,
         Section::Skills,
         Section::Mcp,
+        Section::Web,
         Section::Images,
         Section::Bots,
         Section::Desktops,
@@ -131,6 +134,7 @@ impl Section {
             Section::Images => "images",
             Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
+            Section::Web => "web",
             Section::Skills => "skills",
             Section::Bots => "bots",
             Section::Inbox => "inbox",
@@ -158,6 +162,7 @@ impl Section {
             Section::Images => "Images",
             Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
+            Section::Web => "Web",
             Section::Skills => "Skills",
             Section::Bots => "Bots",
             Section::Inbox => "Inbox",
@@ -174,6 +179,7 @@ impl Section {
             Section::Instructions => Some("Added to every agent, on every turn."),
             Section::Skills => Some("Reusable instructions agents can load."),
             Section::Mcp => Some("Tool servers your agents can use."),
+            Section::Web => Some("Search and read public web pages from any agent."),
             Section::Desktops => Some("Where Bots work."),
             Section::Sandbox => Some("Cloud machines agents can run code on."),
             Section::Webhooks => Some("Private URLs that wake Bots and automations."),
@@ -204,6 +210,9 @@ impl Section {
             Section::Images => "Image generation providers, models, Vault key and limits.",
             Section::Sandbox => "Cloud sandboxes and provider keys.",
             Section::Mcp => "MCP servers and connections.",
+            Section::Web => {
+                "Web search and page reading providers, Vault keys and connection tests."
+            }
             Section::Skills => "File skills from project, personal and harness folders.",
             Section::Bots => "Bots beside your tabs.",
             Section::Inbox => "Inbox services and notifications.",
@@ -257,6 +266,9 @@ impl Section {
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
+            Section::Web => {
+                "web search fetch scrape read page reader duckduckgo brave serper tavily exa tinyfish firecrawl jina http markdown api key vault test"
+            }
             Section::Skills => "skill instructions prompt",
             Section::Bots => "bot resident agent avatar claim project title bar",
             Section::Inbox => {
@@ -291,6 +303,7 @@ impl Section {
             Section::Images => "image-add",
             Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
+            Section::Web => "search-01",
             Section::Skills => "sparkles",
             Section::Bots => "bot",
             Section::Inbox => "inbox-hi",
@@ -339,6 +352,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Mcp,
         "MCP servers",
         "claude tools connections oauth authenticate login add remove",
+    ),
+    (
+        "web-search-provider",
+        Section::Web,
+        "Web search and page reading",
+        "web search fetch scrape page reader duckduckgo brave serper tavily exa tinyfish firecrawl jina http markdown api key vault",
     ),
     (
         "bots-enabled",
@@ -955,6 +974,21 @@ mod tests {
                 .iter()
                 .any(|r| r.section == Section::Archive && r.setting.is_none())
         );
+    }
+
+    #[test]
+    fn web_section_is_searchable_by_provider_and_key_terms() {
+        for query in ["web search", "duckduckgo", "fetch", "api key", "firecrawl"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Web),
+                "{query} should reach the Web page"
+            );
+        }
+        assert_eq!(Section::Web.id(), "web");
+        assert_eq!(Section::Web.label(), "Web");
+        assert!(Section::ALL.contains(&Section::Web));
     }
 
     #[test]

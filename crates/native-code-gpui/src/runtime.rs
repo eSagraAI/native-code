@@ -1066,6 +1066,33 @@ fn run_turn_using(
                 None
             };
             let _image_bridge = &image_bridge;
+            // Built-in web search and page reading: on by default (DuckDuckGo
+            // + built-in HTTP reader need no key); providers and Vault key
+            // references live in Settings -> Web.
+            let web_bridge =
+                if !settings.text_only && !raw_native_command && native_code_core::web::available()
+                {
+                    match native_code_core::web_bridge::Server::start(summary.id) {
+                        Ok(bridge) => {
+                            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                            settings.environment.extend(bridge.environment(&executable));
+                            if fallback_hint {
+                                prompt = format!(
+                                    "{}\n\n{prompt}",
+                                    native_code_core::web_bridge::cli_hint(&executable)
+                                );
+                            }
+                            Some(bridge)
+                        }
+                        Err(error) => {
+                            log::warn!("Web tools are unavailable for this turn: {error}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+            let _web_bridge = &web_bridge;
             // Connected apps: the bridge exposes bounded Composio search/execute
             // and the turn environment also carries direct MCP servers (GitHub,
             // Google Workspace) when the user has them configured.

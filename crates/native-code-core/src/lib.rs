@@ -72,6 +72,8 @@ pub mod vault;
 pub mod vault_bridge;
 pub mod visual;
 pub mod visual_bridge;
+pub mod web;
+pub mod web_bridge;
 pub mod webhooks;
 pub mod webhooks_bridge;
 

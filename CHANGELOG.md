@@ -25,6 +25,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   prompt y calendario, y **Use template** abre el editor precargado. Selectores
   estables, foco de teclado visible, `role`/`aria` y rejillas responsive 3/2/1
   columnas en claro y oscuro.
+- **Búsqueda web y lectura de páginas integradas** ([`docs/SEARCH.md`](docs/SEARCH.md)):
+  nuevas tools nativas `web_search`, `web_fetch` y `web_docs`, inyectadas por el
+  bridge `native_code_web` (`web-mcp` / `native-code web …`) en Claude, Codex y
+  ACP, con `cli_hint` para los transportes sin MCP. Una instalación nueva
+  funciona sin configurar nada con **DuckDuckGo** + el **lector HTTP
+  integrado** (sin API key). Proveedores de búsqueda: DuckDuckGo, Exa MCP
+  (tier gratuito), Brave Search, Serper, Tavily, Exa, TinyFish y Firecrawl;
+  de lectura: HTTP integrado, Firecrawl (tier gratuito), Tavily, Exa, Exa MCP
+  (tier gratuito) y Jina Reader (tier gratuito). **Settings → Web** elige
+  proveedor, guarda solo referencias `vault:<entry>` (rechaza secretos
+  literales), muestra estado, prueba la conexión con **Test** y permite volver
+  a los valores gratuitos. El lector integrado aplica protección SSRF
+  (bloquea loopback, redes privadas, link-local/metadata y rangos reservados,
+  revalida cada redirección y filtra direcciones en la resolución DNS),
+  límites de tiempo y tamaño, y convierte HTML en Markdown sin HTML crudo. El
+  chat muestra una tarjeta nativa con proveedor, estado, resultados
+  enlazables, vista previa y errores claros. `<datos>/web.json` se incluye en
+  las copias `.ncbak`. Los servidores MCP SearxNG y Crawl4AI existentes siguen
+  intactos.
 
 ## [0.8.3] - 2026-12-27
 

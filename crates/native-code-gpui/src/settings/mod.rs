@@ -332,6 +332,7 @@ pub(crate) struct SettingsView {
     computer: pages::ComputerState,
     desktops: pages::DesktopsState,
     images: pages::ImagesState,
+    web: pages::WebState,
     pub(super) usage: pages::UsageBudgetState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
@@ -504,6 +505,7 @@ impl SettingsView {
             computer: pages::ComputerState::default(),
             desktops: pages::DesktopsState::default(),
             images: pages::ImagesState::default(),
+            web: pages::WebState::default(),
             usage: pages::UsageBudgetState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
@@ -519,6 +521,7 @@ impl SettingsView {
         this.watch_computer(cx);
         this.watch_desktops(cx);
         this.watch_images(cx);
+        this.watch_web(cx);
         this.watch_usage(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
@@ -603,6 +606,7 @@ impl SettingsView {
             self.leave_mobile(cx);
             self.leave_connections(cx);
             self.leave_images(cx);
+            self.leave_web(cx);
             self.leave_usage(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
@@ -616,6 +620,7 @@ impl SettingsView {
             self.watch_computer(cx);
             self.watch_desktops(cx);
             self.watch_images(cx);
+            self.watch_web(cx);
             self.watch_usage(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);

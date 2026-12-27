@@ -86,9 +86,13 @@ ficheros de configuración. Los turnos `text_only` no reciben tools ni control.
 Los bridges internos (`native_code_visual`, `native_code_app`,
 `native_code_interact`, `native_code_browser`, `native_code_computer`,
 `native_code_sandbox`, `native_code_vault`, `native_code_email`,
-`native_code_connectors`) y los servidores directos de Connectors siguen
-funcionando igual; el registro se añade encima sin romperlos. Claude sigue
-recibiendo `--strict-mcp-config --mcp-config {"mcpServers":{}}` en `text_only`.
+`native_code_web`, `native_code_connectors`) y los servidores directos de
+Connectors siguen funcionando igual; el registro se añade encima sin romperlos.
+`native_code_web` expone las tools nativas `web_docs`, `web_search` y
+`web_fetch` (DuckDuckGo + lector HTTP integrado por defecto, sin clave) y no
+sustituye a SearxNG ni Crawl4AI del registro, que siguen siendo servidores MCP
+independientes; detalle en [`SEARCH.md`](SEARCH.md). Claude sigue recibiendo
+`--strict-mcp-config --mcp-config {"mcpServers":{}}` en `text_only`.
 
 ### Settings → MCP
 
