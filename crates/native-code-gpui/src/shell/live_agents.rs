@@ -8,7 +8,7 @@ const LIVE_AGENT_CAP: usize = 4;
 const AMBER: u32 = 0xfbbf24;
 const EMERALD: u32 = 0x34d399;
 
-/// One working or just-finished thread. The top dock lists the same rows the
+/// One working or just-finished thread. The dock lists the same rows the
 /// sidebar's card does, so both read this one shape.
 #[derive(Clone)]
 pub(crate) struct LiveAgent {

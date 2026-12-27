@@ -91,6 +91,9 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
   aún no existe; encola el mensaje con `mobile_send` y
   `Shell::dock_land_bot` abre/enfoca la conversación del Bot. El turno del Bot
   lleva la imagen por el pipeline nativo ya usado por los adjuntos de Bots.
+- **Desde el dock:** **Ask the screen**, en el menú de un asiento o de su chat,
+  propone ese hilo o Bot como destino (`Shell::dock_ask_screen`). Al enviar se
+  abre su chat en el dock y la ventana principal no se mueve.
 - **Errores de envío:** si el destino desapareció, está archivado o tiene un
   borrador, el overlay sigue abierto y muestra el error en el panel para
   reintentar o cambiar de destino. Un envío correcto cierra el overlay y

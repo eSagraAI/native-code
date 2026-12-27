@@ -1319,8 +1319,8 @@ mod chat_surface_tests {
             configure(&preferences, false);
             for state in ["thinking", "working", "waiting", "blocked", "done", "idle"] {
                 assert_eq!(
-                    crate::shell::bot_state_color(state, 0xff0000),
-                    crate::shell::bot_state_color(state, 0x00ff00),
+                    crate::status::bot_fill(state, 0xff0000),
+                    crate::status::bot_fill(state, 0x00ff00),
                     "{theme} {state}: dock chrome must not depend on the bot color"
                 );
                 assert_eq!(
@@ -1344,8 +1344,8 @@ mod chat_surface_tests {
         preferences.apply_workspace_theme("moss".into());
         configure(&preferences, false);
         assert_ne!(
-            crate::shell::bot_state_color("working", 0xff0000),
-            crate::shell::bot_state_color("working", 0x00ff00),
+            crate::status::bot_fill("working", 0xff0000),
+            crate::status::bot_fill("working", 0x00ff00),
             "color palettes keep the per-bot tint"
         );
         assert_ne!(

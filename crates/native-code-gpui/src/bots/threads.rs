@@ -362,6 +362,22 @@ impl Bots {
         self.changed(cx);
     }
 
+    /// Shows one thread of a Bot in the dock: the workspace stays on whatever
+    /// it was showing.
+    pub(crate) fn dock_select_thread(&mut self, bot: &str, thread: &str, cx: &mut Context<Self>) {
+        let Some(record) = self.roster.get_mut(bot) else {
+            return;
+        };
+        if record.archived || !record.is_live_thread(thread) {
+            return;
+        }
+        record.select_thread(thread);
+        let key = record.selected_key();
+        self.ensure_chat(&key, cx);
+        self.save(cx);
+        self.changed(cx);
+    }
+
     /// Adds an empty thread; its conversation starts when first used.
     pub(crate) fn add_thread(
         &mut self,

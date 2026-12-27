@@ -173,15 +173,16 @@ pub(crate) struct Preferences {
     pub rail_bots_pinned: bool,
     #[serde(alias = "mono_menu_bar_icon")]
     pub bot_menu_bar_icon: bool,
-    // Top dock
-    /// The floating dock above the workspace that follows active threads and
-    /// Bots.
+    // Dock
+    /// The floating dock beside every app, with Bots and working threads.
     pub top_dock: bool,
-    /// The dock hides to an invisible hot zone at the top edge when idle and
-    /// wakes on pointer hover; off keeps it on screen while idle.
+    /// The dock tucks away behind a thin strip when idle and comes back when
+    /// the pointer touches it; off keeps it on screen.
     pub top_dock_autohide: bool,
-    /// The dock shows only its summary pill until it is opened again.
-    pub top_dock_collapsed: bool,
+    /// The Bots kept in the dock, in order; `None` keeps every one.
+    pub dock_bots: Option<Vec<String>>,
+    /// How far down the side of the screen the dock is, from 0 to 1.
+    pub dock_offset: f32,
     /// A tray balloon when a turn finishes while the window is in the tray.
     pub tray_finish_notifications: bool,
     // Archive
@@ -319,7 +320,8 @@ impl Default for Preferences {
             bot_menu_bar_icon: true,
             top_dock: true,
             top_dock_autohide: true,
-            top_dock_collapsed: false,
+            dock_bots: None,
+            dock_offset: 0.5,
             tray_finish_notifications: true,
             show_archived: false,
             keybindings: HashMap::new(),

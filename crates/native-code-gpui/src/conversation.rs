@@ -475,6 +475,16 @@ impl Conversation {
             || self.needs_approval()
             || self.input.read(cx).is_composing()
     }
+    /// The dock fixture's thread waiting on the user.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_approval(&mut self) {
+        self.approvals.push_back(Approval {
+            id: "dock-fixture".into(),
+            title: "Run command".into(),
+            detail: "npm run check:fast".into(),
+            can_remember: true,
+        });
+    }
     pub(crate) fn needs_approval(&self) -> bool {
         !self.approvals.is_empty() || !self.questions.is_empty() || self.interaction_card.is_some()
     }
