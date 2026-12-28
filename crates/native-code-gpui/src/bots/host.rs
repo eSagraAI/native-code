@@ -772,7 +772,16 @@ impl Bots {
                 return;
             }
             "proactivity.complete" | "proactivity.dismiss" => {
-                let id = input["id"].as_str().unwrap_or_default().to_owned();
+                let Some(id) = input
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                else {
+                    self.finish_call(call, Err(format!("{action} needs id (a follow-up ID)")), cx);
+                    return;
+                };
                 let action = if action == "proactivity.complete" {
                     crate::bots::ProactivityAction::Complete(id)
                 } else {
