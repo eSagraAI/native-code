@@ -495,6 +495,9 @@ impl Shell {
                         };
                         this.open_menu(MenuTarget::ProjectThread(*id), anchor, window, cx);
                     }
+                    crate::projects_threads::Event::ThreadAction { id, action } => {
+                        this.run_project_thread_menu(*id, action, window, cx);
+                    }
                     crate::projects_threads::Event::RenameThread { id, title } => {
                         this.rename_session(*id, title.clone(), cx);
                     }
@@ -534,10 +537,12 @@ impl Shell {
                 let settled_error = live
                     .filter(|session| session.bot_history_ready())
                     .and_then(|session| session.error_line(cx));
-                let state = if metadata.busy {
-                    ThreadState::Working
-                } else if metadata.needs_approval() {
+                // A turn stays busy while it waits for an answer, and waiting
+                // is what the user can act on.
+                let state = if metadata.needs_approval() {
                     ThreadState::Waiting
+                } else if metadata.busy {
+                    ThreadState::Working
                 } else if settled_error.is_some() {
                     ThreadState::Error
                 } else {
