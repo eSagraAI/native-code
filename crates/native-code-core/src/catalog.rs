@@ -1084,6 +1084,7 @@ mod tests {
             base_url: Some(format!("http://{addr}/v1")),
             model: Some("mock-model".into()),
             api_key_ref: None,
+            headers: Default::default(),
         };
         let models = models_for_engine(&engine).unwrap();
         server.join().unwrap();
@@ -1129,6 +1130,7 @@ for line in sys.stdin:
             base_url: None,
             model: None,
             api_key_ref: None,
+            headers: Default::default(),
         };
         let models = models_for_engine(&engine).unwrap();
         assert_eq!(models.len(), 1);

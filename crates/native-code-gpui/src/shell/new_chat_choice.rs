@@ -10,33 +10,40 @@ use crate::settings::Preferences;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NewChatChoice {
-    pub kind: Kind,
+    /// Harness id: a built-in provider or `custom:<slug>`.
+    pub kind: String,
     pub model: Option<String>,
 }
 
 impl NewChatChoice {
     /// A provider picked by the caller: the model follows project then Settings.
     pub(crate) fn explicit(prefs: &Preferences, cwd: &str, kind: Kind) -> Self {
-        Self::of(kind, default_model(prefs, cwd, kind))
+        let id = kind.id().to_owned();
+        let model = default_model(prefs, cwd, &id);
+        Self::of(id, model)
     }
-    fn of(kind: Kind, model: Option<String>) -> Self {
+    fn of(kind: String, model: Option<String>) -> Self {
         Self { kind, model }
     }
 }
 
 /// The project's model for the provider, else the Settings default.
-fn default_model(prefs: &Preferences, cwd: &str, kind: Kind) -> Option<String> {
+fn default_model(prefs: &Preferences, cwd: &str, provider: &str) -> Option<String> {
     prefs
         .project_providers
         .get(cwd)
-        .and_then(|p| p.models.get(kind.id()))
-        .or(prefs.default_models.get(kind.id()))
+        .and_then(|p| p.models.get(provider))
+        .or(prefs.default_models.get(provider))
         .cloned()
 }
 
-fn allowed(prefs: &Preferences, cwd: &str, kind: Kind) -> bool {
+fn allowed(prefs: &Preferences, cwd: &str, provider: &str) -> bool {
     native_code_core::remote::parse_remote_path(cwd).is_some()
-        || !prefs.hidden_for(cwd).iter().any(|id| id == kind.id())
+        || !prefs.hidden_for(cwd).iter().any(|id| id == provider)
+}
+
+fn known_provider(id: &str) -> bool {
+    Kind::parse(id).is_some() || native_code_core::engines::is_custom_harness(id)
 }
 
 pub(crate) fn resolve(prefs: &Preferences, cwd: &str) -> NewChatChoice {
@@ -49,26 +56,27 @@ pub(crate) fn resolve(prefs: &Preferences, cwd: &str) -> NewChatChoice {
             .and_then(|p| p.provider.as_deref()),
         prefs.default_provider.as_deref(),
     ] {
-        if let Some(kind) = id.and_then(Kind::parse).filter(|k| allowed(prefs, cwd, *k)) {
-            return NewChatChoice::of(kind, default_model(prefs, cwd, kind));
+        if let Some(id) = id.filter(|id| known_provider(id) && allowed(prefs, cwd, id)) {
+            return NewChatChoice::of(id.to_owned(), default_model(prefs, cwd, id));
         }
     }
     // 3. The last model picked anywhere.
     if let Some(recent) = prefs.recent_models.first()
-        && let Some(kind) = Kind::parse(&recent.provider).filter(|k| allowed(prefs, cwd, *k))
+        && known_provider(&recent.provider)
+        && allowed(prefs, cwd, &recent.provider)
     {
         return NewChatChoice::of(
-            kind,
-            default_model(prefs, cwd, kind).or_else(|| recent.model.clone()),
+            recent.provider.clone(),
+            default_model(prefs, cwd, &recent.provider).or_else(|| recent.model.clone()),
         );
     }
     // 4. Codex, or the first provider left.
     let kind = [Kind::Codex]
         .into_iter()
         .chain(Kind::ALL)
-        .find(|k| allowed(prefs, cwd, *k))
+        .find(|k| allowed(prefs, cwd, k.id()))
         .unwrap_or(Kind::Codex);
-    NewChatChoice::of(kind, default_model(prefs, cwd, kind))
+    NewChatChoice::of(kind.id().to_owned(), default_model(prefs, cwd, kind.id()))
 }
 
 impl Shell {

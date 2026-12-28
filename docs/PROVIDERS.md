@@ -244,6 +244,17 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
       "base_url": "http://127.0.0.1:1234/v1",
       "model": "local-model",
       "api_key": "vault:lm-studio-key"
+    },
+    {
+      "id": "gateway-free",
+      "name": "Gateway free tier",
+      "type": "openai",
+      "base_url": "https://gateway.example/v1",
+      "model": "free-model",
+      "headers": {
+        "X-CE-Free-Only": "true",
+        "X-Gateway-Key": "vault:gateway-key"
+      }
     }
   ]
 }
@@ -270,12 +281,25 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
   `/models` ni `/chat/completions`). `model` es obligatorio (1–200 bytes).
   `api_key` es opcional y, si existe, **debe** ser una referencia
   `vault:<entrada>` (id de entrada o nombre único en el Vault).
+  `headers` es opcional (mapa `nombre: valor`, máximo 32 cabeceras; nombres
+  token HTTP de hasta 128 caracteres y valores de hasta 4096 sin controles ni
+  saltos de línea). Las cabeceras gestionadas por el transporte
+  (`host`, `content-length`, `content-type`, `accept`, `connection`,
+  `transfer-encoding`, `upgrade`, `te`, `trailer`, `proxy-connection`,
+  `expect`) se rechazan, igual que duplicados sin distinguir mayúsculas y usar
+  `Authorization` junto con `api_key`. Se envían tanto en
+  `POST /chat/completions` como en `GET /models` (Test connection).
+  `headers` pertenece solo a motores OpenAI-compatible; ACP lo rechaza.
 - **Sin secretos literales**: las variables de entorno cuyo nombre contiene
   `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` o `AUTH`, y los
   valores con prefijos de clave conocidos (`sk-`, `ghp_`, `AKIA`, JWT…), se
-  rechazan salvo que sean `vault:<entrada>`. Los valores `vault:` de `env` se
-  resuelven en el momento del lanzamiento con `vault::global()`; nunca se
-  escriben en logs, errores ni `engines.json`.
+  rechazan salvo que sean `vault:<entrada>`. Lo mismo aplica a las cabeceras
+  cuyo nombre parece sensible (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH`,
+  `COOKIE`…) y a cualquier valor con prefijo de secreto. Los valores `vault:`
+  de `env` se resuelven en el momento del lanzamiento con `vault::global()` y
+  los de `headers` al construir la petición HTTP; nunca se escriben en logs,
+  errores ni `engines.json`. Los errores de resolución faltante nombran la
+  cabecera y la entrada del Vault, nunca el valor secreto.
 
 ### Integración con el runtime
 
@@ -301,12 +325,18 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
 - **OpenAI-compatible**: transporte mínimo sobre `POST /v1/chat/completions`
   con `stream: true`. Soporta streaming de texto, razonamiento
   (`reasoning_content`/`reasoning`) y métricas de uso; también acepta respuestas
-  JSON completas. **No soporta herramientas, MCP, permisos ni edición de
-  archivos**: si el servidor pide `tool_calls`, el turno falla con un error
-  explícito; los adjuntos se describen solo por ruta y el historial se conserva
-  mediante el resumen que el runtime añade al prompt en cada turno (el
-  transporte es stateless). La generación de título de sesión cae al texto
-  inicial del usuario; no se invoca un CLI fijo.
+  JSON completas. Envía un mensaje `system` seguido de **todo el historial
+  multiturno** (`user`/`assistant`) en orden y el mensaje actual del usuario:
+  el runtime mapea los rows internos (`user`/`bot-system` → `user`,
+  `assistant` → `assistant`), une los fragmentos del transcript y omite tarjetas
+  de herramientas/razonamiento/avisos; el historial se acota a 256 KiB desde el
+  turno más reciente y el cuerpo completo a 512 KiB (se descartan primero los
+  turnos más antiguos). Las cabeceras `headers` personalizadas se resuelven en
+  el hilo de la petición y se envían sin escribirse en errores. **No soporta
+  herramientas, MCP, permisos ni edición de archivos**: si el servidor pide
+  `tool_calls`, el turno falla con un error explícito; los adjuntos se siguen
+  describiendo por ruta en el mensaje actual. La generación de título de sesión
+  cae al texto inicial del usuario; no se invoca un CLI fijo.
 - **Límites conocidos**: los motores custom no están disponibles en proyectos
   remotos, en el selector móvil ni en automatizaciones/subsessions de Bots
   (siguen usando proveedores fijos). Compactar contexto, editar el último turno,
@@ -314,16 +344,26 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
   fijos y muestran un error claro si se intentan en un motor custom. Un motor
   custom que no anuncie modelos ACP puede usarse con «Default» (modelo del
   servidor) pero no ofrece modelos seleccionables.
+- **Onboarding**: el primer arranque lista también los motores `custom:*`
+  configurados, los servidores locales gratuitos detectados (Ollama/LM Studio)
+  y una tarjeta **Free API tier** para crear en el momento un motor
+  OpenAI-compatible sin CLI de pago (con cabeceras HTTP opcionales y clave
+  Vault opcional). Un usuario sin CLIs integrados instalados puede elegir o
+  configurar su motor y continuar el onboarding; el proveedor y modelo
+  seleccionados quedan como `default_provider`/`default_models` y los nuevos
+  hilos usan ese harness `custom:*`.
 
 ### UI: Settings → Providers → Custom engines
 
 La sección **Custom engines** lista los motores de `engines.json` con
-`Add engine` y, en el menú **⋯** de cada fila, `Test connection` (handshake ACP
-o `GET /v1/models`), `Edit…` y `Remove…` (con confirmación inline), mostrando
-estado `Testing…`, `Connected…` o
-`Connection failed` con el detalle del error. El formulario valida antes de
-guardar: los argumentos se escriben separados por espacios con comillas y el
-entorno como pares `KEY=value` separados por `;`.
+  `Add engine` y, en el menú **⋯** de cada fila, `Test connection` (handshake ACP
+  o `GET /v1/models`), `Edit…` y `Remove…` (con confirmación inline), mostrando
+  estado `Testing…`, `Connected…` o
+  `Connection failed` con el detalle del error. El formulario valida antes de
+  guardar: los argumentos se escriben separados por espacios con comillas, el
+  entorno como pares `KEY=value` separados por `;` y, en motores
+  OpenAI-compatible, las cabeceras HTTP como pares `Name=value` separados por
+  `;` (los secretos siempre como `vault:<entrada>`).
 
 Al abrir la página se escanean en segundo plano, con timeouts cortos (450 ms),
 `127.0.0.1:11434` (Ollama) y `127.0.0.1:1234` (LM Studio), sin bloquear el

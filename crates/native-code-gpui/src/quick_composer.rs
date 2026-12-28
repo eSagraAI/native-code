@@ -99,13 +99,13 @@ pub(crate) fn paste_staging_dir() -> PathBuf {
 impl Launch {
     pub(crate) fn choice(
         cwd: String,
-        kind: Kind,
+        kind: String,
         model: Option<String>,
         access: AccessMode,
     ) -> Self {
         Self {
             cwd,
-            kind: kind.id().to_owned(),
+            kind,
             model,
             effort: None,
             fast: false,
@@ -2183,7 +2183,7 @@ mod tests {
                 HashMap::new(),
                 Launch::choice(
                     "/work/app".into(),
-                    Kind::Codex,
+                    Kind::Codex.id().into(),
                     None,
                     AccessMode::Supervised,
                 ),

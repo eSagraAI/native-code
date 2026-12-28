@@ -417,10 +417,11 @@ impl Shell {
     /// What a new session in `cwd` starts with, as a new desktop tab would.
     fn mobile_defaults(&self, cwd: &str, cx: &App) -> (Kind, Option<String>, AccessMode) {
         let choice = self.new_chat_choice(cwd);
+        let kind = Kind::parse(&choice.kind).unwrap_or(Kind::Codex);
         let model = choice
             .model
-            .and_then(|model| native_code_core::store::native_model(&model, choice.kind.id()));
-        (choice.kind, model, crate::conversation::default_access(cx))
+            .and_then(|model| native_code_core::store::native_model(&model, kind.id()));
+        (kind, model, crate::conversation::default_access(cx))
     }
 
     fn mobile_catalog_sessions(&self, paths: &[String], cx: &App) -> Vec<CatalogEntry> {
@@ -2762,7 +2763,7 @@ mod tests {
             ..Default::default()
         };
         let choice = new_chat_choice::resolve(&prefs, "/work/project");
-        assert_eq!(choice.kind, Kind::Claude);
+        assert_eq!(choice.kind, "claude");
         let recent = choice
             .model
             .and_then(|model| native_code_core::store::native_model(&model, "claude"));

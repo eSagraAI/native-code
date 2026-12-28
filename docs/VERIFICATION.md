@@ -16,6 +16,39 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-28**.
 
+## Motores OpenAI con cabeceras y multiturno; onboarding con custom y free tiers (2026-12-28)
+
+Rama `nc/native-2492092511783375-1798447409072` sobre `dev` (`93296ff`),
+Windows 11 x64. Comprobaciones con target temporal
+(`%TEMP%\nc-check-target`) para no reconstruir `native-dev` ni tocar la app
+abierta. No se llamó a proveedores externos: las peticiones de cabeceras e
+historial usan un servidor HTTP local simulado y secretos ficticios.
+
+### Cambios verificados
+
+- `engines.json` admite `headers` opcionales solo en OpenAI-compatible (retrocompatible: archivo antiguo sin `headers` carga vacío; mapa vacío no se serializa). Validación de nombre/valor, reservados del transporte, duplicados sin distinguir mayúsculas, conflicto `Authorization` + `api_key` y secretos solo como `vault:<entrada>`.
+- Resolución `vault:<entrada>` al construir la petición (`resolved_headers`), sin filtrar valores en errores; enviada en `POST /chat/completions` y `GET /models` de test.
+- Historial multiturno real en el transporte OpenAI-compatible: `system` + turnos `user`/`assistant` en orden mapeados desde el transcript interno, con tope de 256 KiB desde el turno más reciente y recorte del cuerpo a 512 KiB; streaming SSE/JSON, adjuntos y error explícito de `tool_calls` conservados.
+- Onboarding: motores `custom:*` configurados, servidores locales gratuitos detectados y formulario **Free API tier** con cabeceras y clave Vault opcional; funciona sin CLI integrado instalado. `NewChatChoice` acepta harness ids `custom:*` como `String`.
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| Tests core dirigidos (`--lib -- --test-threads=1`): `engines::tests` (11), `provider::openai::tests` (5), `transcript::tests` (6) | **OK — 22 passed, 0 failed** |
+| Tests GPUI dirigidos (`-- --test-threads=1`): `shell::onboarding::tests` (6), `engine_form_tests` (4), `shell::new_chat_choice_tests` (9) | **OK — 19 passed, 0 failed** |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** |
+| `npm run check:fast` | **OK — 23 passed, 2 skipped (25)** |
+
+### Límites
+
+- El transporte OpenAI-compatible sigue siendo solo de chat: no ejecuta herramientas/MCP ni edición de archivos; ante `tool_calls` falla explícitamente.
+- Los motores custom siguen fuera de proyectos remotos, móvil y automatizaciones/subsessions de Bots; en móvil un `default_provider` custom cae al primer proveedor integrado.
+- Las cabeceras personalizadas no pueden sobrescribir las del transporte (`Content-Type`, `Accept`, `Host`, `Content-Length`, …); valores con secretos deben ser `vault:<entrada>`.
+
 ## Contexto, memoria y tokens: gateway MCP perezoso, ACP sin repetición, memoria y bridges (2026-12-28)
 
 Rama `nc/context-memory-token-savings-20261227` sobre `dev` (`29437a9`),

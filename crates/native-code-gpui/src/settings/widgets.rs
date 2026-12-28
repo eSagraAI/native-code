@@ -119,7 +119,7 @@ pub(super) fn tooltip(
 
 /// A discreet "why" beside a label: the explanation waits in a tooltip and
 /// in the accessible name.
-pub(super) fn help(text: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn help(text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
     div()
         .id(ElementId::Name(text.clone()))
@@ -143,7 +143,7 @@ pub(super) fn help(text: impl Into<SharedString>) -> AnyElement {
 }
 
 /// A row or group title with its [`help`].
-pub(super) fn titled(label: impl Into<SharedString>, why: impl Into<SharedString>) -> Div {
+pub(crate) fn titled(label: impl Into<SharedString>, why: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
@@ -153,7 +153,7 @@ pub(super) fn titled(label: impl Into<SharedString>, why: impl Into<SharedString
 }
 
 /// The box around a text input. Callers size it.
-pub(super) fn field(input: Entity<Input>) -> Div {
+pub(crate) fn field(input: Entity<Input>) -> Div {
     field_shell().child(input)
 }
 fn field_shell() -> Div {
@@ -180,7 +180,7 @@ pub(super) fn area(input: Entity<Input>) -> Div {
 }
 
 /// The fields of a form inside a card.
-pub(super) fn form(fields: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn form(fields: Vec<AnyElement>) -> AnyElement {
     div()
         .p_4()
         .flex()
@@ -199,7 +199,7 @@ pub(super) fn search_box(input: Entity<Input>) -> Div {
 }
 
 /// A form's field: its label above the control.
-pub(super) fn labelled(label: impl IntoElement, control: impl IntoElement) -> Div {
+pub(crate) fn labelled(label: impl IntoElement, control: impl IntoElement) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -217,7 +217,7 @@ pub(super) fn labelled(label: impl IntoElement, control: impl IntoElement) -> Di
 }
 
 /// The end of a form: its actions, to the right.
-pub(super) fn form_actions(actions: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn form_actions(actions: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()
         .flex_wrap()

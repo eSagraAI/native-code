@@ -114,7 +114,7 @@ pub(super) fn new_session_settings(
 /// account. Read on the UI thread, applied with the store in the background,
 /// so every way of starting a session (new tab, split) begins the same way.
 pub(super) struct NewSessionDefaults {
-    kind: Kind,
+    harness: String,
     model: Option<String>,
     account: native_code_core::accounts::Profile,
     access: native_code_core::agent::AccessMode,
@@ -125,13 +125,15 @@ impl NewSessionDefaults {
     pub(super) fn read(choice: super::new_chat_choice::NewChatChoice, cwd: &str, cx: &App) -> Self {
         let super::new_chat_choice::NewChatChoice { kind, model } = choice;
         Self {
-            kind,
+            harness: kind.clone(),
             model,
-            account: crate::accounts::get(cx)
-                .map(|center| center.read(cx).selected(kind, cwd))
+            account: Kind::parse(&kind)
+                .and_then(|kind| {
+                    crate::accounts::get(cx).map(|center| center.read(cx).selected(kind, cwd))
+                })
                 .unwrap_or_default(),
             access: crate::conversation::default_access(cx),
-            effort: crate::conversation::preferred_effort(kind.id(), cx),
+            effort: crate::conversation::preferred_effort(&kind, cx),
         }
     }
 
@@ -143,17 +145,17 @@ impl NewSessionDefaults {
         worktree_cwd: Option<String>,
     ) -> Result<(Session, native_code_core::agent::Settings), String> {
         let Self {
-            kind,
+            harness,
             model,
             account,
             access,
             effort,
         } = self;
-        let summary = store.create(kind.id(), cwd)?;
+        let summary = store.create(&harness, cwd)?;
         let mut settings = new_session_settings(
             store
                 .desktop_preferences()
-                .and_then(|preferences| preferences.session_defaults(kind.id(), cwd)),
+                .and_then(|preferences| preferences.session_defaults(&harness, cwd)),
             model,
         );
         settings.access = access;

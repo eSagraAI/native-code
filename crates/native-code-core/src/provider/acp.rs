@@ -1781,6 +1781,7 @@ mod tests {
             base_url: None,
             model: None,
             api_key_ref: None,
+            headers: Default::default(),
         }
     }
 

@@ -85,6 +85,13 @@ impl AccessMode {
         }
     }
 }
+/// One prior conversation turn carried to stateless providers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -119,6 +126,10 @@ pub struct Settings {
     /// `engines.json` by the caller, never persisted with conversation settings).
     #[serde(skip)]
     pub engine: Option<std::sync::Arc<crate::engines::Engine>>,
+    /// Prior conversation turns (oldest first) for stateless custom engines that
+    /// receive the full history in the request body instead of a provider session.
+    #[serde(skip)]
+    pub history: Vec<ChatMessage>,
     #[serde(skip)]
     pub bot_message_id: Option<String>,
     #[serde(skip)]
