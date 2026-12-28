@@ -476,10 +476,9 @@ fn row_count_for_text(text: &str) -> usize {
             end = ix + 1;
         }
         if end == 0 {
-            rows += 1;
-            len = 0;
-            lines = 0;
-            continue;
+            // `len`/`lines` reset whenever `rest` remains, so `room` is
+            // ROW_BYTES and `end` cannot be zero; never spin if that changes.
+            end = rest.chars().next().map_or(rest.len(), char::len_utf8);
         }
         len += end;
         lines += rest[..end].matches('\n').count();
