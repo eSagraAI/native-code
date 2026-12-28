@@ -2214,6 +2214,9 @@ mod tests {
         )
         .is_ok());
         assert!(validate("proactivity.complete", &json!({"id": ""})).is_err());
+        assert!(validate("proactivity.complete", &json!({})).is_err());
+        assert!(validate("proactivity.complete", &json!({"id": "   "})).is_err());
+        assert!(validate("proactivity.dismiss", &json!({})).is_err());
         assert!(validate("proactivity.dismiss", &json!({"id": "followup-1"})).is_ok());
         assert!(validate(
             "proactivity.clear",

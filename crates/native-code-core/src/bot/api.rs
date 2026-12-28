@@ -508,6 +508,14 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if action == "chat.note" {
         crate::bot::proactivity::note_card(input, 0)?;
     }
+    if matches!(action, "proactivity.complete" | "proactivity.dismiss")
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err(format!("{action} needs id (a follow-up ID)"));
+    }
     if action == "proactivity.propose" {
         for key in [
             "topic", "title", "detail", "source", "agent", "agentId", "botId",
