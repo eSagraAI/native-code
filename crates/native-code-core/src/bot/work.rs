@@ -763,6 +763,8 @@ mod tests {
             ">/tmp/log native-code app sessions.start --json '{}'",
             "native-code app sessions.start 2>/dev/null --input '/tmp/payload.json'",
             "cd /repo && echo ok; native-code app sessions.start --json '{}'",
+            "native-code app sessions.start --json '{\"prompt\":\"hola\"}' > /tmp/ñandú/out.txt",
+            "'/tmp/ñandú/native-code.exe' app sessions.start --input '/tmp/payload.json'",
         ] {
             assert_eq!(
                 command_action(command).as_deref(),
@@ -778,6 +780,7 @@ mod tests {
             "# native-code app sessions.start",
             "echo ok # native-code app sessions.start",
             "echo hi > out.txt",
+            "echo \"hi\" > out.txt",
             "echo native-code app sessions.start > /tmp/out",
             "APP=$(echo native-code); \"$APP\" app sessions.start --json '{}'",
             "APP=`echo native-code`; \"$APP\" app sessions.start --json '{}'",
