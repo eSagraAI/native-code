@@ -552,34 +552,12 @@ impl Bots {
                         // sidebar, capabilities) and updating it re-entrantly
                         // would panic on the live Bots lease.
                         Effect::Groups(project, groups) => {
-                            let owner = this.owner.clone();
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = owner.update(cx, |owner, cx| {
-                                    owner.bot_apply_groups(project, groups, cx)
-                                });
-                            });
+                            defer_shell(&this.owner, cx, move |owner, cx| {
+                                owner.bot_apply_groups(project, groups, cx);
+                            })
                         }
                         Effect::Todos => {
-                            let owner = this.owner.clone();
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = owner.update(cx, |owner, cx| owner.todos_changed(cx));
-                            });
-                        }
-                        Effect::Webhooks => {
-                            let owner = this.owner.clone();
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = owner
-                                    .update(cx, |owner, cx| owner.sync_webhook_server(false, cx));
-                            });
-                        }
-                        Effect::Telegram => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.sync_telegram_runtime(true, cx);
-                                owner.sync_settings(cx);
-                            });
+                            defer_shell(&this.owner, cx, |owner, cx| owner.todos_changed(cx))
                         }
                         Effect::Webhooks => defer_shell(&this.owner, cx, |owner, cx| {
                             owner.sync_webhook_server(false, cx);
