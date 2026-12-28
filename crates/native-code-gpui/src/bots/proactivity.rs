@@ -58,16 +58,21 @@ impl Bots {
             self.persist_proactivity(cx);
         }
     }
-    fn persist_proactivity(&mut self, cx: &mut Context<Self>) {
+    fn persist_proactivity(&mut self, cx: &mut Context<Self>) -> bool {
         let saved = locked(&self.store).and_then(|db| {
             product::save(&db, &self.proactivity)?;
             product::save_board(&db, &self.proactivity_board)
         });
-        if let Err(error) = saved {
-            self.error = Some(error);
-        }
+        let ok = match saved {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        };
         self.changed(cx);
         cx.emit(ProactivityChanged);
+        ok
     }
     /// Shows the Bot chat/thread a follow-up points at, so the Settings board
     /// can open the source without hiding which Bot proposed it.
@@ -137,6 +142,7 @@ impl Bots {
             return Err(format!("Agent {agent} is not selected for Proactivity"));
         }
         let now = native_code_core::time::now_ms();
+        let previous_board = self.proactivity_board.clone();
         let proposal = product::admit(
             &settings,
             &self.roster,
@@ -150,7 +156,13 @@ impl Bots {
             .proactivity_board
             .mark_delivered(&settings, &self.roster, now);
         let delivered_now = delivered.iter().any(|item| item.id == proposal.id);
-        self.persist_proactivity(cx);
+        if !self.persist_proactivity(cx) {
+            self.proactivity_board = previous_board;
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Could not save the follow-up proposal".to_owned()));
+        }
         self.queue_followups(delivered, cx);
         Ok(json!({"proposal": proposal, "delivered": delivered_now}))
     }
@@ -186,6 +198,8 @@ impl Bots {
         cx: &mut Context<Self>,
     ) {
         let now = native_code_core::time::now_ms();
+        let previous_settings = self.proactivity.clone();
+        let previous_board = self.proactivity_board.clone();
         let mut settings = self.proactivity.clone();
         settings.normalize(&self.roster);
         self.proactivity = settings.clone();
@@ -201,7 +215,11 @@ impl Bots {
         let delivered = self
             .proactivity_board
             .mark_delivered(&settings, &self.roster, now);
-        self.persist_proactivity(cx);
+        if !self.persist_proactivity(cx) {
+            self.proactivity = previous_settings;
+            self.proactivity_board = previous_board;
+            return;
+        }
         self.queue_followups(delivered, cx);
     }
     /// Delivers pending follow-ups that became eligible without a new model
@@ -213,13 +231,17 @@ impl Bots {
         }
         let settings = self.proactivity.clone();
         let now = native_code_core::time::now_ms();
+        let previous_board = self.proactivity_board.clone();
         let delivered = self
             .proactivity_board
             .mark_delivered(&settings, &self.roster, now);
         if delivered.is_empty() {
             return;
         }
-        self.persist_proactivity(cx);
+        if !self.persist_proactivity(cx) {
+            self.proactivity_board = previous_board;
+            return;
+        }
         self.queue_followups(delivered, cx);
     }
     /// Queues each delivered follow-up as a message in its Bot's main chat.
