@@ -1031,6 +1031,32 @@ fn within_budget_collapses_live_near_duplicates_preferring_pins_and_newest() {
     assert!(fitted.starts_with("# Notes\n"));
     assert!(fitted.ends_with('\n'));
 
+    // Three consecutive unpinned duplicates collapse to the newest copy.
+    let mut triple = String::from("# Notes\n");
+    for day in ["2026-10-01", "2026-10-02", "2026-10-03"] {
+        triple.push_str(
+            &memory::entry_full(
+                "Rotate API tokens every ninety days",
+                day,
+                None,
+                &memory::Meta::default(),
+            )
+            .unwrap(),
+        );
+        triple.push('\n');
+    }
+    let fitted = memory::within_budget(&triple);
+    assert_eq!(
+        fitted
+            .matches("Rotate API tokens every ninety days")
+            .count(),
+        1,
+        "{fitted}"
+    );
+    assert!(fitted.contains("2026-10-03"), "{fitted}");
+    assert!(!fitted.contains("2026-10-01"), "{fitted}");
+    assert!(!fitted.contains("2026-10-02"), "{fitted}");
+
     // Structured duplicate: a pinned copy wins over a newer unpinned copy.
     let mut text = String::from("# Notes\n");
     text.push_str(
