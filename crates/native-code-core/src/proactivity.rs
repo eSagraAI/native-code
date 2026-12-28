@@ -868,7 +868,16 @@ pub fn fingerprint(topic: Topic, title: &str) -> String {
         .filter(|word| !word.is_empty() && !STOPWORDS.contains(word))
         .map(str::to_owned)
         .collect();
-    format!("{}:{}", topic.id(), words.join(" "))
+    let signature = if words.is_empty() {
+        title
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    } else {
+        words.join(" ")
+    };
+    format!("{}:{signature}", topic.id())
 }
 
 /// Admits one raw proposal into the board when policy allows. Deterministic:
@@ -1345,6 +1354,12 @@ mod tests {
             fingerprint(Topic::NextSteps, "¿Quieres una lista?"),
             "nextSteps:quieres lista"
         );
+        assert_ne!(
+            fingerprint(Topic::Deadlines, "the"),
+            fingerprint(Topic::Deadlines, "a"),
+            "stopword-only titles must not collapse to one empty fingerprint"
+        );
+        assert_eq!(fingerprint(Topic::Deadlines, "A"), "deadlines:a");
         assert_eq!(Topic::parse("next_steps"), Some(Topic::NextSteps));
         assert_eq!(Topic::parse("nextSteps"), Some(Topic::NextSteps));
         assert_eq!(Topic::parse("bogus"), None);
@@ -2184,6 +2199,16 @@ mod tests {
             &json!({"topic": "deadlines", "title": "Pay", "session": "abc"})
         )
         .is_err());
+        assert!(validate(
+            "proactivity.propose",
+            &json!({"topic": "deadlines", "title": "   "})
+        )
+        .is_err());
+        assert!(validate(
+            "proactivity.propose",
+            &json!({"topic": "deadlines", "title": "Pay"})
+        )
+        .is_ok());
         assert!(validate("proactivity.complete", &json!({"id": ""})).is_err());
         assert!(validate("proactivity.dismiss", &json!({"id": "followup-1"})).is_ok());
         assert!(validate(

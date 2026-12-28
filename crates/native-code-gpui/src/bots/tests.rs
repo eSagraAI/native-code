@@ -8410,6 +8410,20 @@ fn proactivity_followups_deliver_once_persist_and_settle(cx: &mut TestAppContext
         "delivered message reaches the Bot chat: {rows:?}"
     );
 
+    // An agent outside the selection cannot file follow-ups.
+    let unselected = call(
+        &s,
+        "proactive-unselected",
+        "proactivity.propose",
+        json!({"topic": "ideas", "title": "Not selected", "agent": "missing-bot"}),
+        cx,
+    )
+    .recv()
+    .unwrap();
+    assert!(
+        unselected.is_err(),
+        "an agent not selected for Proactivity must be rejected"
+    );
     // The same follow-up is rejected while pending (dedupe, no spam).
     let duplicate = call(
         &s,

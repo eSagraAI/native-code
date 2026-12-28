@@ -516,6 +516,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 return Err(format!("{key} must be text"));
             }
         }
+        if input
+            .get("title")
+            .and_then(Value::as_str)
+            .is_none_or(|title| title.trim().is_empty())
+        {
+            return Err("title must be a non-empty question or headline".into());
+        }
     }
     if action == "proactivity.clear"
         && !["pending", "history"]
