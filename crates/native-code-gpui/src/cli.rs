@@ -31,6 +31,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
         "connectors-mcp" => mcp(native_code_core::connectors_bridge::mcp_stdio),
         "connectors" => text_client(native_code_core::connectors_bridge::client(rest)),
         "webhooks" => text_client(native_code_core::webhooks_bridge::client(rest)),
+        "telegram" => text_client(native_code_core::telegram_bridge::client(rest)),
         "sandbox" => text_client(native_code_core::sandbox_bridge::client_auto(
             rest,
             &sandbox_root(),

@@ -318,6 +318,237 @@ fn webhooks_page_lists_registry_masks_secrets_and_creates_from_the_dialog(cx: &m
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn telegram_mock_base() -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let loop_stop = stop.clone();
+    let handle = std::thread::spawn(move || {
+        while !loop_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]);
+                    let method = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .and_then(|path| path.rsplit('/').next())
+                        .unwrap_or("");
+                    let result = match method {
+                        "getMe" => serde_json::json!({
+                            "id": 1,
+                            "is_bot": true,
+                            "first_name": "Test Bot",
+                            "username": "telegram_test_bot",
+                        }),
+                        "getWebhookInfo" => serde_json::json!({"url": ""}),
+                        _ => serde_json::json!(true),
+                    };
+                    let body = serde_json::json!({"ok": true, "result": result}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (format!("http://{addr}"), stop, handle)
+}
+
+#[gpui::test]
+fn telegram_page_guides_botfather_masks_token_and_lists_pairing_and_chats(cx: &mut TestAppContext) {
+    let (base, stop, join) = telegram_mock_base();
+    let dir = std::env::temp_dir().join(format!(
+        "nc-telegram-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secrets = std::sync::Arc::new(native_code_core::webhooks::MemorySecrets::new());
+    let service = std::sync::Arc::new(
+        native_code_core::telegram::TelegramService::open_with_base(
+            &dir.join("telegram.db"),
+            secrets,
+            &base,
+        )
+        .unwrap(),
+    );
+    let token = "123456789:TEST-token-abcdefghijklmnop";
+    service.connect("bot-1", token, false, 1_000).unwrap();
+    let code = service
+        .view("bot-1")
+        .unwrap()
+        .unwrap()
+        .pairing_code
+        .unwrap();
+    let update = serde_json::json!({
+        "update_id": 1,
+        "message": {
+            "message_id": 1,
+            "chat": {"id": 500, "type": "private"},
+            "from": {"id": 77, "is_bot": false, "first_name": "Ana", "username": "ana"},
+            "text": format!("/start {code}"),
+        }
+    });
+    let _ = service.route_update("bot-1", &update, 1_001).unwrap();
+    // Leave a fresh code visible after pairing.
+    service.regenerate_code("bot-1", 1_002).unwrap();
+    let bot = |id: &str, name: &str| BotSetting {
+        id: id.into(),
+        name: name.into(),
+        mascot: "ghost".into(),
+        color: 0x4f8ef7,
+        projects: Vec::new(),
+        show: false,
+        folders: false,
+        archived: false,
+        heartbeat_minutes: 0,
+        max_active_sessions: 6,
+    };
+    let context = SettingsContext {
+        bots: vec![bot("bot-1", "Aria"), bot("bot-2", "Bolt")],
+        telegram: Some(service.clone()),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(1500.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    SettingsView::new(Section::Telegram, Preferences::default(), context, cx)
+                })
+            },
+        )
+        .unwrap()
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-page-header",
+        "telegram-setup",
+        "settings-group-telegram-bots",
+        "telegram-bot-bot-1",
+        "telegram-bot-bot-2",
+        "telegram-connected-body-bot-1",
+        "telegram-pairing-code-bot-1",
+        "telegram-deep-link-bot-1",
+        "telegram-chat-bot-1-500",
+        "telegram-unlink-bot-1-500",
+        "telegram-disconnect-bot-1",
+        "telegram-connect-body-bot-2",
+        "settings-telegram-token-bot-2",
+        "telegram-connect-bot-2",
+        "telegram-open-botfather",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered"
+        );
+    }
+    window
+        .update(visual, |view, _, cx| {
+            // Views never leak the token, and the token field is masked.
+            assert!(
+                !serde_json::to_string(&service.views().unwrap())
+                    .unwrap()
+                    .contains(token)
+            );
+            let field = view
+                .fields
+                .get("telegram-token-bot-2")
+                .expect("token field for the unconnected Bot")
+                .read(cx);
+            assert!(field.is_secret(), "token input must be masked");
+        })
+        .unwrap();
+    // Connect the second Bot through the real page + mock Bot API.
+    window
+        .update(visual, |view, _, cx| {
+            if let Some(input) = view.fields.get("telegram-token-bot-2") {
+                input.update(cx, |input, cx| input.set_text(token.to_string(), cx));
+            }
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click_selector(visual, "telegram-connect-bot-2");
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, cx| {
+            let connected = view
+                .telegram
+                .views
+                .get("bot-2")
+                .expect("Bot-2 is connected after the mock getMe");
+            assert_eq!(connected.username.as_deref(), Some("telegram_test_bot"));
+            let emptied = view
+                .fields
+                .get("telegram-token-bot-2")
+                .expect("field kept for reuse")
+                .read(cx);
+            assert!(emptied.content.is_empty(), "token is cleared after connect");
+            assert!(emptied.is_secret());
+            assert!(
+                view.telegram
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(_, error)| !*error)
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("telegram-connected-body-bot-2")
+            .is_some()
+    );
+    // Disconnect asks for confirmation and Escape dismisses it without disconnecting.
+    click_selector(visual, "telegram-disconnect-bot-1");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.telegram.confirm_disconnect.as_deref(), Some("bot-1"));
+        })
+        .unwrap();
+    dismiss(window, visual);
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.telegram.confirm_disconnect.is_none());
+            assert!(service.connection("bot-1").unwrap().is_some());
+        })
+        .unwrap();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = join.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[gpui::test]
 fn long_skill_lists_only_build_the_rows_in_view(cx: &mut TestAppContext) {
     let window = window(Section::Skills, cx);

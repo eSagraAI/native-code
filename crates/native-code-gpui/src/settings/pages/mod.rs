@@ -20,6 +20,7 @@ mod proactivity;
 mod providers;
 mod sandbox;
 mod skills;
+mod telegram;
 mod usage;
 pub(crate) use mcp::McpState;
 pub(super) use skills::SkillsLibraryState;
@@ -41,6 +42,7 @@ pub(super) use mobile::MobileState;
 pub(crate) use proactivity::ProactivityState;
 pub(crate) use providers::CustomEnginesState;
 pub(crate) use sandbox::SandboxState;
+pub(crate) use telegram::TelegramState;
 pub(crate) use vault::VaultState;
 pub(crate) use web::WebState;
 pub(crate) use webhooks::WebhooksState;
@@ -92,6 +94,7 @@ impl SettingsView {
             Section::Inbox => self.inbox_page(cx),
             Section::Email => self.email_page(cx),
             Section::Webhooks => self.webhooks_page(window, cx),
+            Section::Telegram => self.telegram_page(window, cx),
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
         }

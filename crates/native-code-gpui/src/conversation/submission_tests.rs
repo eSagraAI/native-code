@@ -51,6 +51,7 @@ fn bot_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut 
                 thread: None,
                 mode: native_code_core::delivery::SendMode::Steer,
                 delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                telegram: None,
             };
             assert!(
                 !view.bot_dispatch(&message, cx),
@@ -126,6 +127,7 @@ fn bot_queue_mode_and_non_steerable_harness_keep_messages_queued_visible(cx: &mu
                 thread: None,
                 mode: SendMode::Queue,
                 delivery: DeliveryStatus::Queued,
+                telegram: None,
             };
             assert!(
                 !view.bot_dispatch(&base, cx),
@@ -579,6 +581,7 @@ fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut
                 thread: None,
                 mode: native_code_core::delivery::SendMode::Steer,
                 delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                telegram: None,
             };
             assert!(
                 view.bot_dispatch(&message, cx),

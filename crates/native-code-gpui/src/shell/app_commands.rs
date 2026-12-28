@@ -19,6 +19,7 @@ enum Effect {
     Archive(i64),
     Todos,
     Webhooks,
+    Telegram,
     Budgets,
 }
 impl Shell {
@@ -134,6 +135,10 @@ impl Shell {
                             this.sync_webhook_server(false, cx);
                             this.sync_settings(cx);
                         }
+                        Effect::Telegram => {
+                            this.sync_telegram_runtime(true, cx);
+                            this.sync_settings(cx);
+                        }
                         Effect::Budgets => this.budgets_changed(cx),
                     }
                     this.invalidate_chrome(cx);
@@ -195,6 +200,8 @@ impl Shell {
                     | "webhooks.list"
                     | "webhooks.read"
                     | "webhooks.deliveries"
+                    | "telegram.status"
+                    | "telegram.chats"
                     | "mcp.list"
                     | "mcp.test"
                     | "budgets.list"
@@ -721,6 +728,67 @@ impl Shell {
                 );
                 return;
             }
+            "telegram.status"
+            | "telegram.connect"
+            | "telegram.disconnect"
+            | "telegram.chats"
+            | "telegram.unlink_chat"
+            | "telegram.regenerate_code" => {
+                let Some(telegram_service) = native_code_core::telegram::global() else {
+                    self.finish_app_call(
+                        call,
+                        Err("Telegram is unavailable in this window.".into()),
+                        cx,
+                    );
+                    return;
+                };
+                let bot_ids: Vec<String> = self
+                    .bots
+                    .as_ref()
+                    .map(|bots| {
+                        bots.read(cx)
+                            .roster
+                            .bots
+                            .iter()
+                            .filter(|bot| !bot.archived)
+                            .filter(|bot| {
+                                bot.projects.iter().any(|path| {
+                                    native_code_core::files::path_key(path)
+                                        == native_code_core::files::path_key(&project)
+                                })
+                            })
+                            .map(|bot| bot.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let action_name = action.clone();
+                let input = input.clone();
+                let mutate = !matches!(action_name.as_str(), "telegram.status" | "telegram.chats");
+                self.app_background(
+                    call,
+                    move |_store| {
+                        let scope =
+                            native_code_core::telegram::tools::ToolScope::for_operator(bot_ids);
+                        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                        Ok((
+                            native_code_core::telegram::tools::action(
+                                &telegram_service,
+                                &action_name,
+                                &input,
+                                &scope,
+                                now,
+                            )?,
+                            if mutate {
+                                Effect::Telegram
+                            } else {
+                                Effect::None
+                            },
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             "webhooks.list"
             | "webhooks.read"
             | "webhooks.create"
@@ -1009,6 +1077,8 @@ fn mutating(action: &str) -> bool {
             | "webhooks.list"
             | "webhooks.read"
             | "webhooks.deliveries"
+            | "telegram.status"
+            | "telegram.chats"
             | "mcp.list"
             | "mcp.test"
             | "budgets.list"

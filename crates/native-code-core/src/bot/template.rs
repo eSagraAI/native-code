@@ -1559,6 +1559,7 @@ mod tests {
             thread: None,
             mode: crate::delivery::SendMode::Queue,
             delivery: crate::delivery::DeliveryStatus::Queued,
+            telegram: None,
         });
         files::save(
             root,

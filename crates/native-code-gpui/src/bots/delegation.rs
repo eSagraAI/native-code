@@ -302,6 +302,7 @@ impl Bots {
             thread: stored_thread(&target_thread),
             mode,
             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: None,
         };
         if let Some(bot) = self.roster.get_mut(caller_id) {
             bot.delegations.push(Delegation {
@@ -800,6 +801,7 @@ impl Bots {
                         thread: stored_thread(&reply_thread),
                         mode: native_code_core::delivery::SendMode::Queue,
                         delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                        telegram: None,
                     });
                 }
             }

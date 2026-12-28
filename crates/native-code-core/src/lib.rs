@@ -61,6 +61,8 @@ pub mod session_groups;
 pub mod session_plan;
 pub mod session_title;
 pub mod store;
+pub mod telegram;
+pub mod telegram_bridge;
 pub mod theme_file;
 pub mod time;
 pub mod todos;

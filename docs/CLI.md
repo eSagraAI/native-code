@@ -44,6 +44,15 @@ native-code inbox answer <item-id> <text> | --answers JSON [--json] [--grant PAT
 `native-code bot-desktop …` gestiona los escritorios de los Bots hablando con
 Docker, sin necesitar la app abierta: ver [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md#cli).
 
+`native-code telegram docs` imprime la guía de Telegram por Bot (configuración
+con @BotFather, seguridad, comandos, arquitectura y límites). Dentro de un
+turno, `native-code telegram status|connect|disconnect|chats|unlink_chat|regenerate_code --json '{...}'`
+reenvía a las acciones `telegram.*` de la capability de app, igual que
+`native-code app telegram.<acción>`. Un Bot solo gestiona su propia conexión;
+Operator administra las de los Bots no archivados de su proyecto. Ninguna
+acción devuelve el token, que vive solo en el Vault. Detalle en
+[`TELEGRAM.md`](TELEGRAM.md).
+
 Todos los comandos aceptan `--help` / `-h` (imprime la ayuda y sale con 0 sin
 conectarse a la app). `--grant PATH` equivale a `NATIVE_CODE_MCP_GRANT`; sin
 ruta explícita se prueba el mismo orden de candidatos que en

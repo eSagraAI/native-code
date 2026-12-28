@@ -79,6 +79,20 @@ Campos relevantes de `Bot`:
   `bots.create`/`bots.update`, se edita en el perfil y se muestra bajo el
   nombre en la cabecera del chat, la tarjeta del rail y el saludo vacío.
 
+### Telegram por Bot
+
+Cada Bot puede vincular su propio bot de Telegram creado con @BotFather desde
+**Settings → Telegram** (o con `telegram.connect`): token enmascarado validado
+con `getMe`, estado del runner (long polling en segundo plano), código de
+emparejamiento de un solo uso + deep link `https://t.me/<username>?start=<code>`
+(alternativa `/start <code>` o `/pair <code>`), lista de chats vinculados con
+desvincular y desconexión que para el runner, borra los chats y elimina el
+secreto del Vault. El perfil del Bot muestra `@username` y estado de la
+conexión. Los mensajes normales de chats emparejados entran al hilo vinculado
+(`main` por defecto; `/new` crea y vincula un hilo nuevo) con cola/steering,
+permisos, presupuesto y modo de ejecución del Bot; `/status` resume conexión e
+hilo y `/stop` detiene el turno. Guía completa: [`TELEGRAM.md`](TELEGRAM.md).
+
 ## Hilos de conversación y carpetas
 
 - **Modelo**: cada Bot puede tener hasta 200 hilos (títulos de hasta 60
@@ -242,6 +256,7 @@ Acciones disponibles:
 - `habits.list/add/update/run/remove`
 - `automations.list/read/create/update/pause/resume/run/delete/undo`
 - `webhooks.list/read/create/update/delete/rotate_secret/test/deliveries` (webhooks entrantes con scoping por Bot/eventos; nunca devuelven secretos; `native-code webhooks docs` tiene la guía con `curl` y verificación HMAC en Python/Node)
+- `telegram.status/connect/disconnect/chats/unlink_chat/regenerate_code` (bot de Telegram propio por Bot con @BotFather; el token vive solo en el Vault y nunca se devuelve; scoping propio del Bot u Operator sobre los Bots de su proyecto; `native-code telegram docs` tiene la guía completa, ver [`TELEGRAM.md`](TELEGRAM.md))
 - `chat.note {text, kind?: "progress"}` (nota breve de progreso en el turno en curso), `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `bots.list {includeArchived?}`, `bots.read {id}`, `bots.create`, `bots.update` (incluye `proactivity`, `notesPerTurn`, `quietHours`), `bots.archive`, `bots.restore`
 - `bots.send {id|name, text, threadId?, botThread?, mode?}`: envía un mensaje visible a otro Bot como delegación; `botThread` elige su hilo por id o título; `mode` (`queue` por defecto, `steer` o `auto`) decide si intenta unirse al turno activo o espera
@@ -284,6 +299,17 @@ Notas de seguridad y alcance:
   solo en el Vault y nunca se devuelven a un agente (se copian desde Settings →
   Webhooks). Los payloads de webhooks llegan al Bot y a las automatizaciones
   envueltos como datos no confiables.
+- `telegram.*` solo gestiona la conexión Telegram del propio Bot (un Bot no
+  puede leer ni tocar la de otro); un hilo Operator administra las de los Bots
+  no archivados de su proyecto. El token se guarda en el Vault (tag `telegram`)
+  y nunca se devuelve en vistas, acciones, errores o logs. Solo los chats de
+  Telegram emparejados con un código de un solo uso ejecutan turnos; los
+  desconocidos reciben una respuesta neutra. Cada mensaje entrante deja una
+  tarjeta `telegram` en el hilo del Bot y se envuelve como datos externos no
+  confiables; la respuesta vuelve solo al chat que originó el turno, troceada
+  a 4096 caracteres. Un Bot archivado no procesa Telegram y su runner se para.
+  Detalle, comandos (`/start`, `/help`, `/new`, `/status`, `/stop`), límites y
+  configuración en [`TELEGRAM.md`](TELEGRAM.md).
 
 ## Orquestación multi-hilo y notificaciones
 

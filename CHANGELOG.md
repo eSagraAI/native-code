@@ -9,6 +9,26 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Telegram por Bot con @BotFather** ([`docs/TELEGRAM.md`](docs/TELEGRAM.md),
+  [`docs/BOTS.md`](docs/BOTS.md)): cada Bot puede vincular su propio bot de
+  Telegram desde **Settings → Telegram** con token enmascarado validado con
+  `getMe`, guardado solo en el Vault cifrado (tag `telegram`), nunca en
+  SQLite, logs, errores, transcripts ni acciones. Long polling por conexión
+  (`getUpdates` con offset y dedupe persistidos en
+  `<datos>/telegram/telegram.db`), manejo de 401/409 (`deleteWebhook` solo con
+  consentimiento), 429 `retry_after` y backoff de red; el runner arranca con
+  la app, se reconcilia al cambiar conexiones o archivar Bots y se para al
+  salir/desconectar. Emparejamiento con código de un solo uso y deep link
+  `https://t.me/<username>?start=<code>` (`/start <code>` / `/pair <code>`);
+  chats desconocidos se rechazan en backend con respuesta neutra; lista de
+  chats vinculados y desvincular. Comandos `/start`, `/help`, `/new` (nuevo
+  hilo), `/status` y `/stop`. El texto normal entra al hilo del Bot como turno
+  interno con tarjeta `telegram` visible y envoltorio de datos no confiables;
+  la respuesta del Bot vuelve solo al chat que originó el turno, troceada a
+  4096 caracteres (las respuestas de la UI no se reenvían). Acciones
+  `telegram.status/connect/disconnect/chats/unlink_chat/regenerate_code` con
+  scoping Bot/Operator, CLI `native-code telegram docs|<acción>` y estado de
+  conexión en el perfil del Bot.
 - **Proactividad seleccionable con líder, seguimiento y avisos**
   ([`docs/PROACTIVITY.md`](docs/PROACTIVITY.md),
   [`docs/BOTS.md`](docs/BOTS.md)): nueva página **Settings → Proactivity** con

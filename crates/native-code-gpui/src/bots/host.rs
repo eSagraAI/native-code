@@ -30,6 +30,7 @@ pub(super) enum Effect {
         launch: Option<Box<DueAutomationRun>>,
     },
     Webhooks,
+    Telegram,
 }
 pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usize {
     v.get(key)
@@ -547,6 +548,12 @@ impl Bots {
                         Effect::Webhooks => {
                             let _ = this.owner.update(cx, |owner, cx| {
                                 owner.sync_webhook_server(false, cx);
+                            });
+                        }
+                        Effect::Telegram => {
+                            let _ = this.owner.update(cx, |owner, cx| {
+                                owner.sync_telegram_runtime(true, cx);
+                                owner.sync_settings(cx);
                             });
                         }
                         Effect::Automation { card, launch } => {
@@ -2258,6 +2265,48 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                         _=>unreachable!(),
                     };Ok((value,if todos_mutation {Effect::Todos}else{Effect::None}))
                 },cx);
+                return;
+            }
+            "telegram.status"
+            | "telegram.connect"
+            | "telegram.disconnect"
+            | "telegram.chats"
+            | "telegram.unlink_chat"
+            | "telegram.regenerate_code" => {
+                let Some(telegram_service) = native_code_core::telegram::global() else {
+                    self.finish_call(
+                        call,
+                        Err("Telegram is unavailable in this window.".into()),
+                        cx,
+                    );
+                    return;
+                };
+                let action_name = action.clone();
+                let input = input.clone();
+                let scope = native_code_core::telegram::tools::ToolScope::for_bot(&bot.id);
+                let mutate = !matches!(action_name.as_str(), "telegram.status" | "telegram.chats");
+                self.call_work(
+                    call,
+                    target,
+                    move |_store| {
+                        let value = native_code_core::telegram::tools::action(
+                            &telegram_service,
+                            &action_name,
+                            &input,
+                            &scope,
+                            now_ms().min(i64::MAX as u64) as i64,
+                        )?;
+                        Ok((
+                            value,
+                            if mutate {
+                                Effect::Telegram
+                            } else {
+                                Effect::None
+                            },
+                        ))
+                    },
+                    cx,
+                );
                 return;
             }
             "webhooks.list"
