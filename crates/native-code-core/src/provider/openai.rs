@@ -46,7 +46,7 @@ fn read_response_text(response: ureq::Response, limit: usize) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-fn request_body(engine: &crate::engines::Engine, request: &Request, model: &str) -> Value {
+fn request_system(engine: &crate::engines::Engine, request: &Request) -> String {
     let mut system = format!(
         "You are the assistant behind the custom OpenAI-compatible engine \"{}\" in Native Code. Working directory: {}. Answer the user directly. Do not claim to execute commands, edit files or call tools: this transport is text-only and has no tool or MCP access.",
         engine.name,
@@ -63,6 +63,10 @@ fn request_body(engine: &crate::engines::Engine, request: &Request, model: &str)
             system.push_str(&control.instructions);
         }
     }
+    system
+}
+
+fn request_user(request: &Request) -> String {
     let mut user = request.prompt.clone();
     if !request.settings.attachments.is_empty() {
         let names: Vec<String> = request
@@ -74,20 +78,81 @@ fn request_body(engine: &crate::engines::Engine, request: &Request, model: &str)
         user.push_str("\n\nAttached files (described by path only on this transport):\n- ");
         user.push_str(&names.join("\n- "));
     }
+    user
+}
+
+fn history_message(message: &crate::agent::ChatMessage) -> Option<Value> {
+    let role = match message.role.as_str() {
+        "user" | "assistant" => message.role.as_str(),
+        _ => return None,
+    };
+    if message.content.trim().is_empty() {
+        return None;
+    }
+    Some(json!({"role": role, "content": message.content}))
+}
+
+fn request_payload(model: &str, system: &Value, history: &[Value], user: &Value) -> Value {
+    let mut messages = Vec::with_capacity(history.len() + 2);
+    messages.push(system.clone());
+    messages.extend_from_slice(history);
+    messages.push(user.clone());
     json!({
         "model": model,
         "stream": true,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ]
+        "messages": messages
     })
+}
+
+fn build_body(
+    name: &str,
+    model: &str,
+    system: Value,
+    user: Value,
+    history: &[Value],
+) -> Result<String, String> {
+    let base = serde_json::to_string(&request_payload(model, &system, &[], &user))
+        .map_err(|error| error.to_string())?;
+    if base.len() > REQUEST_BODY_LIMIT {
+        return Err(format!(
+            "{name}: the request exceeded the {} KiB limit for this transport.",
+            REQUEST_BODY_LIMIT / 1024
+        ));
+    }
+    let mut budget = REQUEST_BODY_LIMIT - base.len();
+    let mut start = history.len();
+    while start > 0 {
+        let cost = serde_json::to_string(&history[start - 1])
+            .map_err(|error| error.to_string())?
+            .len()
+            + 1;
+        if cost > budget {
+            break;
+        }
+        budget -= cost;
+        start -= 1;
+    }
+    let mut payload = request_payload(model, &system, &history[start..], &user);
+    let mut serialized = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
+    while serialized.len() > REQUEST_BODY_LIMIT && start < history.len() {
+        start += 1;
+        payload = request_payload(model, &system, &history[start..], &user);
+        serialized = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
+    }
+    if serialized.len() > REQUEST_BODY_LIMIT {
+        return Err(format!(
+            "{name}: the request exceeded the {} KiB limit for this transport.",
+            REQUEST_BODY_LIMIT / 1024
+        ));
+    }
+    Ok(serialized)
 }
 
 fn spawn_stream(
     engine: crate::engines::Engine,
     body: String,
     bearer: Option<zeroize::Zeroizing<String>>,
+    headers: Vec<(String, zeroize::Zeroizing<String>)>,
 ) -> std_mpsc::Receiver<Wire> {
     let (tx, rx) = std_mpsc::channel();
     let name = engine.name.clone();
@@ -106,6 +171,9 @@ fn spawn_stream(
             .set("Accept", "text/event-stream");
         if let Some(key) = bearer.as_ref() {
             call = call.set("Authorization", &format!("Bearer {}", key.as_str()));
+        }
+        for (name, value) in &headers {
+            call = call.set(name, value.as_str());
         }
         match call.send_string(&body) {
             Ok(response) => {
@@ -261,15 +329,17 @@ pub(super) fn run(
         .or_else(|| engine.model.clone())
         .ok_or_else(|| format!("Engine \"{name}\" has no model configured."))?;
     let bearer = engine.api_key()?;
-    let payload = request_body(&engine, &request, &model);
-    let body = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
-    if body.len() > REQUEST_BODY_LIMIT {
-        return Err(format!(
-            "{name}: the request exceeded the {} KiB limit for this transport.",
-            REQUEST_BODY_LIMIT / 1024
-        ));
-    }
-    let rx = spawn_stream(engine, body, bearer);
+    let headers = engine.resolved_headers()?;
+    let system = json!({"role": "system", "content": request_system(&engine, &request)});
+    let user = json!({"role": "user", "content": request_user(&request)});
+    let history: Vec<Value> = request
+        .settings
+        .history
+        .iter()
+        .filter_map(history_message)
+        .collect();
+    let body = build_body(&name, &model, system, user, &history)?;
+    let rx = spawn_stream(engine, body, bearer, headers);
     let mut began = false;
     let mut delivered = false;
     let mut finished = false;
@@ -418,7 +488,7 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::Settings;
+    use crate::agent::{ChatMessage, Settings};
     use crate::engines::{Engine, EngineType};
     use std::collections::BTreeMap;
     use std::io::Write;
@@ -435,6 +505,7 @@ mod tests {
             base_url: Some(base_url),
             model: Some("mock-model".into()),
             api_key_ref: None,
+            headers: BTreeMap::new(),
         }
     }
 
@@ -580,6 +651,111 @@ mod tests {
         assert!(error.contains("HTTP 400"));
         assert!(error.contains("Invalid model"));
         assert!(!error.contains("Authorization"));
+    }
+
+    #[test]
+    fn sends_custom_headers_and_full_multiturn_history_in_order() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let (base, server) = serve_once(response);
+        let mut engine = engine(base);
+        engine
+            .headers
+            .insert("X-CE-Free-Only".into(), "true".into());
+        engine
+            .headers
+            .insert("X-CE-Pin-Offer".into(), "offer-42".into());
+        let mut req = request(engine);
+        req.prompt = "Current question".into();
+        req.settings.history = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "First question".into(),
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "First answer".into(),
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "Second question".into(),
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "Second answer".into(),
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: "ignored tool row".into(),
+            },
+        ];
+        let mut events = Vec::new();
+        run(req, Arc::new(AtomicBool::new(false)), None, |batch| {
+            events.extend(batch);
+            Ok(())
+        })
+        .unwrap();
+        let request_text = server.join().unwrap();
+        let lower = request_text.to_ascii_lowercase();
+        assert!(lower.contains("x-ce-free-only: true"));
+        assert!(lower.contains("x-ce-pin-offer: offer-42"));
+        let payload: Value = serde_json::from_str(
+            request_text
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body)
+                .unwrap(),
+        )
+        .unwrap();
+        let messages = payload["messages"].as_array().unwrap();
+        let pairs: Vec<_> = messages
+            .iter()
+            .map(|message| {
+                (
+                    message["role"].as_str().unwrap(),
+                    message["content"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pairs.iter().map(|(role, _)| *role).collect::<Vec<_>>(),
+            vec!["system", "user", "assistant", "user", "assistant", "user"]
+        );
+        assert!(pairs[0].1.contains("Mock OpenAI"));
+        assert_eq!(pairs[1].1, "First question");
+        assert_eq!(pairs[2].1, "First answer");
+        assert_eq!(pairs[3].1, "Second question");
+        assert_eq!(pairs[4].1, "Second answer");
+        assert_eq!(pairs[5].1, "Current question");
+        assert!(events.contains(&Event::Text("OK".into())));
+    }
+
+    #[test]
+    fn history_trims_oldest_turns_when_the_request_exceeds_its_limit() {
+        let system = json!({"role": "system", "content": "system"});
+        let user = json!({"role": "user", "content": "now"});
+        let old = json!({"role": "user", "content": "a".repeat(300_000)});
+        let middle = json!({"role": "assistant", "content": "b".repeat(300_000)});
+        let recent = json!({"role": "user", "content": "recent"});
+        let history = vec![old, middle, recent];
+        let body = build_body("Mock", "mock-model", system, user, &history).unwrap();
+        assert!(body.len() <= REQUEST_BODY_LIMIT);
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        let contents: Vec<_> = payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(contents[0], "system");
+        assert!(!contents.iter().any(|content| content.starts_with("aa")));
+        assert!(contents.iter().any(|content| content.starts_with("bb")));
+        assert!(contents.contains(&"recent"));
+        assert_eq!(contents.last(), Some(&"now"));
     }
 
     #[test]

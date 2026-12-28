@@ -38,6 +38,7 @@ pub(crate) struct EngineForm {
     pub base_url: String,
     pub model: String,
     pub api_key_ref: String,
+    pub headers: String,
 }
 
 fn quote_arg(arg: &str) -> String {
@@ -75,6 +76,7 @@ impl EngineForm {
             base_url: engine.base_url.clone().unwrap_or_default(),
             model: engine.model.clone().unwrap_or_default(),
             api_key_ref: engine.api_key_ref.clone().unwrap_or_default(),
+            headers: engines::header_pairs_text(&engine.headers),
         }
     }
 
@@ -104,6 +106,11 @@ impl EngineForm {
         } else {
             BTreeMap::new()
         };
+        let headers = if self.kind == EngineType::OpenAi {
+            engines::parse_header_pairs(&self.headers)?
+        } else {
+            BTreeMap::new()
+        };
         let engine = Engine {
             id: self.id.trim().to_owned(),
             name: self.name.trim().to_owned(),
@@ -122,6 +129,7 @@ impl EngineForm {
             api_key_ref: (self.kind == EngineType::OpenAi)
                 .then(|| optional(&self.api_key_ref))
                 .flatten(),
+            headers,
         };
         engine.validate()?;
         Ok(engine)
@@ -151,6 +159,7 @@ fn engine_field_spec(key: &str) -> (&'static str, &'static str) {
         "engine-env" => ("Environment", "KEY=value; TOKEN=vault:my-token"),
         "engine-base-url" => ("Base URL", "http://127.0.0.1:11434/v1"),
         "engine-model" => ("Model", "qwen2.5-coder"),
+        "engine-headers" => ("Headers", "X-CE-Free-Only=true; X-Gateway-Key=vault:my-key"),
         "engine-api-key" => ("API key", "vault:my-key"),
         _ => ("Value", "Value"),
     }
@@ -163,6 +172,9 @@ fn engine_field_help(key: &str) -> Option<&'static str> {
         "engine-command" => "A command on your PATH or the full path of a program.",
         "engine-args" => "Separated by spaces. Quote the ones that contain spaces.",
         "engine-env" => "Separated by semicolons. For secrets use vault:<entry>.",
+        "engine-headers" => {
+            "Separated by semicolons as Name=value. Secrets must use vault:<entry>."
+        }
         "engine-api-key" => "The name of a Vault entry. Keys written out are rejected.",
         _ => return None,
     })
@@ -219,6 +231,7 @@ impl SettingsView {
             ("engine-env", form.env.clone()),
             ("engine-base-url", form.base_url.clone()),
             ("engine-model", form.model.clone()),
+            ("engine-headers", form.headers.clone()),
             ("engine-api-key", form.api_key_ref.clone()),
         ];
         for (key, value) in values {
@@ -235,6 +248,7 @@ impl SettingsView {
         form.env = self.engine_text("engine-env", cx).trim().to_owned();
         form.base_url = self.engine_text("engine-base-url", cx).trim().to_owned();
         form.model = self.engine_text("engine-model", cx).trim().to_owned();
+        form.headers = self.engine_text("engine-headers", cx).trim().to_owned();
         form.api_key_ref = self.engine_text("engine-api-key", cx).trim().to_owned();
         form
     }
@@ -518,6 +532,7 @@ impl SettingsView {
             base_url: Some(server.base_url.clone()),
             model: Some(model),
             api_key_ref: None,
+            headers: BTreeMap::new(),
         };
         if let Err(error) = engine.validate() {
             self.engines.load_error = Some(error);
@@ -823,6 +838,7 @@ impl SettingsView {
                 "engine-id",
                 "engine-base-url",
                 "engine-model",
+                "engine-headers",
                 "engine-api-key",
             ]
         };
@@ -1611,6 +1627,7 @@ mod engine_form_tests {
                 base_url: None,
                 model: None,
                 api_key_ref: None,
+                headers: BTreeMap::new(),
             }],
         )
         .unwrap();
@@ -1686,13 +1703,16 @@ mod engine_form_tests {
             base_url: "ignored".into(),
             model: "ignored".into(),
             api_key_ref: "ignored".into(),
+            headers: "X-Should-Be-Dropped=1".into(),
         };
         let engine = form.to_engine().unwrap();
         assert_eq!(engine.kind, EngineType::Acp);
         assert_eq!(engine.args, vec!["--stdio", "--label", "two words"]);
         assert_eq!(engine.env["MISTRAL_HOME"], "/work");
         assert_eq!(engine.env["MISTRAL_API_KEY"], "vault:vibe-key");
-        assert!(engine.base_url.is_none() && engine.api_key_ref.is_none());
+        assert!(
+            engine.base_url.is_none() && engine.api_key_ref.is_none() && engine.headers.is_empty()
+        );
         let round_trip = EngineForm::from_engine(&engine);
         assert_eq!(round_trip.to_engine().unwrap(), engine);
     }
@@ -1720,5 +1740,35 @@ mod engine_form_tests {
         assert!(engine.args.is_empty());
         assert!(engine.env.is_empty());
         assert_eq!(engine.api_key_ref.as_deref(), Some("vault:local-llm"));
+    }
+
+    #[test]
+    fn form_round_trips_custom_headers_with_vault_references() {
+        let form = EngineForm {
+            id: "gateway".into(),
+            name: "Gateway".into(),
+            kind: EngineType::OpenAi,
+            base_url: "https://api.example.invalid/v1".into(),
+            model: "free-model".into(),
+            headers: "X-CE-Free-Only=true; X-Gateway-Key=vault:gw-key".into(),
+            ..Default::default()
+        };
+        let engine = form.to_engine().unwrap();
+        assert_eq!(engine.headers["X-CE-Free-Only"], "true");
+        assert_eq!(engine.headers["X-Gateway-Key"], "vault:gw-key");
+        let round_trip = EngineForm::from_engine(&engine);
+        assert_eq!(
+            round_trip.headers,
+            "X-CE-Free-Only=true; X-Gateway-Key=vault:gw-key"
+        );
+        assert_eq!(round_trip.to_engine().unwrap(), engine);
+
+        let leak = EngineForm {
+            headers: "X-Gateway-Key=sk-literal-secret".into(),
+            ..form
+        };
+        let error = leak.to_engine().unwrap_err();
+        assert!(error.contains("vault:"));
+        assert!(!error.contains("sk-literal-secret"));
     }
 }

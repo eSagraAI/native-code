@@ -69,7 +69,53 @@ pub struct Transcript {
     pub rows: Vec<Row>,
 }
 
+/// Upper bound for structured chat history sent to stateless engines; older
+/// turns are dropped from the request, never truncated mid-message.
+pub const CHAT_HISTORY_BYTES: usize = 256 * 1024;
+
 impl Transcript {
+    /// Prior conversation turns for a stateless OpenAI-compatible transport:
+    /// `user`/`assistant` rows before `end`, oldest first, coalescing transcript
+    /// chunks and skipping tool, reasoning and notice cards. Keeps the newest
+    /// complete turns that fit in [`CHAT_HISTORY_BYTES`].
+    pub fn chat_history(&self, end: usize) -> Vec<crate::agent::ChatMessage> {
+        let end = end.min(self.rows.len());
+        let mut collected: Vec<crate::agent::ChatMessage> = Vec::new();
+        for row in &self.rows[..end] {
+            let role = match row.role.as_str() {
+                "user" | "bot-system" => "user",
+                "assistant" => "assistant",
+                _ => continue,
+            };
+            if row.first || collected.last().is_none_or(|last| last.role != role) {
+                collected.push(crate::agent::ChatMessage {
+                    role: role.into(),
+                    content: String::new(),
+                });
+            }
+            collected
+                .last_mut()
+                .expect("pushed above")
+                .content
+                .push_str(&row.text);
+        }
+        let mut kept = Vec::new();
+        let mut bytes = 0usize;
+        for message in collected
+            .into_iter()
+            .filter(|message| !message.content.trim().is_empty())
+            .rev()
+        {
+            if bytes + message.content.len() > CHAT_HISTORY_BYTES {
+                break;
+            }
+            bytes += message.content.len();
+            kept.push(message);
+        }
+        kept.reverse();
+        kept
+    }
+
     pub fn begin(&mut self, role: &str) -> usize {
         let ix = self.rows.len();
         self.rows.push(Row {
@@ -202,6 +248,88 @@ mod tests {
         assert_eq!(snapshot_remainder("Hello world", "Hello"), "");
         assert_eq!(snapshot_remainder("Hello", "Hello"), "");
     }
+    #[test]
+    fn chat_history_maps_internal_rows_to_ordered_user_assistant_turns() {
+        let mut transcript = Transcript::default();
+        let user = transcript.begin("bot-system");
+        transcript.rows[user].text = "Prior prompt".into();
+        transcript.rows.push(Row {
+            role: "assistant".into(),
+            text: "Partial ".into(),
+            first: true,
+            sent_at: None,
+        });
+        transcript.rows.push(Row {
+            role: "reasoning".into(),
+            text: "hidden reasoning".into(),
+            first: true,
+            sent_at: None,
+        });
+        transcript.rows.push(Row {
+            role: "tool".into(),
+            text: "{}".into(),
+            first: true,
+            sent_at: None,
+        });
+        transcript.rows.push(Row {
+            role: "assistant".into(),
+            text: "answer".into(),
+            first: false,
+            sent_at: None,
+        });
+        transcript.rows.push(Row {
+            role: "assistant".into(),
+            text: "   ".into(),
+            first: true,
+            sent_at: None,
+        });
+        transcript.rows.push(Row {
+            role: "user".into(),
+            text: "Next prompt".into(),
+            first: true,
+            sent_at: None,
+        });
+        let history = transcript.chat_history(transcript.rows.len());
+        assert_eq!(history.len(), 3);
+        assert_eq!(
+            history
+                .iter()
+                .map(|message| (message.role.as_str(), message.content.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("user", "Prior prompt"),
+                ("assistant", "Partial answer"),
+                ("user", "Next prompt"),
+            ]
+        );
+        let before_next = transcript.chat_history(transcript.rows.len() - 1);
+        assert_eq!(before_next.len(), 2);
+        assert_eq!(before_next[1].content, "Partial answer");
+        assert!(transcript.chat_history(0).is_empty());
+    }
+
+    #[test]
+    fn chat_history_drops_oldest_complete_turns_over_the_byte_budget() {
+        let mut transcript = Transcript::default();
+        for index in 0..4 {
+            transcript.begin("user");
+            transcript.append(&format!("{index}:{}", "x".repeat(100_000)));
+            transcript.begin("assistant");
+            transcript.append(&format!("{index}:{}", "y".repeat(100_000)));
+        }
+        let history = transcript.chat_history(transcript.rows.len());
+        assert!(!history.is_empty());
+        assert!(history.iter().map(|m| m.content.len()).sum::<usize>() <= CHAT_HISTORY_BYTES);
+        assert_eq!(
+            history.last().unwrap().content,
+            format!("3:{}", "y".repeat(100_000))
+        );
+        assert!(history
+            .iter()
+            .all(|message| !message.content.starts_with("0:")));
+        assert!(history.windows(2).all(|pair| pair[0].role != pair[1].role));
+    }
+
     #[test]
     fn idle_compaction_markers_are_provider_bookkeeping_not_notices() {
         assert!(hidden_marker("idle-compaction-marker"));

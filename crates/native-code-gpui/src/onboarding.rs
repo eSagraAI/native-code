@@ -2,23 +2,28 @@
 //! connecting apps and starting a first thread or Bot. It never shows when the
 //! store marks it done or when there is prior usage/preferences.
 use crate::{
+    input::Input,
     modal,
     primitives::{action_button, focus_ring},
     provider_runtimes::{self, InstallMessage, RuntimePhase},
-    settings::Preferences,
+    settings::{
+        Preferences,
+        widgets::{field, form, form_actions, labelled},
+    },
     theme::*,
 };
 use gpui::{
-    AnyElement, Context, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton, Role,
-    SharedString, Task, Window, div, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    MouseButton, Role, SharedString, Task, Window, div, prelude::*, px,
 };
 use native_code_core::{
     accounts::Profile,
     catalog,
+    engines::{self, Engine, EngineType, LOCAL_PROBE_TIMEOUT, LocalServer},
     provider::{self, Kind, RuntimeSource},
     runtimes::{self as cli_runtimes, Entry, UpdateCache},
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::BTreeMap, collections::HashMap, path::PathBuf};
 
 /// Store setting written once onboarding is skipped, completed or leads to a
 /// destination. Its presence is the single source of truth across launches.
@@ -92,9 +97,19 @@ enum ModelsState {
     Error,
 }
 
+struct FreeApiForm {
+    name: Entity<Input>,
+    id: Entity<Input>,
+    base_url: Entity<Input>,
+    model: Entity<Input>,
+    headers: Entity<Input>,
+    key_input: Entity<Input>,
+    error: Option<String>,
+}
+
 pub(crate) struct Onboarding {
     step: Step,
-    provider: Kind,
+    provider: String,
     model: Option<String>,
     models: Vec<ModelOption>,
     models_state: ModelsState,
@@ -104,6 +119,12 @@ pub(crate) struct Onboarding {
     preferences: Preferences,
     cwd: String,
     runtime_data_dir: Option<PathBuf>,
+    engines: Vec<Engine>,
+    engines_error: Option<String>,
+    local_servers: Vec<LocalServer>,
+    local_scanning: bool,
+    _local_task: Option<Task<()>>,
+    free_form: Option<FreeApiForm>,
     runtimes: HashMap<Kind, provider::ProviderRuntimeStatus>,
     runtime_phases: HashMap<Kind, RuntimePhase>,
     runtime_updates: UpdateCache,
@@ -122,18 +143,29 @@ impl Focusable for Onboarding {
     }
 }
 
-fn initial_provider(preferences: &Preferences) -> Kind {
+fn engine_by_harness<'a>(engines: &'a [Engine], harness: &str) -> Option<&'a Engine> {
+    engines.iter().find(|engine| engine.harness() == harness)
+}
+
+fn selectable_provider(engines: &[Engine], id: &str) -> bool {
+    Kind::parse(id).is_some() || engine_by_harness(engines, id).is_some()
+}
+
+fn initial_provider(preferences: &Preferences, engines: &[Engine]) -> String {
     preferences
         .default_provider
         .as_deref()
-        .and_then(Kind::parse)
+        .filter(|id| selectable_provider(engines, id))
+        .map(str::to_owned)
         .or_else(|| {
             preferences
                 .recent_models
-                .first()
-                .and_then(|choice| Kind::parse(&choice.provider))
+                .iter()
+                .map(|choice| choice.provider.as_str())
+                .find(|id| selectable_provider(engines, id))
+                .map(str::to_owned)
         })
-        .unwrap_or(Kind::Codex)
+        .unwrap_or_else(|| Kind::Codex.id().to_owned())
 }
 
 fn selected_account(kind: Kind, cwd: &str, cx: &gpui::App) -> Profile {
@@ -149,9 +181,25 @@ impl Onboarding {
         runtime_data_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let provider = initial_provider(&preferences);
-        let model = preferences.default_models.get(provider.id()).cloned();
-        let models = model_options(&preferences, provider, &cwd, 12, cx);
+        let (engines, engines_error) = match runtime_data_dir
+            .as_deref()
+            .map(engines::load_at)
+            .unwrap_or_else(engines::catalog)
+        {
+            Ok(list) => (list, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let provider = initial_provider(&preferences, &engines);
+        let model = preferences
+            .default_models
+            .get(&provider)
+            .cloned()
+            .or_else(|| {
+                engine_by_harness(&engines, &provider)
+                    .filter(|engine| engine.kind == EngineType::OpenAi)
+                    .and_then(|engine| engine.model.clone())
+            });
+        let models = model_options(&preferences, &provider, &engines, &cwd, 12, cx);
         let mut this = Self {
             step: Step::Provider,
             provider,
@@ -164,6 +212,12 @@ impl Onboarding {
             preferences,
             cwd,
             runtime_data_dir,
+            engines,
+            engines_error,
+            local_servers: Vec::new(),
+            local_scanning: false,
+            _local_task: None,
+            free_form: None,
             runtimes: HashMap::new(),
             runtime_phases: HashMap::new(),
             runtime_updates: UpdateCache::default(),
@@ -177,6 +231,7 @@ impl Onboarding {
         if !cx.is_test() && this.runtime_data_dir.is_some() {
             this.refresh_runtimes(cx);
             this.check_runtime_updates(false, cx);
+            this.scan_local_servers(cx);
         }
         this
     }
@@ -280,7 +335,7 @@ impl Onboarding {
                     status.managed = Some(installed);
                     status.update_available = update_available;
                     cx.emit(Event::ProviderInstalled(kind));
-                    if this.provider == kind && this.models_state != ModelsState::Loading {
+                    if this.provider == kind.id() && this.models_state != ModelsState::Loading {
                         this.load_models(cx);
                     }
                 }
@@ -306,24 +361,59 @@ impl Onboarding {
         }
     }
 
-    fn select_provider(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if self.provider == kind {
+    fn scan_local_servers(&mut self, cx: &mut Context<Self>) {
+        if self.local_scanning {
             return;
         }
-        self.provider = kind;
-        self.preferences.default_provider = Some(kind.id().into());
-        self.model = self.preferences.default_models.get(kind.id()).cloned();
-        self.models = model_options(&self.preferences, kind, &self.cwd, 12, cx);
+        self.local_scanning = true;
+        let work = cx
+            .background_executor()
+            .spawn(async move { engines::detect_local(LOCAL_PROBE_TIMEOUT) });
+        self._local_task = Some(cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local_servers = found;
+                this.local_scanning = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn select_provider(&mut self, provider: String, cx: &mut Context<Self>) {
+        if self.provider == provider {
+            return;
+        }
+        self.provider = provider.clone();
+        self.preferences.default_provider = Some(provider.clone());
+        self.model = self
+            .preferences
+            .default_models
+            .get(&provider)
+            .cloned()
+            .or_else(|| {
+                engine_by_harness(&self.engines, &provider)
+                    .filter(|engine| engine.kind == EngineType::OpenAi)
+                    .and_then(|engine| engine.model.clone())
+            });
+        self.models = model_options(
+            &self.preferences,
+            &provider,
+            &self.engines,
+            &self.cwd,
+            12,
+            cx,
+        );
         self.models_state = ModelsState::Idle;
         self.models_error = None;
         self.models_generation = self.models_generation.wrapping_add(1);
         self._models_task = None;
-        cx.emit(Event::ProviderChanged(kind.id().to_owned()));
+        cx.emit(Event::ProviderChanged(provider));
         cx.notify();
     }
 
     fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
-        let provider = self.provider.id().to_owned();
+        let provider = self.provider.clone();
         self.preferences
             .default_models
             .insert(provider.clone(), id.clone());
@@ -340,15 +430,25 @@ impl Onboarding {
         self.models_error = None;
         self.models_generation = self.models_generation.wrapping_add(1);
         let generation = self.models_generation;
-        let kind = self.provider;
-        let account = selected_account(kind, &self.cwd, cx);
-        let work = cx
-            .background_executor()
-            .spawn(async move { catalog::models_for(kind, &account) });
+        let provider = self.provider.clone();
+        let custom = engine_by_harness(&self.engines, &provider).cloned();
+        let account = Kind::parse(&provider)
+            .map(|kind| selected_account(kind, &self.cwd, cx))
+            .unwrap_or_default();
+        let fetch_provider = provider.clone();
+        let work = cx.background_executor().spawn(async move {
+            match custom {
+                Some(engine) => catalog::models_for_engine(&engine),
+                None => match Kind::parse(&fetch_provider) {
+                    Some(kind) => catalog::models_for(kind, &account),
+                    None => Err(format!("Unknown provider: {fetch_provider}")),
+                },
+            }
+        });
         self._models_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.models_generation != generation || this.provider != kind {
+                if this.models_generation != generation || this.provider != provider {
                     return;
                 }
                 match result {
@@ -365,7 +465,8 @@ impl Onboarding {
                         if let Some(selected) = &this.model
                             && !this.models.iter().any(|model| &model.id == selected)
                         {
-                            let name = catalog::cached_name(kind, selected)
+                            let name = Kind::parse(&provider)
+                                .and_then(|kind| catalog::cached_name(kind, selected))
                                 .unwrap_or_else(|| selected.clone());
                             this.models.insert(
                                 0,
@@ -386,6 +487,208 @@ impl Onboarding {
             });
         }));
         cx.notify();
+    }
+
+    fn select_saved_engine(&mut self, engine: Engine, list: Vec<Engine>, cx: &mut Context<Self>) {
+        self.engines = list;
+        self.engines_error = None;
+        self.free_form = None;
+        let provider = engine.harness();
+        self.provider = provider.clone();
+        self.preferences.default_provider = Some(provider.clone());
+        let model = engine.model.clone();
+        if let Some(model) = &model {
+            self.preferences
+                .default_models
+                .insert(provider.clone(), model.clone());
+        }
+        self.model = model;
+        self.models = model_options(
+            &self.preferences,
+            &provider,
+            &self.engines,
+            &self.cwd,
+            12,
+            cx,
+        );
+        self.models_state = ModelsState::Idle;
+        self.models_error = None;
+        self.models_generation = self.models_generation.wrapping_add(1);
+        self._models_task = None;
+        cx.emit(Event::ProviderChanged(provider.clone()));
+        if let Some(model) = self.model.clone() {
+            cx.emit(Event::ModelChanged(provider, model));
+        }
+        cx.notify();
+    }
+
+    fn onboarding_input(
+        label: &'static str,
+        placeholder: &'static str,
+        initial: &str,
+        cx: &mut impl AppContext,
+    ) -> Entity<Input> {
+        cx.new(|cx| {
+            let mut input = Input::field(label, placeholder, content(0.35), cx);
+            input.set_font_size(12.);
+            if !initial.is_empty() {
+                input.set_text(initial.to_owned(), cx);
+            }
+            input
+        })
+    }
+
+    fn open_free_api_form(&mut self, cx: &mut Context<Self>) {
+        if self.free_form.is_some() {
+            return;
+        }
+        self.free_form = Some(FreeApiForm {
+            name: Self::onboarding_input("Free API tier name", "Free API", "", cx),
+            id: Self::onboarding_input("Engine id", "free-api", "free-api", cx),
+            base_url: Self::onboarding_input("Base URL", "https://api.example.com/v1", "", cx),
+            model: Self::onboarding_input("Model", "deepseek-v4.1-flash", "", cx),
+            headers: Self::onboarding_input(
+                "Headers",
+                "X-CE-Free-Only=true; X-CE-Pin-Offer=offer-123",
+                "",
+                cx,
+            ),
+            key_input: Self::onboarding_input("Vault key", "vault:my-key (optional)", "", cx),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn close_free_api_form(&mut self, cx: &mut Context<Self>) {
+        self.free_form = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_free_api_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.free_form.as_ref() else {
+            return;
+        };
+        let value =
+            |input: &Entity<Input>, cx: &gpui::App| input.read(cx).content.trim().to_owned();
+        let name = value(&form.name, cx);
+        let id = value(&form.id, cx);
+        let base_url = value(&form.base_url, cx);
+        let model = value(&form.model, cx);
+        let headers_raw = value(&form.headers, cx);
+        let key_reference = value(&form.key_input, cx);
+        let root = self.runtime_data_dir.clone();
+        let result = (|| -> Result<(Engine, Vec<Engine>), String> {
+            let headers = engines::parse_header_pairs(&headers_raw)?;
+            let engine = Engine {
+                id,
+                name,
+                kind: EngineType::OpenAi,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                base_url: Some(base_url),
+                model: Some(model),
+                api_key_ref: (!key_reference.is_empty()).then_some(key_reference),
+                headers,
+            };
+            engine.validate()?;
+            let root = root.ok_or("The app data folder is unavailable.")?;
+            let mut list = engines::load_at(&root)?;
+            if list.iter().any(|entry| entry.id == engine.id) {
+                return Err(format!(
+                    "An engine with id \"{}\" already exists. Change the id.",
+                    engine.id
+                ));
+            }
+            list.push(engine.clone());
+            engines::save_at(&root, &list)?;
+            Ok((engine, list))
+        })();
+        match result {
+            Ok((engine, list)) => self.select_saved_engine(engine, list, cx),
+            Err(error) => {
+                if let Some(form) = self.free_form.as_mut() {
+                    form.error = Some(error);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn add_local_free_engine(&mut self, server: LocalServer, cx: &mut Context<Self>) {
+        let Some(root) = self.runtime_data_dir.clone() else {
+            self.engines_error = Some("The app data folder is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let result = (|| -> Result<(Engine, Vec<Engine>), String> {
+            let mut list = engines::load_at(&root)?;
+            let slug = engines::unique_slug(&server.id, &list);
+            let candidate = Engine {
+                id: slug,
+                name: server.name.clone(),
+                kind: EngineType::OpenAi,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                base_url: Some(server.base_url.clone()),
+                model: server.models.first().cloned(),
+                api_key_ref: None,
+                headers: BTreeMap::new(),
+            };
+            candidate.validate()?;
+            let engine = if let Some(existing) = list
+                .iter()
+                .find(|entry| entry.base_url == candidate.base_url)
+                .cloned()
+            {
+                existing
+            } else {
+                list.push(candidate.clone());
+                engines::save_at(&root, &list)?;
+                candidate
+            };
+            Ok((engine, list))
+        })();
+        match result {
+            Ok((engine, list)) => {
+                self.local_servers
+                    .retain(|local| local.base_url != server.base_url);
+                self.select_saved_engine(engine, list, cx);
+            }
+            Err(error) => {
+                self.engines_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_local_for_test(&mut self, server: LocalServer) {
+        self.local_servers.push(server);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_free_api_form_for_test(
+        &mut self,
+        [name, id, base_url, model, headers, key_reference]: [&str; 6],
+        cx: &mut Context<Self>,
+    ) {
+        self.open_free_api_form(cx);
+        let Some(form) = self.free_form.as_ref() else {
+            return;
+        };
+        let values = [
+            (&form.name, name),
+            (&form.id, id),
+            (&form.base_url, base_url),
+            (&form.model, model),
+            (&form.headers, headers),
+            (&form.key_input, key_reference),
+        ];
+        for (input, value) in values {
+            input.update(cx, |input, cx| input.set_text(value.to_owned(), cx));
+        }
     }
 
     fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -605,48 +908,468 @@ impl Onboarding {
             .into_any_element()
     }
 
-    fn provider_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let selected_provider = self.provider;
-        let providers = Kind::ALL.into_iter().map(|kind| {
-            let selected = selected_provider == kind;
-            div()
-                .id(SharedString::from(format!(
-                    "onboarding-provider-{}",
-                    kind.id()
-                )))
-                .debug_selector(move || format!("onboarding-provider-{}", kind.id()))
-                .role(Role::RadioButton)
-                .aria_label(kind.label())
-                .aria_selected(selected)
-                .tab_index(0)
-                .focus(focus_ring)
-                .h(px(36.))
-                .px(px(8.))
-                .rounded(px(8.))
+    fn free_api_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(open_form) = self.free_form.as_ref() {
+            let (name, id, base_url, model, headers, key_input, error) = (
+                open_form.name.clone(),
+                open_form.id.clone(),
+                open_form.base_url.clone(),
+                open_form.model.clone(),
+                open_form.headers.clone(),
+                open_form.key_input.clone(),
+                open_form.error.clone(),
+            );
+            let mut fields = vec![
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.9))
+                    .child("Free API tier")
+                    .into_any_element(),
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.5))
+                    .child("OpenAI-compatible endpoint that needs no paid CLI. Leave the API key empty for free tiers; custom headers such as X-CE-Free-Only=true or X-CE-Pin-Offer are sent with every request. Secrets must use vault:<entry>.")
+                    .into_any_element(),
+                labelled("Name", field(name)).into_any_element(),
+                labelled("Id", field(id)).into_any_element(),
+                labelled("Base URL", field(base_url)).into_any_element(),
+                labelled("Model", field(model)).into_any_element(),
+                labelled("Headers (optional)", field(headers)).into_any_element(),
+                labelled("Vault key (optional)", field(key_input)).into_any_element(),
+            ];
+            if let Some(error) = error {
+                fields.push(
+                    div()
+                        .debug_selector(|| "onboarding-free-api-error".into())
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(status_fail())
+                        .child(error)
+                        .into_any_element(),
+                );
+            }
+            fields.push(form_actions(vec![
+                action_button(
+                    "onboarding-free-api-cancel",
+                    "Cancel",
+                    false,
+                    cx.listener(|this, _, _, cx| this.close_free_api_form(cx)),
+                )
+                .debug_selector(|| "onboarding-free-api-cancel".into())
+                .into_any_element(),
+                action_button(
+                    "onboarding-free-api-save",
+                    "Save free tier",
+                    true,
+                    cx.listener(|this, _, _, cx| this.save_free_api_form(cx)),
+                )
+                .debug_selector(|| "onboarding-free-api-save".into())
+                .into_any_element(),
+            ]));
+            return div()
+                .debug_selector(|| "onboarding-free-api-form".into())
+                .rounded(px(10.))
                 .border_1()
-                .border_color(if selected {
-                    accent_color().opacity(0.7)
-                } else {
-                    content(0.08)
+                .border_color(content(0.08))
+                .bg(content(0.025))
+                .child(form(fields))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.025))
+            .px(px(10.))
+            .py(px(8.))
+            .child(icon("sparkles", 14.).text_color(content(0.5)))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(15.))
+                            .text_color(content(0.75))
+                            .child("Free API tier"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .text_color(content(0.42))
+                            .child("OpenAI-compatible gateway or server without a paid CLI. Supports custom headers and Vault secrets."),
+                    ),
+            )
+            .child(
+                action_button(
+                    "onboarding-free-api-toggle",
+                    "Set up free API",
+                    false,
+                    cx.listener(|this, _, _, cx| this.open_free_api_form(cx)),
+                )
+                .debug_selector(|| "onboarding-free-api-toggle".into()),
+            )
+            .into_any_element()
+    }
+
+    fn free_engines_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut section = div().flex().flex_col().gap(px(6.));
+        if let Some(error) = self.engines_error.clone() {
+            section = section.child(
+                div()
+                    .debug_selector(|| "onboarding-engines-error".into())
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(status_warn())
+                    .child(error.chars().take(200).collect::<String>()),
+            );
+        }
+        section = section.child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.38))
+                .child("CUSTOM ENGINES & FREE TIERS"),
+        );
+        let mut rows = Vec::new();
+        for engine in self.engines.clone() {
+            let harness = engine.harness();
+            let selected = self.provider == harness;
+            let (detail, free) = match engine.kind {
+                EngineType::Acp => (
+                    format!("ACP · {}", engine.command.clone().unwrap_or_default()),
+                    false,
+                ),
+                EngineType::OpenAi => (
+                    format!(
+                        "{} · {}",
+                        engine.model.clone().unwrap_or_default(),
+                        engine.base_url.clone().unwrap_or_default()
+                    ),
+                    engine.api_key_ref.is_none(),
+                ),
+            };
+            let click_id = harness.clone();
+            let icon_id = harness.clone();
+            let debug_id = harness.clone();
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("onboarding-provider-{harness}")))
+                    .debug_selector(move || format!("onboarding-provider-{debug_id}"))
+                    .role(Role::RadioButton)
+                    .aria_label(engine.name.clone())
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .focus(focus_ring)
+                    .h(px(44.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if selected {
+                        accent_color().opacity(0.7)
+                    } else {
+                        content(0.08)
+                    })
+                    .bg(if selected {
+                        content(0.1)
+                    } else {
+                        content(0.025)
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .hover(|s| s.bg(content(0.07)).text_color(content(0.95)))
+                    .child(provider_icon(&icon_id, 15.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(px(15.))
+                                    .text_color(if selected { content(1.) } else { content(0.75) })
+                                    .child(engine.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .line_height(px(14.))
+                                    .text_color(content(0.42))
+                                    .child(detail),
+                            ),
+                    )
+                    .when(free, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .px(px(7.))
+                                .py(px(2.))
+                                .text_size(px(10.))
+                                .line_height(px(13.))
+                                .text_color(status_ok())
+                                .bg(status_ok().opacity(0.12))
+                                .child("Free tier"),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_provider(click_id.clone(), cx)
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if !rows.is_empty() {
+            section = section.children(rows);
+        } else {
+            section = section.child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.48))
+                    .child("No custom engines yet. Set up a free API tier below for an OpenAI-compatible endpoint, or add an ACP agent in Provider settings."),
+            );
+        }
+        let unconfigured: Vec<LocalServer> = self
+            .local_servers
+            .iter()
+            .filter(|server| {
+                !self
+                    .engines
+                    .iter()
+                    .any(|engine| engine.base_url.as_deref() == Some(server.base_url.as_str()))
+            })
+            .cloned()
+            .collect();
+        if self.local_scanning && self.local_servers.is_empty() {
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(content(0.45))
+                    .child(icon("loader", 12.).text_color(content(0.45)))
+                    .child("Looking for local free models…"),
+            );
+        }
+        for server in unconfigured {
+            let row_id = format!("onboarding-local-{}", server.id);
+            let button_id = SharedString::from(format!("onboarding-local-use-{}", server.id));
+            let debug_button = format!("onboarding-local-use-{}", server.id);
+            let models = if server.models.is_empty() {
+                "no models listed".to_owned()
+            } else {
+                server
+                    .models
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let server_click = server.clone();
+            section = section.child(
+                div()
+                    .debug_selector(move || row_id.clone())
+                    .min_h(px(40.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.025))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("terminal", 15.).text_color(content(0.55)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(px(15.))
+                                    .text_color(content(0.78))
+                                    .child(format!("{} · local free tier", server.name)),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .line_height(px(14.))
+                                    .text_color(content(0.42))
+                                    .child(format!("{} · {models}", server.base_url)),
+                            ),
+                    )
+                    .child(
+                        action_button(
+                            button_id,
+                            "Use",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.add_local_free_engine(server_click.clone(), cx)
+                            }),
+                        )
+                        .debug_selector(move || debug_button.clone()),
+                    ),
+            );
+        }
+        section = section.child(self.free_api_form(cx));
+        section.into_any_element()
+    }
+
+    fn custom_engine_panel(&self, engine: &Engine) -> AnyElement {
+        let detail = match engine.kind {
+            EngineType::Acp => format!(
+                "ACP agent · {} {}",
+                engine.command.clone().unwrap_or_default(),
+                engine.args.join(" ")
+            )
+            .trim()
+            .to_owned(),
+            EngineType::OpenAi => format!(
+                "{} · {}",
+                engine.model.clone().unwrap_or_default(),
+                engine.base_url.clone().unwrap_or_default()
+            ),
+        };
+        let free = engine.kind == EngineType::OpenAi && engine.api_key_ref.is_none();
+        let mut facts = Vec::new();
+        if free {
+            facts.push("No API key · free tier".to_owned());
+        } else if engine.api_key_ref.is_some() {
+            facts.push("API key from Vault".to_owned());
+        }
+        if !engine.headers.is_empty() {
+            let names: Vec<_> = engine.headers.keys().cloned().collect();
+            facts.push(format!(
+                "{} custom header{}: {}",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                names.join(", ")
+            ));
+        }
+        facts.push("No paid CLI required".to_owned());
+        div()
+            .debug_selector(|| "onboarding-custom-engine-panel".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.025))
+            .px(px(11.))
+            .py(px(9.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(provider_icon(&engine.harness(), 14.).text_color(content(0.6)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(content(0.78))
+                            .child(format!("{} · ready", engine.name)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(content(0.5))
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(content(0.42))
+                    .child(facts.join(" · ")),
+            )
+            .into_any_element()
+    }
+
+    fn provider_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let selected_provider = self.provider.clone();
+        let providers: Vec<AnyElement> =
+            Kind::ALL
+                .into_iter()
+                .map(|kind| {
+                    let selected = selected_provider == kind.id();
+                    let provider_id = kind.id().to_owned();
+                    let click_id = provider_id.clone();
+                    let debug_id = provider_id.clone();
+                    div()
+                        .id(SharedString::from(format!(
+                            "onboarding-provider-{}",
+                            provider_id
+                        )))
+                        .debug_selector(move || format!("onboarding-provider-{debug_id}"))
+                        .role(Role::RadioButton)
+                        .aria_label(kind.label())
+                        .aria_selected(selected)
+                        .tab_index(0)
+                        .focus(focus_ring)
+                        .h(px(36.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if selected {
+                            accent_color().opacity(0.7)
+                        } else {
+                            content(0.08)
+                        })
+                        .bg(if selected {
+                            content(0.1)
+                        } else {
+                            content(0.025)
+                        })
+                        .text_color(if selected { content(1.) } else { content(0.65) })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.5))
+                        .line_height(px(15.))
+                        .hover(|s| s.bg(content(0.07)).text_color(content(0.95)))
+                        .child(provider_icon(kind.id(), 15.))
+                        .child(div().min_w_0().flex_1().truncate().child(kind.label()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_provider(click_id.clone(), cx)
+                        }))
+                        .into_any_element()
                 })
-                .bg(if selected {
-                    content(0.1)
-                } else {
-                    content(0.025)
-                })
-                .text_color(if selected { content(1.) } else { content(0.65) })
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(11.5))
-                .line_height(px(15.))
-                .hover(|s| s.bg(content(0.07)).text_color(content(0.95)))
-                .child(provider_icon(kind.id(), 15.))
-                .child(div().min_w_0().flex_1().truncate().child(kind.label()))
-                .on_click(cx.listener(move |this, _, _, cx| this.select_provider(kind, cx)))
-                .into_any_element()
-        });
+                .collect();
 
         let selected_model = self.model.clone();
         let models: Vec<_> = self
@@ -702,6 +1425,7 @@ impl Onboarding {
             model_area = model_area.child(div().flex().flex_wrap().gap(px(6.)).children(models));
         }
         let loading = self.models_state == ModelsState::Loading;
+        let custom_selected = engine_by_harness(&self.engines, &self.provider).is_some();
         let model_status = match self.models_state {
             ModelsState::Loading => Some(div()
                 .text_size(px(11.5))
@@ -725,9 +1449,11 @@ impl Onboarding {
                     .text_size(px(11.5))
                     .line_height(px(17.))
                     .text_color(content(0.48))
-                    .child(
-                        "No cached models yet. Load the catalog from the installed CLI, or set a default model in Provider settings.",
-                    )
+                    .child(if custom_selected {
+                        "No models listed yet. Use Load models to query the engine, or set its default model in Provider settings."
+                    } else {
+                        "No cached models yet. Load the catalog from the installed CLI, or set a default model in Provider settings."
+                    })
                     .into_any_element(),
             ),
             _ => None,
@@ -759,6 +1485,15 @@ impl Onboarding {
                 .debug_selector(|| "onboarding-open-providers".into()),
             );
 
+        let selected_panel = if let Some(kind) = Kind::parse(&self.provider) {
+            self.runtime_panel(kind, cx)
+        } else if let Some(engine) = engine_by_harness(&self.engines, &self.provider).cloned() {
+            self.custom_engine_panel(&engine)
+        } else {
+            div().into_any_element()
+        };
+        let free_section = self.free_engines_section(cx);
+
         div()
             .flex()
             .flex_col()
@@ -774,7 +1509,8 @@ impl Onboarding {
                     .gap(px(6.))
                     .children(providers),
             )
-            .child(self.runtime_panel(selected_provider, cx))
+            .child(free_section)
+            .child(selected_panel)
             .child(
                 div()
                     .text_size(px(10.5))
@@ -946,37 +1682,49 @@ impl Onboarding {
 
 fn model_options(
     preferences: &Preferences,
-    kind: Kind,
+    provider: &str,
+    engines: &[Engine],
     cwd: &str,
     limit: usize,
     cx: &gpui::App,
 ) -> Vec<ModelOption> {
-    let account = selected_account(kind, cwd, cx);
+    let kind = Kind::parse(provider);
+    let account = kind
+        .map(|kind| selected_account(kind, cwd, cx))
+        .unwrap_or_default();
     let mut options = Vec::new();
     let mut push = |id: String, name: Option<String>| {
         if id.trim().is_empty() || options.iter().any(|option: &ModelOption| option.id == id) {
             return;
         }
         let name = name
-            .or_else(|| catalog::cached_name(kind, &id))
+            .or_else(|| kind.and_then(|kind| catalog::cached_name(kind, &id)))
             .unwrap_or_else(|| id.clone());
         options.push(ModelOption { id, name });
     };
-    if let Some(default) = preferences.default_models.get(kind.id()) {
+    if let Some(default) = preferences.default_models.get(provider) {
         push(default.clone(), None);
+    }
+    if let Some(engine) = engine_by_harness(engines, provider)
+        && engine.kind == EngineType::OpenAi
+        && let Some(model) = &engine.model
+    {
+        push(model.clone(), None);
     }
     for choice in preferences
         .recent_models
         .iter()
         .chain(preferences.favorite_models.iter())
     {
-        if choice.provider == kind.id()
+        if choice.provider == provider
             && let Some(model) = &choice.model
         {
             push(model.clone(), None);
         }
     }
-    if let Some(cached) = catalog::cached_models_for(kind, &account) {
+    if let Some(kind) = kind
+        && let Some(cached) = catalog::cached_models_for(kind, &account)
+    {
         for model in cached {
             push(model.id, Some(model.name));
         }

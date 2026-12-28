@@ -105,15 +105,17 @@ impl Shell {
                 }
             }
             Event::ProviderChanged(id) => {
-                if let Some(kind) = Kind::parse(id) {
-                    self.workspace.preferences.default_provider = Some(kind.id().into());
+                if Kind::parse(id).is_some() || native_code_core::engines::is_custom_harness(id) {
+                    self.workspace.preferences.default_provider = Some(id.clone());
                     self.apply_preferences(cx);
                     self.persist(cx);
                     cx.notify();
                 }
             }
             Event::ModelChanged(provider, model) => {
-                if Kind::parse(provider).is_some() {
+                if Kind::parse(provider).is_some()
+                    || native_code_core::engines::is_custom_harness(provider)
+                {
                     self.workspace
                         .preferences
                         .default_models
@@ -445,6 +447,208 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn onboarding_offers_custom_engine_and_free_api_tier_without_a_builtin_cli(
+        cx: &mut TestAppContext,
+    ) {
+        use native_code_core::engines::{self, Engine, EngineType, LocalServer};
+        use std::collections::BTreeMap;
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let dir = std::env::temp_dir().join(format!(
+            "nc-onboarding-custom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        engines::save_at(
+            &dir,
+            &[Engine {
+                id: "demo".into(),
+                name: "Demo Free".into(),
+                kind: EngineType::OpenAi,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                base_url: Some("https://api.example.invalid/v1".into()),
+                model: Some("demo-model".into()),
+                api_key_ref: None,
+                headers: [("X-CE-Free-Only".into(), "true".into())].into(),
+            }],
+        )
+        .unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(&dir.join("native-code.db")).unwrap(),
+        ));
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(gpui::px(0.), gpui::px(0.)),
+                            gpui::size(gpui::px(1200.), gpui::px(1200.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        let store = store.clone();
+                        cx.new(|cx| Shell::new(store, Vec::new(), "/work/fresh".into(), None, cx))
+                    },
+                )
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-provider-codex").is_some());
+        assert!(
+            visual
+                .debug_bounds("onboarding-provider-custom:demo")
+                .is_some(),
+            "configured custom engines are offered even with no CLI installed"
+        );
+        assert!(visual.debug_bounds("onboarding-free-api-toggle").is_some());
+
+        let custom = visual
+            .debug_bounds("onboarding-provider-custom:demo")
+            .unwrap();
+        visual.simulate_click(custom.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("custom:demo")
+                );
+                assert_eq!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("custom:demo")
+                        .map(String::as_str),
+                    None,
+                    "selecting the engine keeps the model explicit until chosen or saved"
+                );
+            })
+            .unwrap();
+        let model = visual.debug_bounds("onboarding-model-demo-model").unwrap();
+        visual.simulate_click(model.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("custom:demo")
+                        .map(String::as_str),
+                    Some("demo-model")
+                );
+            })
+            .unwrap();
+
+        // Configure a free API tier (gateway headers, no API key) from onboarding.
+        let view = window
+            .update(visual, |shell, _, _| {
+                shell.onboarding.as_ref().unwrap().view.clone()
+            })
+            .unwrap();
+        window
+            .update(visual, |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.seed_free_api_form_for_test(
+                        [
+                            "Free Gateway",
+                            "free-gw",
+                            "https://api.example.invalid/v1",
+                            "free-model",
+                            "X-CE-Free-Only=true; X-CE-Pin-Offer=offer-42",
+                            "",
+                        ],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-free-api-form").is_some());
+        let save = visual.debug_bounds("onboarding-free-api-save").unwrap();
+        visual.simulate_click(save.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("custom:free-gw")
+                );
+                assert_eq!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("custom:free-gw")
+                        .map(String::as_str),
+                    Some("free-model")
+                );
+            })
+            .unwrap();
+        let saved = engines::load_at(&dir).unwrap();
+        let gateway = saved.iter().find(|engine| engine.id == "free-gw").unwrap();
+        assert_eq!(gateway.headers["X-CE-Free-Only"], "true");
+        assert_eq!(gateway.headers["X-CE-Pin-Offer"], "offer-42");
+        assert!(gateway.api_key_ref.is_none());
+
+        // Local free servers can be picked from the same onboarding surface.
+        window
+            .update(visual, |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.seed_local_for_test(LocalServer {
+                        id: "ollama".into(),
+                        name: "Ollama".into(),
+                        base_url: "http://127.0.0.1:11434/v1".into(),
+                        models: vec!["llama3".into()],
+                    });
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let use_local = visual.debug_bounds("onboarding-local-use-ollama").unwrap();
+        visual.simulate_click(use_local.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("custom:ollama")
+                );
+            })
+            .unwrap();
+        let saved = engines::load_at(&dir).unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|engine| engine.id == "ollama" && engine.api_key_ref.is_none())
+        );
+
+        let next = visual.debug_bounds("onboarding-next").unwrap();
+        visual.simulate_click(next.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-open-marketplace").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
