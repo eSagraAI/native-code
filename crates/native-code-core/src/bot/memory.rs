@@ -130,23 +130,40 @@ pub fn topic(value: &str) -> Result<String, String> {
 
 /// Fits a legacy or hand-edited memory into the prompt budget.
 ///
-/// Files without any structured metadata keep the classic rule exactly: the
-/// newest lines win. Structured files are trimmed by priority instead —
-/// pinned entries and non-entry lines (headers, blanks) are never dropped,
-/// struck history goes first, then plain facts, then preferences and
-/// decisions, each by ascending importance and date. The result keeps the
-/// file order and is a pure function of the text, so the prompt fingerprint
-/// only moves when the file does.
+/// Files without any structured metadata keep the classic size rule: when
+/// over budget, the newest lines win. Structured files are trimmed by priority
+/// instead — pinned entries and non-entry lines (headers, blanks) are never
+/// dropped, struck history goes first, then plain facts, then preferences and
+/// decisions, each by ascending importance and date. Independently, live
+/// near-duplicate facts (Jaccard ≥ 0.85) are collapsed to one entry — the
+/// pinned or newest copy — and unstructured struck history is only dropped
+/// when the file exceeds the budget, so legacy files without duplicates stay
+/// byte-identical. The result keeps the file order and is a pure function of
+/// the text, so the prompt fingerprint only moves when the file does.
 pub fn within_budget(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= MAX_LINES && text.len() <= MAX_BYTES {
+    let parsed: Vec<meta::Parsed> = lines.iter().map(|line| meta::parse_line(line)).collect();
+    let structured = parsed.iter().any(|p| p.meta.is_structured());
+    let keep = live_dedupe_mask(&lines, &parsed);
+    let changed = keep.iter().any(|keep| !*keep);
+    if !changed && lines.len() <= MAX_LINES && text.len() <= MAX_BYTES {
         return text.to_string();
     }
-    let parsed: Vec<meta::Parsed> = lines.iter().map(|line| meta::parse_line(line)).collect();
-    if !parsed.iter().any(|p| p.meta.is_structured()) {
+    let ends_with_newline = text.ends_with('\n');
+    let finish = |rows: Vec<&str>| -> String {
+        let mut out = rows.join("\n");
+        if ends_with_newline && !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    };
+    if !structured {
         let mut kept: Vec<&str> = Vec::new();
         let mut bytes = 0;
-        for line in lines.iter().rev() {
+        for (index, line) in lines.iter().enumerate().rev() {
+            if !keep[index] {
+                continue;
+            }
             if kept.len() >= MAX_LINES {
                 break;
             }
@@ -158,7 +175,7 @@ pub fn within_budget(text: &str) -> String {
             kept.push(line);
         }
         kept.reverse();
-        return kept.join("\n");
+        return finish(kept);
     }
     #[derive(PartialEq)]
     enum Class {
@@ -188,6 +205,9 @@ pub fn within_budget(text: &str) -> String {
         .iter()
         .zip(parsed.iter())
         .enumerate()
+        .filter(|(index, (line, parsed))| {
+            keep[*index] && !(parsed.struck && !parsed.meta.pinned && !line.trim().is_empty())
+        })
         .map(|(index, (line, parsed))| {
             let is_entry = line.trim_start().starts_with("- ") && !parsed.text.is_empty();
             let class = if !is_entry || parsed.meta.pinned {
@@ -223,7 +243,47 @@ pub fn within_budget(text: &str) -> String {
         let Some(index) = pick else { break };
         rows.remove(index);
     }
-    rows.iter().map(|r| r.line).collect::<Vec<_>>().join("\n")
+    finish(rows.iter().map(|r| r.line).collect::<Vec<_>>())
+}
+
+/// Marks live entry lines that survive near-duplicate collapsing. Struck lines
+/// and non-entry lines are always kept here (structured trimming drops struck
+/// history itself); a pinned copy wins over an unpinned one, and the newest
+/// copy wins among equally pinned duplicates (one pinned copy survives).
+fn live_dedupe_mask(lines: &[&str], parsed: &[meta::Parsed]) -> Vec<bool> {
+    let mut keep = vec![true; lines.len()];
+    let is_live = |index: usize| -> bool {
+        lines[index].trim_start().starts_with("- ")
+            && !parsed[index].struck
+            && !parsed[index].text.is_empty()
+    };
+    for i in 0..lines.len() {
+        if !keep[i] || !is_live(i) {
+            continue;
+        }
+        for j in (i + 1)..lines.len() {
+            if !keep[j] || !is_live(j) {
+                continue;
+            }
+            let a = &parsed[i].text;
+            let b = &parsed[j].text;
+            let (shorter, longer) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+            if longer.len() > shorter.len().saturating_mul(2) + 8 {
+                continue;
+            }
+            if meta::similarity(a, b) >= 0.85 {
+                // A pinned copy beats an unpinned one; among copies with the
+                // same pinned state the newest (later) wins.
+                if parsed[i].meta.pinned && !parsed[j].meta.pinned {
+                    keep[j] = false;
+                } else {
+                    keep[i] = false;
+                    break;
+                }
+            }
+        }
+    }
+    keep
 }
 
 /// The fact text of a line, with dates, expiry, supersede marks and metadata

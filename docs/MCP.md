@@ -14,12 +14,16 @@ Este documento cubre dos piezas distintas:
 ### Registro y modelo
 
 - **Fuente de verdad**: `<datos>/mcp-servers.json` (versionado,
-  `format: "native-code-mcp-registry"`, `version: 1`, `enabled` global). No se
-  escribe en `.cursor/mcp.json`, configs de Claude/Codex ni similares.
+  `format: "native-code-mcp-registry"`, `version: 1`, `enabled` global,
+  `lazyTools` global —ausente en ficheros antiguos equivale a `true`—). No se
+  escribe en `.cursor/mcp.json`, configs de Claude/Codex ni similares. Los
+  campos nuevos son aditivos y no suben `version`, así que instalaciones
+  anteriores siguen leyendo el registro.
 - **Servidor** (`McpServerDef`): `name` (slug `[a-z0-9][a-z0-9_-]*`, 1–64;
   prefijo `native_code_` reservado para los bridges internos), `enabled`,
-  `description` opcional, `timeoutMs` opcional (1–600 s, por defecto 30 s) y
-  transporte:
+  `description` opcional, `timeoutMs` opcional (1–600 s, por defecto 30 s),
+  `toolLoading` opcional (`"lazy"` por defecto o `"eager"` para forzar carga
+  directa en ese servidor) y transporte:
   - `stdio`: `command`, `args`, `env`, `cwd` opcional.
   - `http` (Streamable HTTP): `url` http/https sin credenciales en la URL,
     `headers` opcionales.
@@ -74,14 +78,15 @@ hijo como variables de entorno efímeras y los payloads usan referencias
 (`${VAR}` / `{env:VAR}`), de modo que los secretos no aparecen en `argv` ni en
 ficheros de configuración. Los turnos `text_only` no reciben tools ni control.
 
-| Harness | Mecanismo MCP por turno | Colisión con config propia de la CLI |
-| --- | --- | --- |
-| Claude | `--strict-mcp-config` + `--mcp-config` con bridges + registro + servidores Claude no colisionantes | **Native Code gana**: el servidor CLI homónimo se omite del merge estricto |
-| Codex | `-c mcp_servers.<name>.command/args/env_vars/cwd` y para HTTP `url` + `env_http_headers` | **Native Code gana**: `-c` sobrescribe el mismo nombre de `config.toml` |
-| ACP (Cursor, Grok, Mistral Vibe, etc.) | `mcpServers` en `session/new`, `session/load`, `session/resume` | El servidor Native Code se inyecta en la sesión; si el agente lee además su propio archivo con el mismo nombre, su configuración puede prevalecer (se avisa en Settings) |
-| OpenCode | `OPENCODE_CONFIG_CONTENT` inline (`mcp.servers` en v2, `mcp` en v1); con control activo cada hilo usa su propio `serve` (no el servicio compartido) | **Native Code gana**: el config inline tiene la máxima precedencia y reemplaza el objeto del mismo nombre |
-| Pi | Extensión temporal `-e <datos>/control/mcp/pi-<hash>/native-code-mcp.js` que llama `pi.registerMcpServer(name, config)` | `mcp.json` de Pi tiene prioridad sobre la extensión si coincide el nombre; Settings lo marca como colisión |
-| omp | Plugin temporal `--plugin-dir <datos>/control/mcp/omp-<hash>/` con `package.json` + `.mcp.json` (`${VAR}`) | El `.omp/mcp.json` del proyecto o `~/.omp/agent/mcp.json` tiene prioridad si coincide el nombre; Settings lo marca como colisión |
+| Harness | Mecanismo MCP por turno | Carga perezosa | Colisión con config propia de la CLI |
+| --- | --- | --- | --- |
+| Claude | `--strict-mcp-config` + `--mcp-config` con bridges + registro + servidores Claude no colisionantes | Nativa: ToolSearch diferido de Claude (los servidores se inyectan directos; no se usa gateway) | **Native Code gana**: el servidor CLI homónimo se omite del merge estricto |
+| Codex | `-c mcp_servers.<name>.command/args/env_vars/cwd` y para HTTP `url` + `env_http_headers` | Nativa: tool_search de Codex (servidores directos) | **Native Code gana**: `-c` sobrescribe el mismo nombre de `config.toml` |
+| ACP (Cursor, Grok, Mistral Vibe, etc.) | `mcpServers` en `session/new`, `session/load`, `session/resume` | **Gateway** `native_code_mcp` (salvo motores ACP personalizados, que reciben inyección directa) | El servidor Native Code se inyecta en la sesión; si el agente lee además su propio archivo con el mismo nombre, su configuración puede prevalecer (se avisa en Settings) |
+| OpenCode v2 | `OPENCODE_CONFIG_CONTENT` inline (`mcp.servers`); con control activo cada hilo usa su propio `serve` (no el servicio compartido) | Nativa: Code Mode de OpenCode con `codemode: true` explícito en servidores lazy y `false` en eager; con `lazyTools:false` todos `false` | **Native Code gana**: el config inline tiene la máxima precedencia y reemplaza el objeto del mismo nombre |
+| OpenCode v1 | `OPENCODE_CONFIG_CONTENT` inline (`mcp`); con control activo cada hilo usa su propio `serve` | **Gateway** `native_code_mcp` | Igual que v2 |
+| Pi | Extensión temporal `-e <datos>/control/mcp/pi-<hash>/native-code-mcp.js` que llama `pi.registerMcpServer(name, config)` | **Gateway** `native_code_mcp` | `mcp.json` de Pi tiene prioridad sobre la extensión si coincide el nombre; Settings lo marca como colisión |
+| omp | Plugin temporal `--plugin-dir <datos>/control/mcp/omp-<hash>/` con `package.json` + `.mcp.json` (`${VAR}`) | **Gateway** `native_code_mcp` | El `.omp/mcp.json` del proyecto o `~/.omp/agent/mcp.json` tiene prioridad si coincide el nombre; Settings lo marca como colisión |
 
 Los bridges internos (`native_code_visual`, `native_code_app`,
 `native_code_interact`, `native_code_browser`, `native_code_computer`,
@@ -94,16 +99,62 @@ sustituye a SearxNG ni Crawl4AI del registro, que siguen siendo servidores MCP
 independientes; detalle en [`SEARCH.md`](SEARCH.md). Claude sigue recibiendo
 `--strict-mcp-config --mcp-config {"mcpServers":{}}` en `text_only`.
 
+### Carga perezosa y gateway MCP (`native_code_mcp`)
+
+Por defecto `lazyTools` está activo y cada servidor del registro es `lazy`.
+En los harnesses sin búsqueda nativa de herramientas (Pi, omp, ACP no custom y
+OpenCode v1), los servidores lazy no se inyectan uno a uno: se sustituyen por
+un único servidor MCP stdio, `native_code_mcp`, que expone solo dos meta-tools
+compactas:
+
+- `find_tools {query?, server?, limit?}`: busca por nombre/descripción/servidor
+  y devuelve las coincidencias con su `inputSchema` (máx. 20, por defecto 8).
+  Sin consulta ni servidor devuelve el índice de servidores y su número de
+  tools. El catálogo upstream se consulta una vez y se cachea en el proceso
+  del gateway (éxitos 5 min, errores 30 s).
+- `call_tool {server?, tool, arguments?}`: invoca la tool real por el
+  transporte del servidor; acepta `server`+`tool`, `server.tool` o
+  `server/tool`, y un nombre suelto solo si es único entre servidores. El
+  resultado del upstream se devuelve tal cual (incluidos `content` e
+  `isError`); los fallos de transporte o de credencial se convierten en un
+  resultado `isError:true` legible. Nunca imprime valores de credenciales.
+
+El servidor directo `eager` sigue inyectándose como antes. La configuración
+del gateway es content-addressed en
+`<datos>/control/mcp/gateway-<hash>/config.json` y **nunca contiene secretos**:
+solo nombres de variables de entorno generados por `control::bindings`
+(`NATIVE_CODE_MCP_<SLUG>_ENV_<n>` / `..._HEADER_<n>`). El proceso hijo del
+proveedor recibe esas variables con `control::apply_bindings` y el gateway las
+resuelve al invocar cada servidor. El comando interno es
+`native-code mcp-gateway --config <ruta>` (se despacha en `cli.rs` antes de
+inicializar la GUI).
+
+Reglas de selección y fallback:
+
+- `lazyTools:false` o un servidor con `toolLoading:"eager"` desactiva/evita el
+  gateway para ese servidor y restaura la inyección directa.
+- Claude y Codex conservan su ToolSearch/tool_search nativo; OpenCode v2 usa
+  Code Mode nativo (`codemode`), sin gateway.
+- Si falta el ejecutable de Native Code, `data_dir`, o falla el staging del
+  gateway, se inyectan todos los servidores directamente (mismo
+  comportamiento anterior) y no se añade la sección de instrucciones del
+  gateway.
+- La sección compacta «Native Code MCP gateway» se añade a las instrucciones
+  efectivas del turno solo cuando el gateway está activo.
+- Los turnos `text_only` no reciben servidores ni control.
+
 ### Settings → MCP
 
 Rediseñado en el tema monocromo y sin listas pesadas:
 
-- **MCP tools** (toggle global) y **Servers**: una fila por servidor con nombre,
-  qué ejecuta, salud del último test (`OK · N tools · latencia` / error, con
-  clic para repetirlo) e interruptor. **Edit…** y **Remove** están en su menú
-  **⋯**.
+- **MCP tools** (toggle global), **Load tools on demand** (toggle global de
+  `lazyTools`, activo por defecto) y **Servers**: una fila por servidor con
+  nombre, qué ejecuta (con sufijo `· on demand` si está diferido), salud del
+  último test (`OK · N tools · latencia` / error, con clic para repetirlo) e
+  interruptor. **Edit…** y **Remove** están en su menú **⋯**.
 - **Formulario de alta/edición** (`Add server`): nombre, descripción,
-  transporte (stdio/http), comando/args/env/cwd o URL/headers, toggle Enabled y
+  transporte (stdio/http), comando/args/env/cwd o URL/headers, selector
+  **Tools** (`On demand` / `Always loaded` por servidor), toggle Enabled y
   ayuda con ejemplos Docker (`searxng`, `crawl4ai`) y `host.docker.internal`.
 - **From your CLIs**: sección compacta con los servidores descubiertos en
   configs de CLIs, su origen y botones **Import** / **Import all**; los que
@@ -119,6 +170,15 @@ Rediseñado en el tema monocromo y sin listas pesadas:
   round-trip, rechazo de secretos literales, import desde configs crudas, CRUD
   `mcp.*`, **handshake real stdio** (servidor MCP de prueba implementado por el
   propio binario de test) y **HTTP local** (initialize/tools/list, sesión SSE).
+- `crates/native-code-core/src/mcp_gateway.rs` (tests): config content-addressed
+  sin secretos, resolución de bindings, entrega lazy/eager y fallback, meta-tools
+  < 2,5 KB, y gateway extremo a extremo contra servidores MCP falsos por stdio
+  (búsqueda, `inputSchema`, invocación por servidor/nombre único/ambiguo,
+  `isError` passthrough, errores de credencial sin filtrar valores).
+- `crates/native-code-core/src/context_audit.rs` (tests): auditoría de
+  instrucciones/catálogo/modos de entrega, memoria/alma/diario de Bot, y
+  `probe` real contra un servidor HTTP MCP falso para medir esquemas y ahorro
+  frente al gateway.
 - `crates/native-code-core/src/provider.rs`, `provider/acp.rs`,
   `provider/pi.rs` (tests): args/payload de Claude, Codex, ACP, Pi y omp con
   servidores del registro y colisión con la CLI; `opencode` cubierto por los
@@ -126,7 +186,25 @@ Rediseñado en el tema monocromo y sin listas pesadas:
 
 ---
 
-# Servidor MCP externo de Native Code
+### Auditoría de contexto
+
+`native-code context audit --json '{...}'` (o `--data-dir/--cwd/--harness/
+--bot-root/--probe`) informa de la composición de un turno sin abrir la GUI:
+instrucciones base y efectivas, catálogo de skills, servidores activos
+lazy/eager, modo de entrega por harness (`gateway`, `native_tool_search`,
+`native_codemode` o `direct`) y, con `botRoot`, tamaños de alma/memoria/diario
+y el ahorro de la deduplicación de memoria. Con `"probe":true` conecta a los
+servidores habilitados y mide sus `tools/list` reales (tools, chars, tokens
+estimados) frente al coste fijo de las dos meta-tools del gateway. Como el
+proceso CLI no tiene el Vault desbloqueado, los servidores con referencias
+`vault:` se listan en `unresolvedServers`, se contabilizan con transporte
+placeholder para que el reparto lazy/eager y el modo de entrega reflejen el
+registro real, y en `probe` se reportan `ok:false`; el resto se mide
+igualmente. El estimador de tokens es una heurística local
+(`context::estimate_tokens`, ~4 chars/token en ASCII con recargo para Unicode y
+código denso), no un tokenizer del proveedor.
+
+## Servidor MCP externo de Native Code
 
 Native Code exposes a real [Model Context Protocol](https://modelcontextprotocol.io)
 server so external clients — Claude Desktop, Cursor, T3 Code, other agents — can

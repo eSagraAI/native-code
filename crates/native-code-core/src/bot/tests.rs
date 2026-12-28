@@ -517,6 +517,101 @@ fn oversized_memory_context_keeps_the_newest_lines() {
 }
 
 #[test]
+fn bot_context_caps_the_soul_and_collapses_duplicate_memory() {
+    let root = std::env::temp_dir();
+    let bot = Bot::default();
+    let files = files::AgentFiles {
+        id: "bot-cap".into(),
+        dir: root.to_string_lossy().into_owned(),
+        soul: Some("s".repeat(MAX_SOUL_CHARS + 500)),
+        soul_hash: String::new(),
+        memory: "# Notes\n- 2026-12-01 · The user prefers short status updates in Spanish\n- 2026-12-02 · The user prefers short status updates in Spanish today\n- 2026-12-03 · Deploy uses staging\n"
+            .into(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        topics: Vec::new(),
+    };
+    let context = context(
+        &bot,
+        &root,
+        &files,
+        std::path::Path::new("/bin/native-code"),
+        true,
+    );
+    assert!(context.contains("soul truncated"));
+    assert!(context.matches("prefers short status updates").count() <= 2);
+    assert!(context.contains("Deploy uses staging"));
+    assert!(context.len() < MAX_SOUL_CHARS + 4_000);
+}
+
+#[test]
+fn rotation_brief_carries_plan_and_drops_old_code_and_duplicate_exchanges() {
+    let plan = crate::session_plan::SessionPlanView {
+        session_id: 1,
+        title: "Finish the migration".into(),
+        explanation: "Keep API compatible".into(),
+        updated_at: 1,
+        steps: vec![
+            crate::session_plan::PlanStep {
+                id: "1".into(),
+                title: "Audit configs".into(),
+                detail: String::new(),
+                status: crate::todos::TodoStatus::Done,
+                section: None,
+            },
+            crate::session_plan::PlanStep {
+                id: "2".into(),
+                title: "Ship the gateway".into(),
+                detail: "Verify fallback and secret-free staging".into(),
+                status: crate::todos::TodoStatus::InProgress,
+                section: None,
+            },
+            crate::session_plan::PlanStep {
+                id: "3".into(),
+                title: "Update docs".into(),
+                detail: String::new(),
+                status: crate::todos::TodoStatus::Todo,
+                section: None,
+            },
+        ],
+    };
+    let row = |role: &str, text: &str, first: bool| Row {
+        role: role.into(),
+        text: text.into(),
+        first,
+        sent_at: None,
+    };
+    let code_turn = "Look at this:\n```rust\nfn should_not_survive_old_code() {}\n```\nThanks";
+    let rows = vec![
+        row("user", "First question about setup", true),
+        row("assistant", code_turn, true),
+        row("user", "First question about setup", true),
+        row("assistant", code_turn, true),
+        row("user", "Second question", true),
+        row("assistant", "Second answer", true),
+        row("user", "Latest question", true),
+        row("assistant", "Latest answer", true),
+    ];
+    let brief = rotation_brief_with_plan(&rows, Some(&plan));
+    assert!(brief.contains("Current plan: Finish the migration (1/3 done"));
+    assert!(brief.contains("- [x] Audit configs"));
+    assert!(brief.contains("- [>] Ship the gateway"));
+    assert!(brief.contains("Current step detail: Verify fallback and secret-free staging"));
+    assert!(!brief.contains("should_not_survive_old_code"));
+    assert_eq!(
+        brief.matches("First question about setup").count(),
+        1,
+        "near earlier exchanges are deduplicated"
+    );
+    assert!(brief.contains("Second question"), "{brief}");
+    assert!(brief.contains("Latest question"));
+    assert!(brief.chars().count() <= ROTATION_BRIEF_MAX_CHARS);
+    // Nothing to summarize: no empty headers.
+    assert_eq!(rotation_brief(&[]), "");
+    assert_eq!(rotation_brief_with_plan(&[], Some(&plan)), "");
+}
+
+#[test]
 fn legacy_roster_key_and_fields_migrate_without_losing_bots() {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("native.sqlite")).unwrap();

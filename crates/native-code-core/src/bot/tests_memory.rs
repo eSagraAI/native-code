@@ -1016,3 +1016,114 @@ fn memory_concurrent_writes_and_reverts_stay_consistent() {
         .iter()
         .all(|revision| { memory::show_revision(&root, id, &revision.id).is_ok() }));
 }
+
+#[test]
+fn within_budget_collapses_live_near_duplicates_preferring_pins_and_newest() {
+    // Legacy duplicate: the newest copy wins, the unique line and header stay.
+    let legacy = "# Notes\n- 2026-12-01 · Deploy to staging every Friday for review\n- 2026-12-02 · Deploy to staging every Friday for review\n- 2026-12-03 · Keep backups for seven days\n";
+    let fitted = memory::within_budget(legacy);
+    assert_eq!(
+        fitted.matches("Deploy to staging every Friday").count(),
+        1,
+        "{fitted}"
+    );
+    assert!(fitted.contains("Keep backups for seven days"));
+    assert!(fitted.starts_with("# Notes\n"));
+    assert!(fitted.ends_with('\n'));
+
+    // Three consecutive unpinned duplicates collapse to the newest copy.
+    let mut triple = String::from("# Notes\n");
+    for day in ["2026-10-01", "2026-10-02", "2026-10-03"] {
+        triple.push_str(
+            &memory::entry_full(
+                "Rotate API tokens every ninety days",
+                day,
+                None,
+                &memory::Meta::default(),
+            )
+            .unwrap(),
+        );
+        triple.push('\n');
+    }
+    let fitted = memory::within_budget(&triple);
+    assert_eq!(
+        fitted
+            .matches("Rotate API tokens every ninety days")
+            .count(),
+        1,
+        "{fitted}"
+    );
+    assert!(fitted.contains("2026-10-03"), "{fitted}");
+    assert!(!fitted.contains("2026-10-01"), "{fitted}");
+    assert!(!fitted.contains("2026-10-02"), "{fitted}");
+
+    // Structured duplicate: a pinned copy wins over a newer unpinned copy.
+    let mut text = String::from("# Notes\n");
+    text.push_str(
+        &memory::entry_full(
+            "Deploy to staging every Friday",
+            "2026-10-01",
+            None,
+            &memory::Meta {
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    text.push('\n');
+    text.push_str(
+        &memory::entry_full(
+            "Deploy to staging every Friday",
+            "2026-10-02",
+            None,
+            &memory::Meta::default(),
+        )
+        .unwrap(),
+    );
+    text.push('\n');
+    let fitted = memory::within_budget(&text);
+    assert_eq!(
+        fitted.matches("Deploy to staging every Friday").count(),
+        1,
+        "{fitted}"
+    );
+    assert!(
+        fitted.contains("2026-10-01"),
+        "pinned copy survives: {fitted}"
+    );
+    assert!(!fitted.contains("2026-10-02"));
+
+    // Two pinned near-duplicates collapse to one pinned copy (the newest).
+    let mut both_pinned = String::from("# Notes\n");
+    for day in ["2026-10-01", "2026-10-02"] {
+        both_pinned.push_str(
+            &memory::entry_full(
+                "Deploy to staging every Friday",
+                day,
+                None,
+                &memory::Meta {
+                    pinned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        both_pinned.push('\n');
+    }
+    let fitted = memory::within_budget(&both_pinned);
+    assert_eq!(
+        fitted.matches("Deploy to staging every Friday").count(),
+        1,
+        "{fitted}"
+    );
+    assert!(
+        fitted.contains("@pin"),
+        "the surviving copy stays pinned: {fitted}"
+    );
+    assert!(
+        fitted.contains("2026-10-02"),
+        "newest pinned copy wins: {fitted}"
+    );
+    assert!(!fitted.contains("2026-10-01"));
+}

@@ -53,6 +53,8 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
         })
     {
         let control = request.settings.control.as_ref().unwrap();
+        let delivery =
+            crate::mcp_gateway::deliver(control, std::env::current_exe().ok().as_deref(), true);
         if !control.skills.is_empty() {
             command.arg("--no-skills");
             for skill in &control.skills {
@@ -68,21 +70,23 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
         }
         let data_dir = control.data_dir.clone().or_else(crate::control::data_dir);
         if let Some(data_dir) = data_dir {
-            if !control.instructions.trim().is_empty() {
+            if !delivery.instructions.trim().is_empty() {
                 if let Ok(file) = crate::control::stage_instructions(
                     &data_dir,
                     request.kind.id(),
-                    &control.instructions,
+                    &delivery.instructions,
                 ) {
                     command.args(["--append-system-prompt", &file.to_string_lossy()]);
                 }
             }
-            if !control.mcp.is_empty() {
+            if !delivery.servers.is_empty() {
+                // Bindings for eager servers and for deferred servers (the
+                // gateway child inherits them from this provider process).
                 for server in &control.mcp {
                     crate::control::apply_bindings(command, server);
                 }
                 if request.kind == Kind::Omp {
-                    let mcp = crate::control::omp_mcp_json(&control.mcp).to_string();
+                    let mcp = crate::control::omp_mcp_json(&delivery.servers).to_string();
                     let package = serde_json::json!({
                         "name": "native-code-control",
                         "version": "1.0.0",
@@ -102,7 +106,7 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
                         command.args(["--plugin-dir", &dir.to_string_lossy()]);
                     }
                 } else {
-                    let js = crate::control::pi_extension_js(&control.mcp);
+                    let js = crate::control::pi_extension_js(&delivery.servers);
                     if let Ok(dir) = crate::control::stage_mcp_payload(
                         &data_dir,
                         "pi",
@@ -888,6 +892,7 @@ mod tests {
                     cwd: None,
                 },
                 timeout_ms: 30_000,
+                tool_loading: crate::mcp_registry::ToolLoading::Lazy,
             }],
             skills: vec![crate::control::ControlSkill {
                 name: "review".into(),
@@ -899,6 +904,7 @@ mod tests {
             instructions: "<native_code_control>Pi rules</native_code_control>".into(),
             warnings: Vec::new(),
             data_dir: Some(data.path().to_path_buf()),
+            lazy_mcp: false,
         };
         for kind in [Kind::Pi, Kind::Omp] {
             let request = Request {
@@ -961,6 +967,102 @@ mod tests {
                 assert!(js.contains("NATIVE_CODE_MCP_SEARXNG_ENV_0"));
                 assert!(!js.contains("secret-value"));
             }
+        }
+    }
+
+    #[test]
+    fn lazy_registry_servers_go_through_the_gateway_for_pi_and_omp() {
+        let data = tempfile::tempdir().unwrap();
+        let control = crate::control::TurnControl {
+            mcp: vec![crate::control::ControlMcpServer {
+                name: "searxng".into(),
+                description: Some("Web search".into()),
+                transport: crate::mcp_registry::ResolvedTransport::Stdio {
+                    command: "docker".into(),
+                    args: vec!["run".into()],
+                    env: vec![("TOKEN".into(), "secret-value".into())],
+                    cwd: None,
+                },
+                timeout_ms: 30_000,
+                tool_loading: crate::mcp_registry::ToolLoading::Lazy,
+            }],
+            skills: Vec::new(),
+            instructions: "<native_code_control>Pi rules</native_code_control>".into(),
+            warnings: Vec::new(),
+            data_dir: Some(data.path().to_path_buf()),
+            lazy_mcp: true,
+        };
+        for kind in [Kind::Pi, Kind::Omp] {
+            let request = Request {
+                kind,
+                binary: "unused".into(),
+                cwd: data.path().into(),
+                prompt: "Hello".into(),
+                provider_id: None,
+                model: None,
+                settings: Settings {
+                    control: Some(control.clone()),
+                    ..Default::default()
+                },
+            };
+            let mut command = Command::new("unused");
+            configure(&mut command, &request, false);
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let joined = args.join(" ");
+            assert!(!joined.contains("secret-value"));
+            let env: std::collections::HashMap<_, _> = command
+                .get_envs()
+                .filter_map(|(key, value)| {
+                    Some((
+                        key.to_string_lossy().into_owned(),
+                        value?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect();
+            assert_eq!(env["NATIVE_CODE_MCP_SEARXNG_ENV_0"], "secret-value");
+            let packages: Vec<_> = args
+                .windows(2)
+                .filter(|pair| pair[0] == "-e" || pair[0] == "--plugin-dir")
+                .map(|pair| std::path::PathBuf::from(&pair[1]))
+                .collect();
+            let package = packages.last().unwrap();
+            let payload = if kind == Kind::Omp {
+                std::fs::read_to_string(package.join(".mcp.json")).unwrap()
+            } else {
+                std::fs::read_to_string(package).unwrap()
+            };
+            assert!(payload.contains("mcp-gateway"));
+            assert!(payload.contains(crate::mcp_gateway::SERVER));
+            assert!(
+                !payload.contains("searxng"),
+                "lazy server must not be injected directly: {payload}"
+            );
+            assert!(!payload.contains("secret-value"));
+            // Instructions staged for the provider mention the gateway.
+            let instructions = args
+                .windows(2)
+                .find(|pair| pair[0] == "--append-system-prompt")
+                .map(|pair| std::fs::read_to_string(&pair[1]).unwrap())
+                .unwrap();
+            assert!(instructions.contains("Native Code MCP gateway"));
+            assert!(instructions.contains("find_tools"));
+            // The staged gateway config holds placeholders only.
+            let mcp_root = data.path().join("control").join("mcp");
+            let gateway_dir = std::fs::read_dir(&mcp_root)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("gateway-"))
+                })
+                .expect("staged gateway directory");
+            let config = std::fs::read_to_string(gateway_dir.join("config.json")).unwrap();
+            assert!(config.contains("NATIVE_CODE_MCP_SEARXNG_ENV_0"));
+            assert!(!config.contains("secret-value"));
         }
     }
 

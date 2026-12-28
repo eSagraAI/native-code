@@ -118,12 +118,44 @@ impl Protocol {
             }
             Kind::Hermes | Kind::OpenCode => write_json(
                 stdin,
-                json!({"jsonrpc":"2.0","id":wire,"method":"session/prompt","params":{"sessionId":self.acp_active_session(),"prompt":request.acp_content()?}}),
+                json!({"jsonrpc":"2.0","id":wire,"method":"session/prompt","params":{"sessionId":self.acp_active_session(),"prompt":self.steer_prompt(&request)?}}),
             )?,
             _ => unreachable!(),
         }
         self.steering.insert(wire, (message, Instant::now()));
         Ok(Vec::new())
+    }
+    /// Prompt blocks for a follow-up: the control block is only prepended when
+    /// the Agent does not take it as a system prompt and the session has not
+    /// already received it (the first turn's `session/prompt`).
+    fn steer_prompt(&self, request: &Request) -> Result<Value, String> {
+        let mut blocks = request.acp_content()?;
+        if self.request.settings.text_only || self.acp.system_prompt {
+            return Ok(blocks);
+        }
+        let Some(control) = self.request.settings.control.as_ref() else {
+            return Ok(blocks);
+        };
+        let instructions = &control.instructions;
+        if instructions.trim().is_empty() {
+            return Ok(blocks);
+        }
+        let sent = self
+            .acp
+            .instructions_sent
+            .as_deref()
+            .is_some_and(|digest| digest == super::acp::instructions_digest(instructions));
+        if sent {
+            return Ok(blocks);
+        }
+        if let Some(text) = blocks
+            .get(0)
+            .and_then(|block| block["text"].as_str())
+            .map(str::to_owned)
+        {
+            blocks[0]["text"] = format!("{instructions}\n\n{text}").into();
+        }
+        Ok(blocks)
     }
     pub(super) fn steer_response(&mut self, value: &Value) -> Option<Vec<Event>> {
         let wire = value["id"].as_str()?;

@@ -2,6 +2,7 @@
 //! Mirrors the ACP adapters in src/integrations/harness/providers. Providers own
 //! filesystem/terminal access; we never claim client capabilities we cannot serve.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -46,6 +47,10 @@ pub(super) struct State {
     notices: Vec<Event>,
     stale_model: Option<String>,
     mode: Option<&'static str>,
+    /// Agent advertises `sessionCapabilities.systemPrompt` (ACP 1.x).
+    pub(super) system_prompt: bool,
+    /// Hash of control instructions already sent in this session's history.
+    pub(super) instructions_sent: Option<String>,
 }
 
 pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), String> {
@@ -99,10 +104,55 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
             command.arg("acp");
         }
     }
+    // The gateway child inherits the provider environment, so deferred
+    // servers' bindings must live there (never in the staged config).
+    if !settings.text_only {
+        if let Some(control) = settings.control.as_ref() {
+            let executable = std::env::current_exe().ok();
+            let delivery = crate::mcp_gateway::deliver(control, executable.as_deref(), true);
+            for server in &delivery.lazy {
+                crate::control::apply_bindings(command, server);
+            }
+        }
+    }
     Ok(())
 }
 
+/// Stable digest of a control block as sent to one ACP session.
+pub(super) fn instructions_digest(instructions: &str) -> String {
+    format!("{:x}", Sha256::digest(instructions.as_bytes()))
+}
+
 impl Protocol {
+    /// Effective registry delivery for this turn (direct + optional gateway).
+    fn acp_delivery(&self) -> Option<crate::mcp_gateway::Delivery> {
+        if self.request.settings.text_only {
+            return None;
+        }
+        let control = self.request.settings.control.as_ref()?;
+        let executable = std::env::current_exe().ok();
+        Some(crate::mcp_gateway::deliver(
+            control,
+            executable.as_deref(),
+            !self.request.custom_acp(),
+        ))
+    }
+    /// System-level control instructions when the Agent advertises support.
+    fn acp_system_prompt(&self) -> Option<Value> {
+        let text = self.acp_delivery()?.instructions;
+        (!text.trim().is_empty()).then(|| {
+            json!({
+                "mode": "append",
+                "content": [{"type": "text", "text": text}]
+            })
+        })
+    }
+    /// Digest of the control block currently delivered to the session, when
+    /// non-empty. Used to skip repeats and to detect mid-session changes.
+    fn acp_sent_digest(&self) -> Option<String> {
+        let instructions = self.acp_delivery()?.instructions;
+        (!instructions.trim().is_empty()).then(|| instructions_digest(&instructions))
+    }
     /// The native visual tools, plus a Bot's app tool.
     fn mcp_servers(&self) -> Value {
         let settings = &self.request.settings;
@@ -153,11 +203,8 @@ impl Protocol {
         ) {
             list.push(app);
         }
-        if !settings.text_only {
-            if let (Some(control), Some(list)) = (settings.control.as_ref(), servers.as_array_mut())
-            {
-                list.extend(control.mcp.iter().map(crate::control::acp_server));
-            }
+        if let (Some(delivery), Some(list)) = (self.acp_delivery(), servers.as_array_mut()) {
+            list.extend(delivery.servers.iter().map(crate::control::acp_server));
         }
         servers
     }
@@ -311,7 +358,16 @@ impl Protocol {
         self.acp_send(Stage::Initialize, "initialize", params, stdin)
     }
     fn acp_session(&mut self, stdin: &mut impl Write) -> Result<(), String> {
-        let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
+        let mcp = self.mcp_servers();
+        let mut params = json!({"cwd":self.request.cwd,"mcpServers":mcp});
+        let system_prompt = if self.acp.system_prompt {
+            self.acp_system_prompt()
+        } else {
+            None
+        };
+        if let Some(prompt) = &system_prompt {
+            params["systemPrompt"] = prompt.clone();
+        }
         if let Some(id) = &self.request.provider_id {
             params["sessionId"] = id.clone().into();
             if matches!(
@@ -320,15 +376,27 @@ impl Protocol {
             ) {
                 if !matches!(self.request.kind, Kind::Antigravity | Kind::MistralVibe) {
                     params = json!({"sessionId":id});
+                    if let Some(prompt) = &system_prompt {
+                        params["systemPrompt"] = prompt.clone();
+                    }
                 }
                 return self.acp_send(Stage::Resume, "session/resume", params, stdin);
             }
             return self.acp_send(Stage::Load, "session/load", params, stdin);
         }
-        self.acp_new(stdin)
+        if let Some(prompt) = system_prompt {
+            params["systemPrompt"] = prompt;
+        }
+        self.acp_send(Stage::New, "session/new", params, stdin)
     }
     fn acp_new(&mut self, stdin: &mut impl Write) -> Result<(), String> {
-        let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
+        let mcp = self.mcp_servers();
+        let mut params = json!({"cwd":self.request.cwd,"mcpServers":mcp});
+        if self.acp.system_prompt {
+            if let Some(prompt) = self.acp_system_prompt() {
+                params["systemPrompt"] = prompt;
+            }
+        }
         if self.request.kind == Kind::Grok {
             if self.request.settings.access == AccessMode::FullAccess {
                 params["_meta"] = json!({"yoloMode":true});
@@ -339,18 +407,23 @@ impl Protocol {
         }
         self.acp_send(Stage::New, "session/new", params, stdin)
     }
-    /// ACP has no standard system-instruction field, so Native Code's control
-    /// block (global/project instructions + skills catalog) travels with the
-    /// user prompt. It is omitted for compaction and text-only turns.
-    fn acp_prompt_blocks(&self) -> Result<Value, String> {
+    /// Sends the control block once per session: via `systemPrompt` when the
+    /// Agent advertises it, otherwise prepended to the first user prompt (and
+    /// again only if the block changed or after compaction).
+    fn acp_prompt_blocks(&mut self) -> Result<Value, String> {
         let mut blocks = self.request.acp_content()?;
         if self.compact || self.request.settings.text_only {
             return Ok(blocks);
         }
-        let Some(control) = self.request.settings.control.as_ref() else {
+        let Some(delivery) = self.acp_delivery() else {
             return Ok(blocks);
         };
-        if control.instructions.trim().is_empty() {
+        let instructions = delivery.instructions;
+        if instructions.trim().is_empty() {
+            return Ok(blocks);
+        }
+        let digest = instructions_digest(&instructions);
+        if self.acp.instructions_sent.as_deref() == Some(digest.as_str()) {
             return Ok(blocks);
         }
         if let Some(text) = blocks
@@ -358,7 +431,8 @@ impl Protocol {
             .and_then(|block| block["text"].as_str())
             .map(str::to_owned)
         {
-            blocks[0]["text"] = format!("{}\n\n{text}", control.instructions).into();
+            blocks[0]["text"] = format!("{instructions}\n\n{text}").into();
+            self.acp.instructions_sent = Some(digest);
         }
         Ok(blocks)
     }
@@ -399,6 +473,7 @@ impl Protocol {
                 stdin,
             )
         } else if self.compact && self.request.kind == Kind::Grok {
+            self.acp.instructions_sent = None;
             self.acp_send(
                 Stage::Prompt,
                 "_x.ai/compact_conversation",
@@ -406,10 +481,11 @@ impl Protocol {
                 stdin,
             )
         } else {
+            let blocks = self.acp_prompt_blocks()?;
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
-                json!({"sessionId":self.acp.session,"prompt":self.acp_prompt_blocks()?}),
+                json!({"sessionId":self.acp.session,"prompt":blocks}),
                 stdin,
             )
         }
@@ -712,7 +788,14 @@ impl Protocol {
                 return self.acp_session(stdin);
             }
             Stage::Resume if !(kind == Kind::Antigravity && timed_out) => {
-                return self.acp_send(Stage::Load, "session/load", json!({"sessionId":self.request.provider_id,"cwd":self.request.cwd,"mcpServers":self.mcp_servers()}), stdin);
+                let servers = self.mcp_servers();
+                let mut params = json!({"sessionId":self.request.provider_id,"cwd":self.request.cwd,"mcpServers":servers});
+                if self.acp.system_prompt {
+                    if let Some(prompt) = self.acp_system_prompt() {
+                        params["systemPrompt"] = prompt;
+                    }
+                }
+                return self.acp_send(Stage::Load, "session/load", params, stdin);
             }
             Stage::Load => {
                 let lower = detail.to_lowercase();
@@ -937,6 +1020,10 @@ impl Protocol {
         };
         match self.acp.stage {
             Stage::Initialize => {
+                let capability =
+                    &result["agentCapabilities"]["sessionCapabilities"]["systemPrompt"];
+                self.acp.system_prompt =
+                    capability.is_object() || capability.as_bool() == Some(true);
                 if self.request.kind == Kind::MistralVibe
                     && result["protocolVersion"]
                         .as_i64()
@@ -1014,6 +1101,13 @@ impl Protocol {
                 }
             }
             Stage::New | Stage::Load | Stage::Resume => {
+                // Agents with systemPrompt already received the control block
+                // during session setup; others get it on their first prompt.
+                self.acp.instructions_sent = if self.acp.system_prompt {
+                    self.acp_sent_digest()
+                } else {
+                    None
+                };
                 self.acp.session = result["sessionId"]
                     .as_str()
                     .or_else(|| result["session_id"].as_str())
@@ -1818,6 +1912,116 @@ mod tests {
     }
 
     #[test]
+    fn lazy_registry_servers_go_through_the_gateway_on_acp_without_secrets_on_disk() {
+        use std::collections::HashMap;
+        let data = tempfile::tempdir().unwrap();
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.control = Some(crate::control::TurnControl {
+            mcp: vec![crate::control::ControlMcpServer {
+                name: "coolify".into(),
+                description: Some("Deploy apps".into()),
+                transport: crate::mcp_registry::ResolvedTransport::Stdio {
+                    command: "docker".into(),
+                    args: vec!["run".into()],
+                    env: vec![("API_TOKEN".into(), "secret-literal".into())],
+                    cwd: None,
+                },
+                timeout_ms: 30_000,
+                tool_loading: crate::mcp_registry::ToolLoading::Lazy,
+            }],
+            skills: Vec::new(),
+            instructions: "<native_code_control>Native rules</native_code_control>".into(),
+            warnings: Vec::new(),
+            data_dir: Some(data.path().to_path_buf()),
+            lazy_mcp: true,
+        });
+        let servers = p.mcp_servers();
+        let servers = servers.as_array().unwrap();
+        assert!(!servers.iter().any(|server| server["name"] == "coolify"));
+        let gateway = servers
+            .iter()
+            .find(|server| server["name"] == crate::mcp_gateway::SERVER)
+            .expect("gateway server");
+        assert_eq!(gateway["args"][0], "mcp-gateway");
+        assert_eq!(gateway["args"][1], "--config");
+        let config_path = gateway["args"][2].as_str().unwrap();
+        let config_text = std::fs::read_to_string(config_path).unwrap();
+        assert!(!config_text.contains("secret-literal"));
+        assert!(config_text.contains("NATIVE_CODE_MCP_COOLIFY_ENV_0"));
+        // First prompt carries both control rules and the gateway note.
+        let blocks = p.acp_prompt_blocks().unwrap();
+        let text = blocks[0]["text"].as_str().unwrap();
+        assert!(text.contains("Native rules"));
+        assert!(text.contains("Native Code MCP gateway"));
+        assert!(text.contains("find_tools"));
+        // The provider child environment receives the deferred bindings.
+        let mut command = Command::new("unused");
+        configure(&mut command, &p.request).unwrap();
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(env["NATIVE_CODE_MCP_COOLIFY_ENV_0"], "secret-literal");
+    }
+
+    #[test]
+    fn acp_sends_control_instructions_once_unless_changed_or_kept_as_system_prompt() {
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.control = Some(crate::control::TurnControl {
+            mcp: Vec::new(),
+            skills: Vec::new(),
+            instructions: "RULES-V1".into(),
+            warnings: Vec::new(),
+            data_dir: None,
+            lazy_mcp: false,
+        });
+        let first = p.acp_prompt_blocks().unwrap();
+        assert_eq!(first[0]["text"], "RULES-V1\n\nHello");
+        // Same instructions in the same ACP session are not repeated per prompt.
+        let second = p.acp_prompt_blocks().unwrap();
+        assert_eq!(second[0]["text"], "Hello");
+        // A changed control block is delivered again.
+        p.request.settings.control.as_mut().unwrap().instructions = "RULES-V2".into();
+        let changed = p.acp_prompt_blocks().unwrap();
+        assert_eq!(changed[0]["text"], "RULES-V2\n\nHello");
+
+        // Agents advertising systemPrompt receive it at session/new instead.
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.control = Some(crate::control::TurnControl {
+            mcp: Vec::new(),
+            skills: Vec::new(),
+            instructions: "RULES-SYSTEM".into(),
+            warnings: Vec::new(),
+            data_dir: None,
+            lazy_mcp: false,
+        });
+        p.acp.system_prompt = true;
+        let mut out = Vec::new();
+        p.acp_new(&mut out).unwrap();
+        let new_session = last(&mut out);
+        assert_eq!(new_session["params"]["systemPrompt"]["mode"], "append");
+        assert_eq!(
+            new_session["params"]["systemPrompt"]["content"][0]["text"],
+            "RULES-SYSTEM"
+        );
+        // After session/new succeeds, prompt turns do not repeat the block.
+        p.acp.instructions_sent = p.acp_sent_digest();
+        assert_eq!(p.acp_prompt_blocks().unwrap()[0]["text"], "Hello");
+        // A mid-session change is delivered once as a prompt update.
+        p.request.settings.control.as_mut().unwrap().instructions = "RULES-SYSTEM-V2".into();
+        assert_eq!(
+            p.acp_prompt_blocks().unwrap()[0]["text"],
+            "RULES-SYSTEM-V2\n\nHello"
+        );
+        assert_eq!(p.acp_prompt_blocks().unwrap()[0]["text"], "Hello");
+    }
+
+    #[test]
     fn control_layer_injects_mcp_servers_and_instructions_into_acp() {
         let mut p = protocol(Kind::Cursor);
         p.request.settings.control = Some(crate::control::TurnControl {
@@ -1832,6 +2036,7 @@ mod tests {
                         cwd: None,
                     },
                     timeout_ms: 30_000,
+                    tool_loading: crate::mcp_registry::ToolLoading::Lazy,
                 },
                 crate::control::ControlMcpServer {
                     name: "searxng".into(),
@@ -1841,12 +2046,14 @@ mod tests {
                         headers: vec![("Authorization".into(), "Bearer resolved".into())],
                     },
                     timeout_ms: 30_000,
+                    tool_loading: crate::mcp_registry::ToolLoading::Lazy,
                 },
             ],
             skills: Vec::new(),
             instructions: "<native_code_control>Native rules</native_code_control>".into(),
             warnings: Vec::new(),
             data_dir: None,
+            lazy_mcp: false,
         });
         let servers = p.mcp_servers();
         let servers = servers.as_array().unwrap();

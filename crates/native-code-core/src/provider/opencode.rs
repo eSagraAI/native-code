@@ -295,6 +295,10 @@ fn serve_command(
         .as_ref()
         .filter(|_| !request.settings.text_only)
     {
+        // v2 has native Code Mode; v1 and other harnesses without deferred
+        // tools use the compact gateway.
+        let executable = std::env::current_exe().ok();
+        let delivery = crate::mcp_gateway::deliver(control, executable.as_deref(), !v2);
         for server in &control.mcp {
             crate::control::apply_bindings(&mut command, server);
         }
@@ -305,14 +309,17 @@ fn serve_command(
                 .flatten()
         });
         let instructions_file = data_dir.as_deref().and_then(|dir| {
-            (!control.instructions.trim().is_empty())
+            (!delivery.instructions.trim().is_empty())
                 .then(|| {
-                    crate::control::stage_instructions(dir, "opencode", &control.instructions).ok()
+                    crate::control::stage_instructions(dir, "opencode", &delivery.instructions).ok()
                 })
                 .flatten()
         });
+        let mut effective = control.clone();
+        effective.mcp = delivery.servers;
+        effective.instructions = delivery.instructions;
         let config = crate::control::opencode_config(
-            control,
+            &effective,
             v2,
             skills_stage.as_deref(),
             instructions_file.as_deref(),

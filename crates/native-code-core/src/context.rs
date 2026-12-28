@@ -36,10 +36,29 @@ pub fn claude_used(usage: &Value) -> Option<u64> {
     (used > 0).then_some(used)
 }
 
-/// Estimación de tokens cuando el proveedor no reporta uso: ~4 caracteres por
-/// token, redondeando hacia arriba. Solo se usa como respaldo conservador.
+/// Estimación de tokens cuando el proveedor no reporta uso.
+///
+/// ASCII prose stays at the classic ~4 characters per token (ceiling), so
+/// existing budgets and tests keep their calibration. Non-ASCII characters
+/// (CJK, emoji, accented identifiers) usually tokenize at 1–2 characters per
+/// token, and dense code/punctuation costs more than prose, so both add a
+/// bounded surcharge instead of undercounting by up to 4x.
 pub fn estimate_tokens(text: &str) -> u64 {
-    (text.chars().count() as u64).div_ceil(4)
+    let mut chars = 0u64;
+    let mut non_ascii = 0u64;
+    let mut dense = 0u64;
+    for ch in text.chars() {
+        chars += 1;
+        if !ch.is_ascii() {
+            non_ascii += 1;
+        } else if matches!(ch, '{' | '}' | '<' | '>' | '`' | '\\' | '|' | '#') {
+            dense += 1;
+        }
+    }
+    let base = chars.div_ceil(4);
+    let unicode = non_ascii.div_ceil(2);
+    let code = dense.div_ceil(6);
+    base.saturating_add(unicode).saturating_add(code)
 }
 
 /// Qué hacer con la ventana de contexto antes del siguiente turno.
@@ -213,6 +232,23 @@ mod tests {
         assert_eq!(estimate_tokens("abcd"), 1);
         assert_eq!(estimate_tokens("abcde"), 2);
         assert_eq!(estimate_tokens(&"x".repeat(4000)), 1000);
+    }
+
+    #[test]
+    fn estimate_tokens_counts_unicode_and_dense_code_without_regressing_ascii_prose() {
+        let prose = "The quick brown fox jumps over the lazy dog while reviewing the patch.";
+        assert_eq!(
+            estimate_tokens(prose),
+            (prose.chars().count() as u64).div_ceil(4)
+        );
+        // Eight CJK characters cost more than two tokens.
+        assert!(estimate_tokens("关于上下文节省的测试文本") >= 5);
+        // Dense JSON keys/punctuation cost more than plain prose of equal length.
+        let dense = r#"{"a":{"b":1},"c":{"d":2},"e":{"f":3},"g":{"h":4}}"#;
+        assert!(
+            estimate_tokens(dense) > (dense.chars().count() as u64).div_ceil(4),
+            "dense code must not be underestimated"
+        );
     }
 
     #[test]
