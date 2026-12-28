@@ -38,6 +38,18 @@ pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usi
         .map_or(default, |n| n as usize)
         .clamp(min, max)
 }
+/// Defers a Shell update until the current `Bots` update ends: Shell reads
+/// the roster, so updating it re-entrantly would panic on the live Bots lease.
+fn defer_shell(
+    owner: &WeakEntity<Shell>,
+    cx: &mut App,
+    update: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+) {
+    let owner = owner.clone();
+    cx.defer(move |cx| {
+        let _ = owner.update(cx, update);
+    });
+}
 /// A Bot as the app actions report it: enough to identify and manage it
 /// without returning every queued outbox entry or document body.
 pub(super) fn bot_view(bot: &Bot, roster: &bot::Roster) -> Value {
@@ -535,37 +547,35 @@ impl Bots {
                                 });
                             }
                         }
+                        // Every Shell update is deferred until this Bots update
+                        // ends: Shell reads the roster (Projects & threads,
+                        // sidebar, capabilities) and updating it re-entrantly
+                        // would panic on the live Bots lease.
                         Effect::Groups(project, groups) => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.bot_apply_groups(project, groups, cx)
-                            });
+                            defer_shell(&this.owner, cx, move |owner, cx| {
+                                owner.bot_apply_groups(project, groups, cx);
+                            })
                         }
                         Effect::Todos => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.todos_changed(cx);
-                            });
+                            defer_shell(&this.owner, cx, |owner, cx| owner.todos_changed(cx))
                         }
-                        Effect::Webhooks => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.sync_webhook_server(false, cx);
-                            });
-                        }
-                        Effect::Telegram => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.sync_telegram_runtime(true, cx);
-                                owner.sync_settings(cx);
-                            });
-                        }
+                        Effect::Webhooks => defer_shell(&this.owner, cx, |owner, cx| {
+                            owner.sync_webhook_server(false, cx);
+                        }),
+                        Effect::Telegram => defer_shell(&this.owner, cx, |owner, cx| {
+                            owner.sync_telegram_runtime(true, cx);
+                            owner.sync_settings(cx);
+                        }),
                         Effect::Automation { card, launch } => {
                             if let Some(card) = card {
                                 let key = this.caller_key(&bot_id, call.session);
                                 this.upsert_automation_card(Some(call.session), &key, card, cx);
                             }
                             if let Some(due) = launch
-                                && let Some(owner) = this.owner.upgrade()
+                                && this.owner.upgrade().is_some()
                             {
-                                owner.update(cx, |owner, cx| {
-                                    owner.launch_automation_from_bot(*due, cx)
+                                defer_shell(&this.owner, cx, move |owner, cx| {
+                                    owner.launch_automation_from_bot(*due, cx);
                                 });
                             }
                         }
@@ -602,19 +612,28 @@ impl Bots {
                                     error: None,
                                 });
                             }
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.bot_install_app(summary, *settings, draft, cx)
+                            let owner = this.owner.clone();
+                            let settings = *settings;
+                            window.defer(cx, move |window, cx| {
+                                let _ = owner.update(cx, |shell, cx| {
+                                    shell.bot_install_app(summary, settings, draft, cx);
+                                    // Like Tauri, Bot launches stay in the
+                                    // background even if the agent asks to
+                                    // reveal a tab. Only an explicit split
+                                    // places a new session in the workspace.
+                                    if let Some(placement) = placement {
+                                        shell.app_place_launch(
+                                            id,
+                                            Some(placement),
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
                             });
                             this.save(cx);
                             this.group_launch(&bot_id, id, cx);
-                            // Like Tauri, Bot launches stay in the background
-                            // even if the agent asks to reveal a tab. Only an
-                            // explicit split places a new session in the workspace.
-                            if placement.is_some() {
-                                let _ = this.owner.update(cx, |owner, cx| {
-                                    owner.app_place_launch(id, placement, true, window, cx)
-                                });
-                            }
                         }
                     }
                     this.reload_files(&bot_id, cx);
@@ -2450,9 +2469,9 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
     }
 
     fn open_automation_card(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(owner) = self.owner.upgrade() {
-            owner.update(cx, |shell, cx| shell.open_automation_view(id, cx));
-        }
+        defer_shell(&self.owner, cx, move |shell, cx| {
+            shell.open_automation_view(id, cx);
+        });
     }
 
     /// Runs a real control from a live automation card in a Bot's chat.
@@ -2532,9 +2551,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                             this.upsert_automation_card(source_session, &target, card, cx);
                         }
                         if let Some(due) = result.launch
-                            && let Some(owner) = this.owner.upgrade()
+                            && this.owner.upgrade().is_some()
                         {
-                            owner.update(cx, |owner, cx| owner.launch_automation_from_bot(due, cx));
+                            defer_shell(&this.owner, cx, move |owner, cx| {
+                                owner.launch_automation_from_bot(due, cx);
+                            });
                         }
                     }
                     Err(error) => this.error = Some(error),
@@ -2584,8 +2605,10 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             groups.set_color(&folder, color);
             groups.add_to_folder(&folder, session);
         }
-        let _ = self.owner.update(cx, |o, cx| {
-            o.bot_apply_groups(project.clone(), groups.clone(), cx)
+        let applied = groups.clone();
+        let deferred_project = project.clone();
+        defer_shell(&self.owner, cx, move |o, cx| {
+            o.bot_apply_groups(deferred_project, applied, cx);
         });
         let store = self.store.clone();
         cx.background_executor()

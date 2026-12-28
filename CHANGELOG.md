@@ -278,10 +278,48 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   cierre brusco puede perder hasta esos últimos 5 s de texto en streaming.
 - **Needs you no relee los chats de Bot que no han cambiado**
   (`crates/native-code-gpui/src/shell/needs_you.rs`): antes cargaba cada minuto
-  el historial completo de cada chat cerrado.
+  el historial completo de cada chat cerrado. Además suelta el candado del
+  almacén entre chats: antes leía todos los historiales pendientes con un solo
+  `MutexGuard`, bloqueando al resto de la app durante segundos.
+- **Marketplace sin clones ni catálogo reconstruido por frame**
+  (`crates/native-code-gpui/src/marketplace/`): la instantánea de conectores se
+  comparte con `Arc` en lugar de clonar todo el catálogo en cada `render`, y el
+  catálogo curado de respaldo se construye una sola vez (`OnceLock`) en vez de
+  en cada frame animado de carga. Búsqueda, orden, conteos y agrupación de Apps
+  trabajan con referencias y solo clonan la vista previa visible; Skills
+  filtra/ordena con referencias (`filter_skill_refs`) y solo copia las tarjetas
+  que se dibujan, en lugar de clonar todas las skills (con sus instrucciones)
+  varias veces por render.
+- **Enviar un prompt deja de esperar al almacén**
+  (`crates/native-code-gpui/src/composer_completion.rs`,
+  `shell.rs`, `shell/bots.rs`, `bots/mod.rs`,
+  `crates/native-code-core/src/bot.rs`, `runtime/persistence.rs`):
+  `prepare_prompt` solo toma el candado si el texto menciona una nota;
+  `active_capabilities` resuelve el Bot propietario desde el roster en memoria
+  (antes `Roster::load` releía y normalizaba todo el roster en cada update del
+  Shell); el guardado del roster normaliza y serializa fuera del candado;
+  `bot_track_sessions` suelta el candado por sesión y el guardado del contexto
+  ya no lo retiene durante la escritura del historial.
+- **Guardar hilos largos toca menos historial**
+  (`crates/native-code-core/src/store/shared/blocks.rs`): `blocks::merge` ya no
+  proyecta el historial ya guardado antes del delta; cuenta sus filas sin crear
+  texto ni clones de salida de herramientas y solo proyecta/edita la cola
+  afectada. Probe `store::perf_probes::probe_streaming_saves_of_a_long_thread`
+  (`native-dev`): 1 MB de 20,9 a 16,2 ms por guardado con el candado cogido;
+  5 MB de 114,5 a 93,9 ms.
 
 ### Corregido
 
+- **Crash al lanzar una sesión desde un Bot con Projects & threads abierto**
+  (`crates/native-code-gpui/src/bots/host.rs`, `bots/panels.rs`,
+  `shell.rs`): `call_work`/`app_call_ready` actualizaban el Shell mientras
+  `Bots` seguía prestado y el refresco de Projects & threads leía
+  `hidden_session` de nuevo (`cannot read native_code::bots::Bots while it is
+  already being updated`). Esos efectos, `group_launch`, las tarjetas de
+  automatización y el navegador flotante se difieren al final del ciclo de
+  efectos; `project_thread_ids` calcula los hilos ocultos de una sola pasada
+  (`Bots::hidden_sessions`). Test de regresión:
+  `bots::tests::app_launch_with_projects_view_open_does_not_reenter_bots`.
 - **Computer Use: fricciones al día con Cua Driver 0.87.0**
   ([`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md)): mensajes de error y guía
   alineados con los ajustes reales («Stay in the background» / «Full input»),

@@ -9,7 +9,7 @@ impl Shell {
         self.active_app_view.is_some()
     }
 
-    pub(super) fn app_view_label(&self) -> Option<&'static str> {
+    pub(crate) fn app_view_label(&self) -> Option<&'static str> {
         self.active_app_view.map(|view| match view {
             AppView::NeedsYou => "Needs you",
             AppView::Inbox => "Inbox",

@@ -66,6 +66,85 @@ Windows 11 x64. Sin tocar `native-dev` ni la app abierta del usuario.
   integración con la ventana real; su lógica de transporte está cubierta en
   core y la de entrega/respuesta en `Bots` + `TelegramOutbound`.
 
+## Rendimiento y crash de Bots: prompt, Marketplace y contención del almacén (2026-12-28)
+
+Rama `nc/native-5814840968552366-1798480009077` sobre `dev` (`ea35061`),
+Windows 11 x64, Rust 1.100.1, perfil `native-dev` con target propio del
+worktree. No se tocó la app abierta del usuario ni `native-dev`; los números se
+midieron con probes y tests deterministas locales (sin red real ni datos del
+usuario).
+
+### Causas raíz encontradas
+
+- **Crash reproducible** (`2026-12-28 18:44:31`, log de desarrollo): al lanzar
+  `sessions.start` desde un Bot con Projects & threads activo, `Bots::call_work`
+  ejecutaba el efecto `Start` dentro de su propio update, actualizaba el Shell
+  (`bot_install_app` → `invalidate_chrome` → `refresh_projects_view` →
+  `project_thread_ids`) y éste volvía a leer `Bots::hidden_session` mientras
+  `Bots` seguía prestado (`cannot read native_code::bots::Bots while it is
+  already being updated`). `group_launch`, las tarjetas de automatización y el
+  navegador flotante tenían la misma reentrada latente.
+- **Contención del almacén** (958 avisos `Waited … ms for the session store` en
+  el log): `needs_you` leía todos los historiales de Bots cerrados con un solo
+  `MutexGuard` (esperas de 1–3,8 s en workers y main); `active_capabilities`
+  recargaba y normalizaba el roster completo (`Roster::load`) en cada update del
+  Shell; `bot_track_sessions` retenía el candado durante todo el bucle;
+  `Bots::save` normalizaba y serializaba el roster con el candado cogido; y
+  `blocks::merge` proyectaba todo el historial guardado en cada guardado.
+- **Marketplace**: `Marketplace::render` clonaba la instantánea completa de
+  conectores (hasta ~2500 apps remotas) varias veces por frame y reconstruía el
+  catálogo curado de respaldo (`default_snapshot`) en cada frame animado de
+  carga; Apps y Skills filtraban/agrupaban clonando todo el catálogo (Skills
+  clonando instrucciones de todas las skills) antes de dibujar solo una vista
+  previa.
+- **Enviar prompt**: `prepare_prompt` tomaba el candado del almacén incluso sin
+  `@nota`, y `budget_block_for_send`/capacidades esperaban detrás de los
+  candados largos anteriores.
+
+### Cambios y mediciones
+
+| Medición / cambio | Antes | Después |
+| --- | --- | --- |
+| `probe_streaming_saves_of_a_long_thread` (1 MB, mediana ms con candado) | 20,9 ms | 15,1 ms (mejor serie: 10,6 ms) |
+| `probe_streaming_saves_of_a_long_thread` (5 MB, mediana ms con candado) | 114,5 ms | 69,7 ms (mejor serie: 68,9 ms) |
+| `probe_capability_resolution_reloads_roster` (resolver capacidades por update) | 202,2 µs/llamada | 2,8 µs/llamada (147,5 → 2,2 µs en la última pasada) |
+| `probe_catalog_filtering_and_skill_cloning` Apps curadas (2500 apps) | 0,873 ms/render | 0,025 ms/render |
+| `probe_catalog_filtering_and_skill_cloning` búsqueda (2500 apps) | 1,694 ms/render | 0,964 ms/render |
+| `probe_catalog_filtering_and_skill_cloning` Skills (150 con 5 KiB de instrucciones) | 0,501 ms/render | 0,351 ms/render |
+
+`blocks::merge` cuenta las filas del prefijo no afectado con
+`project_block_firsts` (sin proyectar texto ni salidas de herramientas) y solo
+proyecta la cola que toca el delta; el probe `long::load` (sin cambios de
+código) varió 9,9→7,5 ms (1 MB) y 49,4→33,2 ms (5 MB) entre ejecuciones, lo que
+indica la variabilidad de la máquina; se citan ambas series de `write_rows`.
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — todos los targets; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores. Incluye dos avisos nuevos de Rust 1.100 en `shared.rs`/`blocks.rs` corregidos en el cambio. |
+| Test de regresión del crash (`bots::tests::app_launch_with_projects_view_open_does_not_reenter_bots`) | **OK — 1 passed** tras el último cambio; abre Projects & threads y lanza `sessions.start` desde un Bot sin panic y con la sesión instalada. |
+| Tests GPUI de Marketplace (`marketplace::` incluye `gpui_tests`) | **OK — 22 passed, 0 failed** (incluye el probe A/B y `fallback_snapshot_is_built_once_for_every_loading_frame`); tras los últimos retoques, `marketplace::tests::` **10 passed**. |
+| Tests GPUI de Projects & threads (`shell::projects_view_tests::`) | **OK — 10 passed, 0 failed**. |
+| Tests GPUI de Needs you y Hub (`shell::needs_you_tests::`, `shell::hub_tests::`) | **OK — 6 + 6 passed, 0 failed** (capacidades por hilo, persistencia y UI del hub). |
+| Tests GPUI de persistencia de streaming (`runtime::persistence::tests::`) | **OK — 9 passed, 0 failed** (guardado con debounce, recepción atómica y reanudación). |
+| Tests GPUI de envío y autocompletado (`composer_completion::`, `conversation::submission_tests::`) | **OK — 9 + 10 passed, 0 failed**. |
+| Tests GPUI de Bots afectados (`launch`, `incoming_webhook_wakes`, `sessions_start_enforces`, `bot_todo_actions`, `bot_automations_actions`, `sidebar_hidden`) | **OK — 17 + 1 + 1 + 1 + 1 + 1 passed, 0 failed**. |
+| Tests core (`store::shared::`, `skills::catalog::`, `capabilities::`, `bot::tests::`, `store::shared::blocks::`) | **OK — 62 + 9 + 5 + 18 + 14 passed, 0 failed** (incluye `light_projection_matches_full_projection_counts_and_flags` y `streaming_merge_only_rewrites_the_tail`). |
+| Probes core (`store::perf_probes::probe_`) | **OK — 6 passed**, cifras en la tabla superior. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos, versión, includes, 419 enlaces Markdown, secretos). |
+| `npm run check:fast` | **OK** — 23 pass, 2 skip macOS. |
+
+No se ejecutó la suite completa de `native-code-core` ni la de
+`native-code-gpui`; no se hizo smoke visual con binario release ni se tocó la
+instancia abierta del usuario. Queda como límite que la escritura de un
+historial muy grande sigue parseando/serializando el `blocks_json` completo
+bajo el candado (aunque `merge` ya no reproyecta el prefijo): reducir más ese
+tiempo requiere separar el parseo/serializado del `Mutex` o trocear el
+almacenamiento por bloques.
+
 ## Proactividad seleccionable: líder, seguimiento y avisos (2026-12-28)
 
 Rama `nc/native-8030319226828302-1798464363232` sobre `dev` (`34fec29`),

@@ -932,7 +932,7 @@ impl Store {
         }
         if let Some(conn) = &shared.extras_db {
             let tx = sql(conn.unchecked_transaction())?;
-            for (key, value) in changed.iter().copied() {
+            for &(key, value) in &changed {
                 sql(tx.execute(
                     "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     params![key, value],

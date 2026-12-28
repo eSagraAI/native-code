@@ -1567,10 +1567,21 @@ entidad `Bots`.
   `Store::session_provider_matches` responde con una consulta puntual lo que
   antes cargaba todas las sesiones/remotas en cada evento de proveedor o
   guardado de contexto; `session_sidebar_metadata` deriva `worktrees` del
-  mismo recorrido de `mobile_session_metadata`; `blocks::merge` proyecta cada
-  bloque una sola vez y no clona el historial no afectado; y
-  `Store::session_capabilities_many` resuelve en una pasada los overrides de
-  muchos hilos (antes: dos consultas y una carga de roster por fila).
+  mismo recorrido de `mobile_session_metadata`; `blocks::merge` cuenta las
+  filas del prefijo no afectado sin proyectarlo ni clonarlo y solo proyecta la
+  cola que toca el delta; y `Store::session_capabilities_many` resuelve en una
+  pasada los overrides de muchos hilos (antes: dos consultas y una carga de
+  roster por fila). Los llamadores del Shell resuelven las capacidades con el
+  roster vivo de `Bots` en vez de recargarlo del almacén en cada update.
+- El candado del almacén no se retiene en trabajos largos: `needs_you` lee un
+  chat guardado por guard, `bot_track_sessions` consulta una sesión a la vez,
+  el roster de Bots se normaliza y serializa antes de tomar el candado, y el
+  guardado de contexto suelta el candado tras escribir el historial. Las
+  actualizaciones del Shell pedidas desde `Bots` se difieren al final del ciclo
+  de efectos para que el Shell nunca lea `Bots` mientras éste sigue prestado.
+  El Marketplace comparte su instantánea de conectores con `Arc`, cachea el
+  catálogo de respaldo y filtra/agrupa Apps y Skills por referencias,
+  clonando solo las tarjetas visibles.
 - La CLI de bridges/MCP y el parseo de flags de escritorio viven en
   `crates/native-code-gpui/src/cli.rs` (tabla única de comandos, salida y
   códigos de error testeables); `main.rs` conserva solo el arranque de la app.

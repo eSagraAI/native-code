@@ -2173,10 +2173,16 @@ impl Shell {
                 );
             }
         }
-        if let Some(id) = self.workspace.active
-            && let Ok(store) = locked(&self.store)
-        {
-            return store.resolve_session_capabilities(id, None);
+        if let Some(id) = self.workspace.active {
+            // Prefer the live roster: resolving from the store reloads and
+            // parses the whole Bot roster on every Shell update.
+            let owner = self
+                .bots
+                .as_ref()
+                .and_then(|bots| bots.read(cx).roster.owner_of_session(id).cloned());
+            if let Ok(store) = locked(&self.store) {
+                return store.resolve_session_capabilities(id, owner.as_ref());
+            }
         }
         native_code_core::capabilities::resolve(
             native_code_core::capabilities::global(),
@@ -7776,12 +7782,14 @@ impl Shell {
     pub(super) fn project_thread_ids(&self, project: &str, cx: &App) -> Vec<i64> {
         // No selected worktree means the whole project, as in the desktop
         // sidebar. Tab restoration still uses the stricter execution scope.
+        let bot_hidden = self
+            .bots
+            .as_ref()
+            .map(|manager| manager.read(cx).hidden_sessions())
+            .unwrap_or_default();
         let listable = |id: i64| {
             let s = self.session_metadata(id, cx);
-            !self
-                .bots
-                .as_ref()
-                .is_some_and(|m| m.read(cx).hidden_session(id))
+            !bot_hidden.contains(&id)
                 && s.summary.cwd == project
                 && s.summary.has_messages
                 && !self.orchestration_worker(id)

@@ -733,6 +733,26 @@ impl Bots {
     pub(crate) fn showing_view(&self) -> bool {
         self.active_room.is_some() || self.active.is_some()
     }
+    /// Every session hidden from the project/thread lists, computed in one
+    /// roster pass. Callers filtering many ids must not re-walk the roster per
+    /// session.
+    pub(crate) fn hidden_sessions(&self) -> HashSet<i64> {
+        let mut hidden: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
+        for bot in &self.roster.bots {
+            hidden.extend(bot.thread_sessions());
+            hidden.extend(bot.habit_sessions.iter().copied());
+            if !bot.show_started_sessions_in_sidebar {
+                hidden.extend(bot.launches.iter().map(|launch| launch.session_id));
+            }
+        }
+        hidden.extend(
+            self.roster
+                .groups
+                .iter()
+                .filter_map(|group| group.session_id),
+        );
+        hidden
+    }
     pub(crate) fn hidden_session(&self, id: i64) -> bool {
         self.is_bot_session(id)
             || self.roster.bots.iter().any(|m| {
@@ -1237,8 +1257,10 @@ impl Bots {
                 previous.await;
             }
             let work = cx.background_executor().spawn(async move {
+                // Normalize and encode before taking the shared store lock.
+                let encoded = roster.encoded()?;
                 let db = locked(&store)?;
-                roster.save(&db)
+                db.save_setting(native_code_core::bot::ROSTER_SETTING, &encoded)
             });
             let result = work.await;
             let _ = this.update(cx, |this, cx| match result {
