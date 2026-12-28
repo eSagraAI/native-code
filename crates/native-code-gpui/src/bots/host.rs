@@ -794,8 +794,8 @@ impl Bots {
                         .map(str::trim)
                         .filter(|id| !id.is_empty())
                         .map(str::to_owned),
-                    pending: flag(&input, "pending", true),
-                    history: flag(&input, "history", true),
+                    pending: flag(&input, "pending", false),
+                    history: flag(&input, "history", false),
                 };
                 self.proactivity_action(action, cx);
                 let value = json!({

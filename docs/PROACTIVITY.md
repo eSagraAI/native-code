@@ -124,8 +124,9 @@ Disponibles para Bots y Operator (validación en `bot::api` y
   defecto es el Bot llamante (o el líder seleccionado en Operator).
 - `proactivity.complete { id }` / `proactivity.dismiss { id }` → mueven la
   propuesta al historial como `done` o `dismissed`.
-- `proactivity.clear { agent?, pending?, history? }` → limpia pendientes y/o
-  historial (por defecto ambos; `agent` opcional).
+- `proactivity.clear { agent?, pending?, history? }` → limpia lo indicado:
+  requiere al menos `pending:true` o `history:true` (ambos para las dos
+  listas); `agent` es opcional y sin él limpia a todos los agentes.
 
 ## Tests y selectores
 

@@ -186,17 +186,18 @@ impl Bots {
         let mut settings = self.proactivity.clone();
         settings.normalize(&self.roster);
         self.proactivity = settings.clone();
-        let mut board = std::mem::take(&mut self.proactivity_board);
         let admitted = product::plan(
             &settings,
             &self.roster,
-            &mut board,
+            &mut self.proactivity_board,
             &[(agent.to_owned(), raws)],
             now,
         );
-        board.mark_check(agent, now, !admitted.is_empty());
-        let delivered = board.mark_delivered(&settings, &self.roster, now);
-        self.proactivity_board = board;
+        self.proactivity_board
+            .mark_check(agent, now, !admitted.is_empty());
+        let delivered = self
+            .proactivity_board
+            .mark_delivered(&settings, &self.roster, now);
         self.persist_proactivity(cx);
         self.queue_followups(delivered, cx);
     }
@@ -209,9 +210,9 @@ impl Bots {
         }
         let settings = self.proactivity.clone();
         let now = native_code_core::time::now_ms();
-        let mut board = std::mem::take(&mut self.proactivity_board);
-        let delivered = board.mark_delivered(&settings, &self.roster, now);
-        self.proactivity_board = board;
+        let delivered = self
+            .proactivity_board
+            .mark_delivered(&settings, &self.roster, now);
         if delivered.is_empty() {
             return;
         }

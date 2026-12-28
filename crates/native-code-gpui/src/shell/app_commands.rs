@@ -424,11 +424,11 @@ impl Shell {
                     pending: input
                         .get("pending")
                         .and_then(Value::as_bool)
-                        .unwrap_or(true),
+                        .unwrap_or(false),
                     history: input
                         .get("history")
                         .and_then(Value::as_bool)
-                        .unwrap_or(true),
+                        .unwrap_or(false),
                 };
                 let board = manager.update(cx, |bots, cx| {
                     bots.proactivity_action(clear, cx);

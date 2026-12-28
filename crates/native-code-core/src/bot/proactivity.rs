@@ -62,7 +62,7 @@ pub struct QuietHours {
     pub to: String,
 }
 
-pub fn minute_of_day(value: &str) -> Option<u32> {
+fn minute_of_day(value: &str) -> Option<u32> {
     let (hour, minute) = value.split_once(':')?;
     if hour.len() != 2 || minute.len() != 2 {
         return None;

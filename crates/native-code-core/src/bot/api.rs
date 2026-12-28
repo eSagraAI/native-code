@@ -175,6 +175,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if key == "before" && !value.is_string() && value.as_u64().is_none() {
             return Err("before must be a turn ID".into());
         }
+        // Only a JSON integer is accepted: strings (including anything that
+        // looks like a command or a session name) are rejected here.
         if key == "session" && value.as_i64().is_none() {
             return Err("session must be a numeric session ID".into());
         }
@@ -514,6 +516,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 return Err(format!("{key} must be text"));
             }
         }
+    }
+    if action == "proactivity.clear"
+        && !["pending", "history"]
+            .iter()
+            .any(|key| input.get(*key).and_then(Value::as_bool) == Some(true))
+    {
+        return Err("proactivity.clear needs pending:true, history:true or both".into());
     }
     if let Some(level) = input.get("proactivity") {
         if level

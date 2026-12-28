@@ -5,7 +5,7 @@
 //! the deterministic coordination that keeps several agents from repeating
 //! each other. Per-Bot narration (`bot::proactivity`) stays separate: it
 //! controls progress notes inside a running turn and is not changed here.
-use crate::bot::proactivity::{minute_of_day, QuietHours};
+use crate::bot::proactivity::QuietHours;
 use crate::bot::Roster;
 use chrono::{Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
@@ -1245,11 +1245,6 @@ pub fn local_label(now: u64) -> String {
     time.format("%Y-%m-%d %H:%M").to_string()
 }
 
-/// Minute-of-day helper for callers that already hold a `HH:MM` value.
-pub fn parse_time(value: &str) -> Option<u32> {
-    minute_of_day(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2197,6 +2192,9 @@ mod tests {
         )
         .is_ok());
         assert!(validate("proactivity.clear", &json!({"pending": "yes"})).is_err());
+        assert!(validate("proactivity.clear", &json!({})).is_err());
+        assert!(validate("proactivity.clear", &json!({"agent": "bot-a"})).is_err());
+        assert!(validate("proactivity.clear", &json!({"history": true})).is_ok());
         assert!(raw_from_value(&json!({"topic": "bogus", "title": "x"})).is_err());
         assert!(raw_from_value(&json!({"topic": "ideas", "title": "  "})).is_err());
         let raw = raw_from_value(&json!({"topic": "next_steps", "title": "Plan", "sessionId": 3}))
