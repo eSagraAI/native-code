@@ -480,6 +480,10 @@ pub struct Message {
     /// Live delivery state; `queued` until dispatch hands it to a turn.
     #[serde(default)]
     pub delivery: crate::delivery::DeliveryStatus,
+    /// Present when this message arrived through a paired Telegram chat;
+    /// the finished turn's reply returns to that chat only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<crate::telegram::TelegramOrigin>,
 }
 impl Message {
     pub fn thread_id(&self) -> &str {

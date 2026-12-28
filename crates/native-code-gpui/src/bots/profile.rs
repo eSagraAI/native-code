@@ -790,9 +790,84 @@ impl Bots {
             .child(divider())
             .child(self.profile_webhooks(bot))
             .child(divider())
+            .child(self.profile_telegram(bot))
+            .child(divider())
             .child(self.profile_skills(bot, cx))
             .child(divider())
             .child(actions)
+            .into_any_element()
+    }
+
+    /// This Bot's Telegram connection state, read from the shared service when
+    /// available. Never shows the token; pairing and chats live in Settings.
+    fn profile_telegram(&self, bot: &Bot) -> AnyElement {
+        let connection = native_code_core::telegram::global()
+            .and_then(|service| service.connection(&bot.id).ok().flatten());
+        let (status, tint, detail) = match connection {
+            Some(connection) => {
+                let username = format!("@{}", connection.username);
+                let (state, tint) = match connection.state.as_str() {
+                    "listening" => ("Listening", crate::theme::status_ok()),
+                    "connecting" => ("Connecting", crate::theme::status_warn()),
+                    "error" => ("Error", crate::theme::status_fail()),
+                    _ => ("Connected", content(0.6)),
+                };
+                let detail = connection
+                    .last_error
+                    .filter(|error| !error.trim().is_empty())
+                    .unwrap_or_else(|| "Paired chats can talk to this Bot on Telegram.".into());
+                (format!("{username} · {state}"), tint, detail)
+            }
+            None => (
+                "Not connected".to_string(),
+                content(0.45),
+                "Link this Bot to its own Telegram bot with @BotFather.".to_string(),
+            ),
+        };
+        div()
+            .debug_selector(|| "bot-profile-telegram".into())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(section_label("Telegram"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(icon("send", 13.).text_color(content(0.55)))
+                            .child(
+                                div()
+                                    .debug_selector(|| "bot-profile-telegram-status".into())
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(content(0.82))
+                                    .child(status),
+                            ),
+                    )
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(tint)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.42))
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(content(0.38))
+                    .child("Manage tokens, pairing links and chats in Settings → Telegram."),
+            )
             .into_any_element()
     }
 

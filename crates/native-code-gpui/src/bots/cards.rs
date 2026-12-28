@@ -1133,6 +1133,138 @@ fn webhook_card(value: &Value) -> AnyElement {
         .into_any_element()
 }
 
+/// TelegramCard: a paired Telegram message that reached this Bot. The sender
+/// and preview are visible; the payload is marked as untrusted data.
+fn telegram_card(value: &Value) -> AnyElement {
+    let sender = value["displayName"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Telegram user")
+        .to_string();
+    let username = value["username"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| format!("@{}", name.trim_start_matches('@')))
+        .unwrap_or_default();
+    let preview = value["preview"].as_str().unwrap_or_default().to_string();
+    let chat_id = value["chatId"].as_i64().unwrap_or_default();
+    let received = value["receivedAt"].as_u64().unwrap_or(0);
+    let id = value["id"].as_str().unwrap_or_default().to_string();
+    let when = if received > 0 {
+        super::scheduler::when(received, native_code_core::time::now_ms())
+    } else {
+        String::new()
+    };
+    let mut meta = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(11.))
+        .text_color(content(0.45))
+        .child("Telegram")
+        .child(
+            div()
+                .rounded(px(4.))
+                .bg(content(0.08))
+                .px(px(5.))
+                .py(px(1.))
+                .text_color(content(0.62))
+                .child("Untrusted data"),
+        );
+    if !username.is_empty() {
+        meta = meta.child(format!("· {username}"));
+    }
+    if chat_id != 0 {
+        meta = meta.child(format!("· chat {chat_id}"));
+    }
+    if !when.is_empty() {
+        meta = meta.child(format!("· {when}"));
+    }
+    let title = if sender.trim().is_empty() {
+        username.clone()
+    } else if username.is_empty() {
+        sender.clone()
+    } else {
+        format!("{sender} · {username}")
+    };
+    div()
+        .id(SharedString::from(format!("bot-telegram-card-{id}")))
+        .debug_selector({
+            let id = id.clone();
+            move || format!("bot-telegram-card-{id}")
+        })
+        .role(Role::Group)
+        .aria_label(format!("Telegram message from {sender}"))
+        .max_w(px(460.))
+        .min_w(px(280.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(content(0.12))
+        .bg(content(0.035))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded(px(9.))
+                        .bg(content(0.08))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("message-square", 15.).text_color(content(0.75))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(content(0.95))
+                                .child(title),
+                        )
+                        .child(meta),
+                ),
+        )
+        .when(!preview.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(content(0.07))
+                    .bg(content(0.03))
+                    .px_2p5()
+                    .py_2()
+                    .max_h(px(96.))
+                    .overflow_hidden()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.65))
+                    .child(preview),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(content(0.4))
+                .child("Delivered from Telegram to this Bot · marked as untrusted"),
+        )
+        .into_any_element()
+}
+
 /// AppEventCard: a compact record of a connected-app trigger event that ran a
 /// Bot-owned automation. The preview is redacted and marked as untrusted data.
 fn app_event_card(value: &Value) -> AnyElement {
@@ -1637,6 +1769,7 @@ pub(crate) fn render(
         "choices" => return choices(value, chosen, cx),
         "automation" => return automation(value, cx),
         "webhook" => return webhook_card(value),
+        "telegram" => return telegram_card(value),
         "app_event" => return app_event_card(value),
         "delegation" => return delegation_card(value, false, motion, expanded, cx),
         "delegation-reply" => return delegation_card(value, true, motion, expanded, cx),

@@ -55,6 +55,8 @@ pub(crate) struct SettingsContext {
     pub store: Option<crate::runtime::Database>,
     /// The shared incoming-webhooks service, when the app initialized it.
     pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
+    /// The shared per-Bot Telegram service.
+    pub telegram: Option<std::sync::Arc<native_code_core::telegram::TelegramService>>,
     pub bots: Vec<BotSetting>,
     /// Global Proactivity policy and its pending/history follow-ups.
     pub proactivity: native_code_core::proactivity::Settings,
@@ -87,6 +89,11 @@ impl PartialEq for SettingsContext {
             _ => {}
         }
         match (&self.webhooks, &other.webhooks) {
+            (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
+            (None, Some(_)) | (Some(_), None) => return false,
+            _ => {}
+        }
+        match (&self.telegram, &other.telegram) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
@@ -187,6 +194,8 @@ pub(crate) enum SettingsEvent {
     /// Webhook definitions, secrets or receiver settings changed: the shell
     /// re-applies the local receiver lifecycle.
     WebhooksChanged,
+    /// Telegram connection or chats changed: the shell reconciles runners.
+    TelegramChanged,
     /// A spending budget was created, edited, removed or resumed.
     BudgetsChanged,
     /// A managed provider CLI finished installing or updating.
@@ -350,6 +359,7 @@ pub(crate) struct SettingsView {
     vault: pages::VaultState,
     backup: pages::BackupState,
     pub(super) webhooks: pages::WebhooksState,
+    pub(super) telegram: pages::TelegramState,
     runtime_data_dir: Option<std::path::PathBuf>,
     runtime_phases:
         HashMap<native_code_core::provider::Kind, crate::provider_runtimes::RuntimePhase>,
@@ -524,6 +534,7 @@ impl SettingsView {
             vault: pages::VaultState::default(),
             backup: pages::BackupState::default(),
             webhooks: pages::WebhooksState::default(),
+            telegram: pages::TelegramState::default(),
             runtime_data_dir,
             runtime_phases: HashMap::new(),
             runtime_checking: false,
@@ -540,6 +551,7 @@ impl SettingsView {
         this.watch_vault(cx);
         this.watch_backup(cx);
         this.watch_webhooks(cx);
+        this.watch_telegram(cx);
         this.watch_engines(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
@@ -625,6 +637,7 @@ impl SettingsView {
             self.leave_vault(cx);
             self.leave_backup(cx);
             self.leave_webhooks(cx);
+            self.leave_telegram(cx);
             self.leave_engines(cx);
             self.section = section;
             self.nav_scroll.scroll_to_item(model::group_of(section));
@@ -639,6 +652,7 @@ impl SettingsView {
             self.watch_vault(cx);
             self.watch_backup(cx);
             self.watch_webhooks(cx);
+            self.watch_telegram(cx);
             self.watch_engines(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_registry(cx);
@@ -683,6 +697,9 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_webhooks_transient(cx) {
+            return true;
+        }
+        if self.dismiss_telegram_transient(cx) {
             return true;
         }
         if self.dismiss_backup_transient(cx) {

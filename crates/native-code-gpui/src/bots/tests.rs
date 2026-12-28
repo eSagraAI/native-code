@@ -1122,6 +1122,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         thread: None,
                         mode: native_code_core::delivery::SendMode::Queue,
                         delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                        telegram: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1603,6 +1604,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     thread: None,
                     mode: native_code_core::delivery::SendMode::Queue,
                     delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                    telegram: None,
                 });
                 // Keep the notification queued without starting a provider.
                 m.configure_chat(&s.id, cx);
@@ -1653,6 +1655,7 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     thread: None,
                     mode: native_code_core::delivery::SendMode::Queue,
                     delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                    telegram: None,
                 });
                 m.configure_chat(&s.id, cx);
             });
@@ -1693,6 +1696,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         thread: None,
                         mode: native_code_core::delivery::SendMode::Queue,
                         delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                        telegram: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1767,6 +1771,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             thread: None,
             mode: native_code_core::delivery::SendMode::Queue,
             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1904,6 +1909,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             thread: None,
             mode: native_code_core::delivery::SendMode::Queue,
             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -2020,6 +2026,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 thread: None,
                 mode: native_code_core::delivery::SendMode::Queue,
                 delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                telegram: None,
             });
             m.save(cx);
             m.configure_chat(&s.id, cx);
@@ -5125,6 +5132,103 @@ fn incoming_webhook_wakes_the_bot_chat_with_an_untrusted_card(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn telegram_delivery_is_untrusted_and_only_telegram_turns_route_replies(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let incoming = native_code_core::telegram::TelegramIncoming {
+        bot_id: s.id.clone(),
+        chat_id: 500,
+        user_id: 77,
+        username: Some("ana".into()),
+        display_name: "Ana".into(),
+        chat_title: None,
+        thread_id: "main".into(),
+        text: "hola bot".into(),
+        update_id: 42,
+        message_id: Some(420),
+    };
+    let envelope = native_code_core::telegram::compose_bot_message("Bot", &incoming);
+    let card = json!({
+        "id": "telegram-500-42",
+        "type": "telegram",
+        "botId": s.id,
+        "chatId": 500,
+        "updateId": 42,
+        "displayName": "Ana",
+        "username": "ana",
+        "preview": "hola bot",
+        "receivedAt": 1_000,
+    });
+    cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            // Block the provider so the queued internal message stays visible.
+            m.chats[&s.id].update(cx, |chat, _| {
+                chat.settings.usage_limit = Some(Default::default());
+            });
+            m.deliver_telegram(&incoming, envelope, card, cx).unwrap();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let bot = m.roster.get(&s.id).unwrap();
+        let queued = bot
+            .outbox
+            .iter()
+            .find(|message| message.telegram.is_some())
+            .expect("the Telegram message is queued with its origin");
+        assert!(
+            queued.internal,
+            "Telegram turns are internal, never user bubbles"
+        );
+        assert_eq!(queued.thread_id(), "main");
+        assert!(queued.text.contains("BEGIN UNTRUSTED TELEGRAM DATA"));
+        assert!(queued.text.contains("hola bot"));
+        assert!(queued.text.contains("@ana"));
+        let origin = queued.telegram.as_ref().unwrap();
+        assert_eq!(origin.chat_id, 500);
+        assert_eq!(origin.update_id, 42);
+        // Only a turn carrying the Telegram origin produces an outbound reply.
+        let reply = native_code_core::telegram::telegram_reply("bot", queued, "respuesta")
+            .expect("Telegram-originated turns route their reply");
+        assert_eq!(reply.origin.chat_id, 500);
+        assert_eq!(reply.text, "respuesta");
+        let mut ui_turn = queued.clone();
+        ui_turn.telegram = None;
+        assert!(
+            native_code_core::telegram::telegram_reply("bot", &ui_turn, "respuesta").is_none(),
+            "replies of UI conversations are never forwarded to Telegram"
+        );
+        // The visible transcript carries a Telegram card with the sender.
+        let rows = m.chats[&s.id].read(cx).bot_rows(cx);
+        let card = rows
+            .iter()
+            .filter(|row| row.role == "bot-card")
+            .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+            .find(|value| value["type"] == "telegram")
+            .expect("the Telegram card is posted in the Bot chat");
+        assert_eq!(card["chatId"], 500);
+        assert_eq!(card["username"], "ana");
+        assert_eq!(card["preview"], "hola bot");
+    });
+    // Archived Bots never process Telegram, even if a message raced in.
+    let archived = cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            if let Some(bot) = m.roster.get_mut(&s.id) {
+                bot.archived = true;
+            }
+            let envelope = native_code_core::telegram::compose_bot_message("Bot", &incoming);
+            m.deliver_telegram(
+                &incoming,
+                envelope,
+                json!({"id": "telegram-500-43", "type": "telegram"}),
+                cx,
+            )
+        })
+    });
+    assert!(archived.unwrap_err().contains("archived"));
+}
+
+#[gpui::test]
 fn app_event_delivery_posts_an_untrusted_card_in_the_bot_chat(cx: &mut TestAppContext) {
     let s = setup(cx);
     let card = json!({
@@ -7050,6 +7154,7 @@ fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mu
             thread: None,
             mode: native_code_core::delivery::SendMode::Queue,
             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: None,
         });
         m.persisted_messages.insert(hop_id.clone());
         m.dispatch(&marea, cx);

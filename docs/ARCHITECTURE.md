@@ -1744,6 +1744,35 @@ entidad `Bots`.
   `native-code webhooks docs` (`webhooks/docs.rs`, `webhooks_bridge.rs`).
   Detalle y límites en [`WEBHOOKS.md`](WEBHOOKS.md).
 
+## Telegram por Bot
+
+- **Motor** (`crates/native-code-core/src/telegram/`): `types.rs` (conexión,
+  vistas sin token, chats, `TelegramOrigin` en `Message`, envoltorio no
+  confiable y troceado a 4096), `api.rs` (Bot API sobre `ureq` con `getMe`,
+  `getWebhookInfo`, `deleteWebhook`, `getUpdates` y `sendMessage`; mapea
+  401/409/429/red y redacta el token de cualquier error), `service.rs`
+  (SQLite `<datos>/telegram/telegram.db` con conexiones, chats y
+  `telegram_updates` para offset/dedupe; token solo en el Vault con tag
+  `telegram`; emparejamiento de un solo uso y autorización en backend),
+  `runner.rs` (un worker de long polling por conexión habilitada con backoff,
+  `retry_after` en 429, parada limpia y errores claros en 401/409) y
+  `tools.rs` (`telegram.*` con scoping Bot/Operator).
+- **App** (`crates/native-code-gpui/src/shell/telegram.rs`): arranca los
+  runners con las conexiones activas de Bots no archivados, los reconcilia al
+  cambiar conexiones o archivar Bots y los para al salir. Despacha mensajes
+  autorizados a `Bots::deliver_telegram` (tarjeta `telegram` en el transcript y
+  turno interno con envoltorio no confiable), resuelve `/start`, `/help`,
+  `/new`, `/status` y `/stop`, y reenvía solo las respuestas de turnos con
+  `Message.telegram` (`TelegramOutbound`) al chat de origen.
+- **UI y agentes**: `settings/pages/telegram.rs` (asistente BotFather, token
+  enmascarado en Vault, estado del runner, código/deep link con copiar y
+  regenerar, chats vinculados con desvincular y desconexión con confirmación),
+  chip de estado en el perfil del Bot (`bots/profile.rs`), acciones
+  `telegram.*` en app access/CLI (`bot/api.rs`, `app_access.rs`,
+  `shell/app_commands.rs`, `bots/host.rs`) y `native-code telegram docs`
+  (`telegram/docs.rs`, `telegram_bridge.rs`). Detalle en
+  [`TELEGRAM.md`](TELEGRAM.md).
+
 ## Disparadores de eventos de apps conectadas (Composio Triggers)
 
 - **Modelo** (`crates/native-code-core/src/automations.rs`): `trigger_kind:

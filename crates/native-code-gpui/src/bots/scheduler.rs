@@ -1969,6 +1969,7 @@ impl Bots {
                             thread: None,
                             mode: native_code_core::delivery::SendMode::Queue,
                             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                            telegram: None,
                         };
                         view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
                     }
@@ -2008,6 +2009,7 @@ impl Bots {
                 thread: None,
                 mode: native_code_core::delivery::SendMode::Queue,
                 delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                telegram: None,
             };
             view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
             return;

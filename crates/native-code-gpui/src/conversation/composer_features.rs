@@ -448,6 +448,10 @@ impl Conversation {
         }
         cx.notify();
     }
+    /// Final assistant answer of the last turn, for Telegram replies.
+    pub(crate) fn final_reply(&self, cx: &gpui::App) -> String {
+        self.transcript.read(cx).final_reply_text(32_000)
+    }
     pub(crate) fn external_outcome(&self, cx: &gpui::App) -> (bool, String) {
         let rows = self.transcript.read(cx).source_rows();
         let start = rows.iter().rposition(|row| row.role == "user").unwrap_or(0);

@@ -401,6 +401,7 @@ impl Bots {
                     thread: stored_thread(&target_thread),
                     mode,
                     delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                    telegram: None,
                 };
                 let key = chat_key(&id, &target_thread);
                 let (planned, steer_unavailable) = self.enqueue_message(&key, message, cx);
