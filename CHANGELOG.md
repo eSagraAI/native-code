@@ -9,6 +9,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Proactividad seleccionable con líder, seguimiento y avisos**
+  ([`docs/PROACTIVITY.md`](docs/PROACTIVITY.md),
+  [`docs/BOTS.md`](docs/BOTS.md)): nueva página **Settings → Proactivity** con
+  toggle maestro opt-in, pestañas Temas (fechas límite, respuestas, próximos
+  pasos e ideas), Seguimiento (Pendientes/Historial, filtro por agente,
+  limpieza con confirmación, abrir/marcar hecha/descartar), Avisos (zona
+  horaria local con DST, ventana 09:00–19:00 y nivel Quiet/Normal/Frequent),
+  Fuentes (chats/hilos, memoria/notas/tareas, email si está conectado y
+  automatizaciones, con permisos heredados del Bot) y selector de agente líder
+  más miembros. El scheduler ejecuta comprobaciones ocultas con modelo de
+  triaje sobre fragmentos mínimos, coordina a varios agentes de forma
+  determinista (el líder gana duplicados), aplica dedupe a 3 días, cooldown,
+  topes diarios y de pendientes por nivel, y entrega cada aviso como mensaje no
+  leído del Bot con notificación de escritorio diferida por horario y quiet
+  hours; las ideas se guardan sin aviso. Persistencia retrocompatible en
+  `proactivity` y `proactivity-board` (`serde(default)`), acciones
+  `proactivity.list|propose|complete|dismiss|clear`, y la configuración
+  existente del Bot se reetiqueta como **Chat narration** sin migrar datos.
 - **Cabeceras HTTP y multiturno real en motores OpenAI-compatible**
   ([`docs/PROVIDERS.md`](docs/PROVIDERS.md),
   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)): `engines.json` admite

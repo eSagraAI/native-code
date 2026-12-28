@@ -44,6 +44,7 @@ pub mod interact;
 pub mod mobile;
 pub mod needs_you;
 pub mod notes;
+pub mod proactivity;
 pub mod process;
 pub mod project_appearance;
 pub mod project_scope;

@@ -93,7 +93,20 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
+        let (proactivity, proactivity_board) = self
+            .bots
+            .as_ref()
+            .map(|manager| {
+                let bots = manager.read(cx);
+                (
+                    bots.proactivity_settings().clone(),
+                    bots.proactivity_board().clone(),
+                )
+            })
+            .unwrap_or_default();
         SettingsContext {
+            proactivity,
+            proactivity_board,
             remote: Some(self.remote.clone()),
             data_dir,
             store: Some(self.store.clone()),
@@ -267,6 +280,45 @@ impl Shell {
                             });
                         })
                         .detach();
+                    }
+                }
+                SettingsEvent::Proactivity(settings) => {
+                    if let Some(m) = this.bots.clone() {
+                        let next = *settings.clone();
+                        m.update(cx, |m, cx| m.set_proactivity(next, cx));
+                    }
+                    this.sync_settings(cx);
+                }
+                SettingsEvent::ProactivityAction(action) => {
+                    if let Some(m) = this.bots.clone() {
+                        let action = action.clone();
+                        m.update(cx, |m, cx| m.proactivity_action(action, cx));
+                    }
+                    this.sync_settings(cx);
+                }
+                SettingsEvent::ProactivityOpen(id) => {
+                    let proposal = this.bots.as_ref().and_then(|m| {
+                        let board = m.read(cx).proactivity_board().clone();
+                        board
+                            .pending
+                            .iter()
+                            .chain(board.history.iter())
+                            .find(|item| &item.id == id)
+                            .cloned()
+                    });
+                    let Some(proposal) = proposal else {
+                        return;
+                    };
+                    this.close_settings(window, cx);
+                    if let Some(session) = proposal
+                        .session
+                        .filter(|session| this.session_summaries.contains_key(session))
+                    {
+                        this.open(session, window, cx);
+                    } else if let Some(m) = this.bots.clone() {
+                        m.update(cx, |m, cx| {
+                            m.open_followup(&proposal.id, window, cx);
+                        });
                     }
                 }
                 SettingsEvent::BotSidebar(id, show, folders) => {

@@ -8322,3 +8322,319 @@ fn a_bots_topbar_opens_the_new_thread_dialog_while_the_bots_view_is_updating(
         .update(visual, |shell, _, _| assert!(shell.new_thread_open()))
         .unwrap();
 }
+
+fn proactivity_open_window() -> native_code_core::proactivity::Notices {
+    use chrono::{Local, Timelike};
+    let now = Local::now();
+    let minute = now.hour() * 60 + now.minute();
+    let format = |value: u32| {
+        let value = value % (24 * 60);
+        format!("{:02}:{:02}", value / 60, value % 60)
+    };
+    native_code_core::proactivity::Notices {
+        enabled: true,
+        from: format(minute + 24 * 60 - 60),
+        to: format(minute + 60),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn proactivity_followups_deliver_once_persist_and_settle(cx: &mut TestAppContext) {
+    use native_code_core::proactivity::{self as product, Status, Topic};
+    let s = setup(cx);
+    let mut settings = product::Settings {
+        enabled: true,
+        notices: proactivity_open_window(),
+        ..Default::default()
+    };
+    settings.set_lead(&s.id);
+    s.manager.update(cx, |m, cx| {
+        m.set_proactivity(settings.clone(), cx);
+        // The user is not looking at this Bot while the follow-up arrives.
+        m.active = None;
+    });
+    cx.run_until_parked();
+    let saved = product::load(&locked(&s.store).unwrap());
+    assert!(saved.enabled, "master switch persists");
+    assert_eq!(saved.lead.as_deref(), Some(s.id.as_str()));
+    assert!(saved.is_selected(&s.id));
+
+    // A follow-up proposed through the app action is admitted, delivered into
+    // the Bot's chat and persisted.
+    let answer = call(
+        &s,
+        "proactive-1",
+        "proactivity.propose",
+        json!({
+            "topic": "deadlines",
+            "title": "Budget due at 15:00 — want a draft?",
+            "detail": "The Q4 budget note says 15:00 today.",
+            "source": "Note: Q4 budget"
+        }),
+        cx,
+    )
+    .recv()
+    .unwrap()
+    .expect("proposal admitted");
+    assert_eq!(answer["delivered"], true);
+    let first_id = answer["proposal"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(answer["proposal"]["topic"], "deadlines");
+    cx.run_until_parked();
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    assert_eq!(board.pending.len(), 1);
+    assert_eq!(board.pending[0].id, first_id);
+    assert!(
+        board.pending[0].notified,
+        "delivered during the open window"
+    );
+    let messages = |cx: &mut TestAppContext| {
+        s.manager.read_with(cx, |m, cx| {
+            m.chats
+                .get(&s.id)
+                .expect("Bot chat loaded")
+                .read(cx)
+                .bot_rows(cx)
+                .iter()
+                .filter(|row| row.role == "assistant")
+                .map(|row| row.text.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let rows = messages(cx);
+    assert!(
+        rows.iter()
+            .any(|text| text.contains("Budget due at 15:00") && text.contains("Q4 budget note")),
+        "delivered message reaches the Bot chat: {rows:?}"
+    );
+
+    // The same follow-up is rejected while pending (dedupe, no spam).
+    let duplicate = call(
+        &s,
+        "proactive-2",
+        "proactivity.propose",
+        json!({"topic": "deadlines", "title": "Budget due at 15:00 — want a draft?"}),
+        cx,
+    )
+    .recv()
+    .unwrap();
+    assert!(
+        duplicate.is_err(),
+        "duplicate follow-up must not be admitted"
+    );
+    assert_eq!(messages(cx).len(), rows.len());
+
+    // Ideas are saved for later without sending a message.
+    let idea = call(
+        &s,
+        "proactive-3",
+        "proactivity.propose",
+        json!({"topic": "ideas", "title": "Try a changelog section"}),
+        cx,
+    )
+    .recv()
+    .unwrap()
+    .expect("idea admitted");
+    assert_eq!(idea["delivered"], false);
+    cx.run_until_parked();
+    assert_eq!(messages(cx).len(), rows.len(), "ideas never post a message");
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    assert_eq!(board.pending.len(), 2);
+    assert!(
+        board
+            .pending
+            .iter()
+            .any(|p| p.topic == Topic::Ideas && !p.notified)
+    );
+
+    // Unread state: with the Bot closed, the delivered reply is unread.
+    let unread = s.manager.read_with(cx, |m, cx| {
+        let bot = m.roster.get(&s.id).unwrap();
+        m.bot_unread(bot, cx)
+    });
+    assert!(unread >= 1, "delivered follow-up is unread until opened");
+
+    // list action reports policy and board; complete moves the item to history.
+    let listed = call(&s, "proactive-4", "proactivity.list", json!({}), cx)
+        .recv()
+        .unwrap()
+        .expect("list works");
+    assert_eq!(listed["pending"].as_array().unwrap().len(), 2);
+    let completed = call(
+        &s,
+        "proactive-5",
+        "proactivity.complete",
+        json!({"id": first_id}),
+        cx,
+    )
+    .recv()
+    .unwrap()
+    .expect("complete works");
+    assert_eq!(completed["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(completed["history"][0]["id"], first_id);
+    assert_eq!(completed["history"][0]["status"], "done");
+    let stored = product::load_board(&locked(&s.store).unwrap());
+    assert_eq!(stored.pending.len(), 1);
+    assert_eq!(stored.history[0].status, Status::Done);
+
+    // A scheduled run with structured output is coordinated, delivered under
+    // the notice rules, and ideas stay quiet; a repeat of the same run is
+    // deduped against the board.
+    let cleared = call(
+        &s,
+        "proactive-6",
+        "proactivity.clear",
+        json!({"pending": true, "history": true}),
+        cx,
+    )
+    .recv()
+    .unwrap()
+    .expect("clear works");
+    assert!(cleared["pending"].as_array().unwrap().is_empty());
+    assert!(cleared["history"].as_array().unwrap().is_empty());
+    let raws = product::parse_output(
+        &json!([
+            {"topic": "replies", "title": "Did Maya approve the budget?", "detail": "Asked yesterday.", "source": "Chat"},
+            {"topic": "ideas", "title": "Save a launch checklist idea"}
+        ])
+        .to_string(),
+    );
+    let before = messages(cx).len();
+    s.manager.update(cx, |m, cx| {
+        // A later day: the earlier notices' cooldown has expired.
+        m.proactivity_board.agents.clear();
+        m.finish_proactivity_run(&s.id, raws.clone(), cx);
+    });
+    cx.run_until_parked();
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    assert_eq!(board.pending.len(), 2);
+    let reply = board
+        .pending
+        .iter()
+        .find(|p| p.topic == Topic::Replies)
+        .unwrap();
+    assert!(reply.notified, "the reply notice is delivered");
+    assert!(
+        board
+            .pending
+            .iter()
+            .any(|p| p.topic == Topic::Ideas && !p.notified),
+        "ideas stay unnotified"
+    );
+    let rows_after = messages(cx);
+    assert_eq!(
+        rows_after.len(),
+        before + 1,
+        "one chat message for the reply"
+    );
+    assert!(
+        rows_after
+            .iter()
+            .any(|text| text.contains("Did Maya approve the budget?"))
+    );
+    // Running the same check again finds only duplicates; no extra message.
+    s.manager.update(cx, |m, cx| {
+        m.finish_proactivity_run(&s.id, raws, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(messages(cx).len(), rows_after.len());
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    assert_eq!(board.pending.len(), 2);
+    // Board and policy survive a reload from the store.
+    let locked_store = locked(&s.store).unwrap();
+    assert_eq!(product::load_board(&locked_store), board);
+    assert_eq!(product::load(&locked_store), settings);
+}
+
+#[gpui::test]
+fn proactivity_flush_delivers_when_window_and_quiet_hours_allow(cx: &mut TestAppContext) {
+    use native_code_core::proactivity::{Proposal, Settings, Status, Topic};
+    let s = setup(cx);
+    let mut settings = Settings {
+        enabled: true,
+        notices: proactivity_open_window(),
+        ..Default::default()
+    };
+    settings.set_lead(&s.id);
+    let now = native_code_core::time::now_ms();
+    let pending = |id: &str, topic: Topic| Proposal {
+        id: id.into(),
+        agent_id: s.id.clone(),
+        topic,
+        title: format!("Follow-up {id}"),
+        detail: "A concrete fact".into(),
+        key: format!("{topic:?}:{id}"),
+        source: "Note".into(),
+        created_at: now,
+        updated_at: now,
+        notified: false,
+        status: Status::Pending,
+        ..Default::default()
+    };
+    s.manager.update(cx, |m, cx| {
+        m.set_proactivity(settings.clone(), cx);
+        m.active = None;
+        m.proactivity_board.pending = vec![
+            pending("reply", Topic::Replies),
+            pending("idea", Topic::Ideas),
+        ];
+        // The Bot is inside its quiet hours: nothing is delivered yet.
+        let quiet = native_code_core::bot::QuietHours::new(
+            &proactivity_open_window().from,
+            &proactivity_open_window().to,
+        )
+        .unwrap();
+        if let Some(bot) = m.roster.get_mut(&s.id) {
+            bot.quiet_hours = Some(quiet);
+        }
+        m.flush_proactivity_notices(cx);
+    });
+    cx.run_until_parked();
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    assert!(board.pending.iter().any(|p| p.id == "reply" && !p.notified));
+    s.manager.update(cx, |m, cx| {
+        if let Some(bot) = m.roster.get_mut(&s.id) {
+            bot.quiet_hours = None;
+        }
+        m.flush_proactivity_notices(cx);
+    });
+    cx.run_until_parked();
+    let board = s
+        .manager
+        .read_with(cx, |m, _| m.proactivity_board().clone());
+    let reply = board.pending.iter().find(|p| p.id == "reply").unwrap();
+    assert!(reply.notified, "delivered once the Bot may speak");
+    let idea = board.pending.iter().find(|p| p.id == "idea").unwrap();
+    assert!(!idea.notified, "ideas never notify");
+    let posted = s.manager.read_with(cx, |m, cx| {
+        m.chats
+            .get(&s.id)
+            .unwrap()
+            .read(cx)
+            .bot_rows(cx)
+            .iter()
+            .any(|row| row.role == "assistant" && row.text.contains("Follow-up reply"))
+    });
+    assert!(posted, "flush posts the Bot message");
+    // A second flush does not post again.
+    let rows = s.manager.read_with(cx, |m, cx| {
+        m.chats.get(&s.id).unwrap().read(cx).bot_rows(cx).len()
+    });
+    s.manager
+        .update(cx, |m, cx| m.flush_proactivity_notices(cx));
+    cx.run_until_parked();
+    let after = s.manager.read_with(cx, |m, cx| {
+        m.chats.get(&s.id).unwrap().read(cx).bot_rows(cx).len()
+    });
+    assert_eq!(rows, after);
+}

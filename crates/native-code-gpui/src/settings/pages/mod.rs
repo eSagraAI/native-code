@@ -16,6 +16,7 @@ mod instructions;
 mod keybindings;
 mod mcp;
 mod mobile;
+mod proactivity;
 mod providers;
 mod sandbox;
 mod skills;
@@ -37,6 +38,7 @@ pub(crate) use desktops::DesktopsState;
 pub(crate) use images::ImagesState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
+pub(crate) use proactivity::ProactivityState;
 pub(crate) use providers::CustomEnginesState;
 pub(crate) use sandbox::SandboxState;
 pub(crate) use vault::VaultState;
@@ -86,6 +88,7 @@ impl SettingsView {
             Section::Web => self.web_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Bots => self.bots_page(cx),
+            Section::Proactivity => self.proactivity_page(cx),
             Section::Inbox => self.inbox_page(cx),
             Section::Email => self.email_page(cx),
             Section::Webhooks => self.webhooks_page(window, cx),

@@ -2676,7 +2676,7 @@ impl Bots {
                     self.switch("bot-heartbeat",bot.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(bot,cx))
                     .when(bot.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
-            .child(heading("Messages",Some("What it tells you while it works, and when you haven't asked.")))
+            .child(heading("Chat narration",Some("What it tells you while it works, and when you haven't asked. Writing to you outside a chat is set in Settings → Proactivity.")))
             .child(self.messaging_settings(bot,cx))
             .child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
@@ -2850,9 +2850,11 @@ impl Bots {
     fn messaging_settings(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let off = bot.proactivity == Proactivity::Off;
         let explain = match bot.proactivity {
-            Proactivity::Off => "Only replies and cards. It adds no notes or messages of its own.",
+            Proactivity::Off => {
+                "Only replies and cards. It adds no progress notes or narration messages of its own."
+            }
             Proactivity::Milestones => {
-                "A short note when something worth knowing happens, and a message when an event or a failed automation needs you."
+                "A short progress note when something worth knowing happens, plus messages for events or failed automations."
             }
             Proactivity::Narrated => {
                 "A note at each meaningful step, and messages for successful automations too."
@@ -2887,7 +2889,7 @@ impl Bots {
             cx,
         );
         card()
-            .child(setting("How much it says", Some(explain), levels.into_any_element()))
+            .child(setting("Narration in chat", Some(explain), levels.into_any_element()))
             .child(
                 setting("Progress notes per turn", None, caps.into_any_element())
                     .when(off, |d| d.opacity(0.4))

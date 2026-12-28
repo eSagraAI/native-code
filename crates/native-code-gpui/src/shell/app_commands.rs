@@ -199,6 +199,7 @@ impl Shell {
                     | "mcp.test"
                     | "budgets.list"
                     | "backup.inspect"
+                    | "proactivity.list"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -357,6 +358,90 @@ impl Shell {
             }
         }
         let result: Result<Value, String> = match action.as_str() {
+            "proactivity.list" => Ok(self
+                .bots
+                .as_ref()
+                .map(|manager| {
+                    let bots = manager.read(cx);
+                    json!({
+                        "settings": bots.proactivity_settings(),
+                        "pending": bots.proactivity_board().pending,
+                        "history": bots.proactivity_board().history,
+                    })
+                })
+                .unwrap_or_else(|| {
+                    json!({
+                        "settings": native_code_core::proactivity::Settings::default(),
+                        "pending": [],
+                        "history": [],
+                    })
+                })),
+            "proactivity.propose" => {
+                let Some(manager) = self.bots.clone() else {
+                    self.finish_app_call(call, Err("Bots are not available.".into()), cx);
+                    return;
+                };
+                let result = manager.update(cx, |bots, cx| bots.propose_followup(&input, None, cx));
+                self.sync_settings(cx);
+                self.finish_app_call(call, result, cx);
+                return;
+            }
+            "proactivity.complete" | "proactivity.dismiss" => {
+                let Some(manager) = self.bots.clone() else {
+                    self.finish_app_call(call, Err("Bots are not available.".into()), cx);
+                    return;
+                };
+                let id = input["id"].as_str().unwrap_or_default().to_owned();
+                let action = if action == "proactivity.complete" {
+                    crate::bots::ProactivityAction::Complete(id)
+                } else {
+                    crate::bots::ProactivityAction::Dismiss(id)
+                };
+                let board = manager.update(cx, |bots, cx| {
+                    bots.proactivity_action(action, cx);
+                    bots.proactivity_board().clone()
+                });
+                self.sync_settings(cx);
+                self.finish_app_call(
+                    call,
+                    Ok(json!({"pending": board.pending, "history": board.history})),
+                    cx,
+                );
+                return;
+            }
+            "proactivity.clear" => {
+                let Some(manager) = self.bots.clone() else {
+                    self.finish_app_call(call, Err("Bots are not available.".into()), cx);
+                    return;
+                };
+                let clear = crate::bots::ProactivityAction::Clear {
+                    agent: input
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                    pending: input
+                        .get("pending")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    history: input
+                        .get("history")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                };
+                let board = manager.update(cx, |bots, cx| {
+                    bots.proactivity_action(clear, cx);
+                    bots.proactivity_board().clone()
+                });
+                self.sync_settings(cx);
+                self.finish_app_call(
+                    call,
+                    Ok(json!({"pending": board.pending, "history": board.history})),
+                    cx,
+                );
+                return;
+            }
             "logs.path" => Ok(json!({
                 "path": crate::app_log::log_dir().to_string_lossy(),
                 "file": crate::app_log::current_log_path().to_string_lossy(),

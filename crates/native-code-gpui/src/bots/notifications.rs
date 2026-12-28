@@ -24,6 +24,18 @@ pub(crate) struct NotificationPosted {
 }
 impl EventEmitter<NotificationPosted> for Bots {}
 
+/// A proactive follow-up was posted into its Bot's chat. The shell turns it
+/// into a desktop notice while the phone already got the Bot message.
+pub(crate) struct ProactivityPosted {
+    pub session: i64,
+    pub body: String,
+}
+impl EventEmitter<ProactivityPosted> for Bots {}
+
+/// Proactivity settings or the pending/history board changed.
+pub(crate) struct ProactivityChanged;
+impl EventEmitter<ProactivityChanged> for Bots {}
+
 impl Bots {
     pub(crate) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
