@@ -1251,6 +1251,23 @@ pub fn save_board(store: &crate::store::Store, board: &Board) -> Result<(), Stri
     )
 }
 
+/// Saves the policy and board in one write so a partial failure cannot leave
+/// the persisted settings and follow-up board out of sync.
+pub fn save_all(
+    store: &crate::store::Store,
+    settings: &Settings,
+    board: &Board,
+) -> Result<(), String> {
+    let mut settings_normalized = settings.clone();
+    settings_normalized.notices.normalize();
+    let mut board_normalized = board.clone();
+    board_normalized.normalize();
+    let settings_json =
+        serde_json::to_string(&settings_normalized).map_err(|error| error.to_string())?;
+    let board_json = serde_json::to_string(&board_normalized).map_err(|error| error.to_string())?;
+    store.save_settings(&[(SETTING_KEY, &settings_json), (BOARD_KEY, &board_json)])
+}
+
 pub fn local_label(now: u64) -> String {
     let Some(time) = Local.timestamp_millis_opt(now as i64).single() else {
         return "unknown".into();
@@ -2136,6 +2153,29 @@ mod tests {
         assert_eq!(load_board(&store), board);
         store.save_setting(BOARD_KEY, "[]").unwrap();
         assert!(load_board(&store).pending.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_all_round_trips_settings_and_board() {
+        let dir = std::env::temp_dir().join(format!("nc-proactivity-{}", crate::bot::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("native.sqlite")).unwrap();
+        let (mut settings, roster) = enabled_roster();
+        settings.notices.level = NoticeLevel::Frequent;
+        let mut board = Board::default();
+        admit(
+            &settings,
+            &roster,
+            &mut board,
+            "lead",
+            &raw(Topic::Deadlines, "Ship it?"),
+            100,
+        )
+        .unwrap();
+        save_all(&store, &settings, &board).unwrap();
+        assert_eq!(load(&store), settings);
+        assert_eq!(load_board(&store), board);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

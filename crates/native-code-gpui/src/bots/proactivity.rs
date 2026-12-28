@@ -59,10 +59,8 @@ impl Bots {
         }
     }
     fn persist_proactivity(&mut self, cx: &mut Context<Self>) -> bool {
-        let saved = locked(&self.store).and_then(|db| {
-            product::save(&db, &self.proactivity)?;
-            product::save_board(&db, &self.proactivity_board)
-        });
+        let saved = locked(&self.store)
+            .and_then(|db| product::save_all(&db, &self.proactivity, &self.proactivity_board));
         let ok = match saved {
             Ok(()) => true,
             Err(error) => {

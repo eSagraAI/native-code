@@ -913,24 +913,38 @@ impl Store {
             .cloned())
     }
     pub(super) fn shared_save_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        self.shared_save_settings(&[(key, value)])
+    }
+    pub(super) fn shared_save_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
         self.shared_writable()?;
         let shared = self.shared.as_ref().unwrap();
-        if shared
-            .extras
-            .borrow()
-            .get(key)
-            .is_some_and(|old| old == value)
+        let mut changed = Vec::new();
         {
+            let extras = shared.extras.borrow();
+            for (key, value) in entries.iter().copied() {
+                if extras.get(key).is_none_or(|old| old.as_str() != value) {
+                    changed.push((key, value));
+                }
+            }
+        }
+        if changed.is_empty() {
             return Ok(());
         }
         if let Some(conn) = &shared.extras_db {
-            sql(conn.execute(
-                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![key, value],
-            ))?;
+            let tx = sql(conn.unchecked_transaction())?;
+            for (key, value) in changed.iter().copied() {
+                sql(tx.execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![key, value],
+                ))?;
+            }
+            sql(tx.commit())?;
         }
         // Publish only committed values. A failed save must remain retryable.
-        shared.extras.borrow_mut().insert(key.into(), value.into());
+        let mut extras = shared.extras.borrow_mut();
+        for (key, value) in changed {
+            extras.insert(key.into(), value.into());
+        }
         Ok(())
     }
     pub(super) fn shared_sessions(&self) -> Result<Vec<Session>, String> {
