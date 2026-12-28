@@ -133,7 +133,7 @@ impl Bots {
             .ok_or_else(|| {
                 "No agent is selected for Proactivity. Choose a lead first.".to_owned()
             })?;
-        if !settings.is_selected(&agent) {
+        if !settings.agents(&self.roster).contains(&agent) {
             return Err(format!("Agent {agent} is not selected for Proactivity"));
         }
         let now = native_code_core::time::now_ms();

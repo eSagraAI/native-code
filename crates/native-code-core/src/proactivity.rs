@@ -1062,10 +1062,14 @@ pub fn raw_from_value(value: &Value) -> Result<Raw, String> {
     if clean(title, MAX_TITLE_CHARS).trim().is_empty() {
         return Err(Rejection::Empty.message().into());
     }
-    let session = value
-        .get("session")
-        .or_else(|| value.get("sessionId"))
-        .and_then(Value::as_i64);
+    let session = match value.get("session").or_else(|| value.get("sessionId")) {
+        None | Some(Value::Null) => None,
+        Some(session) => Some(
+            session
+                .as_i64()
+                .ok_or_else(|| "session must be a numeric session ID".to_owned())?,
+        ),
+    };
     Ok(Raw {
         topic: topic.id().to_owned(),
         title: title.trim().to_owned(),
@@ -2222,6 +2226,16 @@ mod tests {
         assert!(validate("proactivity.clear", &json!({"history": true})).is_ok());
         assert!(raw_from_value(&json!({"topic": "bogus", "title": "x"})).is_err());
         assert!(raw_from_value(&json!({"topic": "ideas", "title": "  "})).is_err());
+        assert!(
+            raw_from_value(&json!({"topic": "ideas", "title": "Ok", "session": "1; DROP"}))
+                .is_err()
+        );
+        assert!(
+            raw_from_value(&json!({"topic": "ideas", "title": "Ok", "sessionId": "abc"})).is_err()
+        );
+        let no_session = raw_from_value(&json!({"topic": "ideas", "title": "Ok", "session": null}))
+            .expect("null session is allowed");
+        assert_eq!(no_session.session, None);
         let raw = raw_from_value(&json!({"topic": "next_steps", "title": "Plan", "sessionId": 3}))
             .unwrap();
         assert_eq!(raw.topic, "nextSteps");

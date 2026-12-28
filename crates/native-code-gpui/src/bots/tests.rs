@@ -8424,6 +8424,34 @@ fn proactivity_followups_deliver_once_persist_and_settle(cx: &mut TestAppContext
         unselected.is_err(),
         "an agent not selected for Proactivity must be rejected"
     );
+    // With no agent selected, even the caller's own fallback is rejected.
+    s.manager.update(cx, |m, cx| {
+        m.set_proactivity(
+            product::Settings {
+                enabled: true,
+                notices: proactivity_open_window(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let no_fallback = call(
+        &s,
+        "proactive-no-selection",
+        "proactivity.propose",
+        json!({"topic": "ideas", "title": "Fallback must not bypass"}),
+        cx,
+    )
+    .recv()
+    .unwrap();
+    assert!(
+        no_fallback.is_err(),
+        "a Bot not selected for Proactivity cannot use the caller fallback"
+    );
+    s.manager
+        .update(cx, |m, cx| m.set_proactivity(settings.clone(), cx));
+    cx.run_until_parked();
     // The same follow-up is rejected while pending (dedupe, no spam).
     let duplicate = call(
         &s,
