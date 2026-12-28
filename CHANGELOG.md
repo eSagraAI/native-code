@@ -9,6 +9,35 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Cabeceras HTTP y multiturno real en motores OpenAI-compatible**
+  ([`docs/PROVIDERS.md`](docs/PROVIDERS.md),
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)): `engines.json` admite
+  `headers` opcionales en motores OpenAI-compatible (de forma retrocompatible:
+  ausente = vacío, no se serializa si está vacío), con validación de nombres,
+  valores y cabeceras reservadas del transporte. Los valores sensibles deben
+  ser referencias `vault:<entrada>` y se resuelven al construir la petición
+  (`chat/completions` y `/models`), sin guardar ni imprimir secretos en
+  `engines.json`, logs o errores. Settings → Providers edita las cabeceras como
+  pares `Name=value` separados por `;`. El transporte OpenAI-compatible envía
+  ahora el mensaje `system` seguido de todo el historial multiturno
+  (`user`/`assistant` en orden, mapeado desde el transcript interno y acotado a
+  256 KiB desde el turno más reciente), en lugar del resumen textual stateless;
+  se mantienen streaming, adjuntos, métricas, manejo de errores y el error
+  explícito ante `tool_calls`. Desbloquea pasarelas con cabeceras como
+  `X-CE-Free-Only` / `X-CE-Pin-Offer` sin depender de un YAML externo.
+- **Onboarding con motores personalizados y tiers gratuitos**
+  ([`docs/PROVIDERS.md`](docs/PROVIDERS.md),
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)): el paso de proveedor del
+  primer arranque lista los motores `custom:*` configurados (con insignia
+  **Free tier** cuando corresponde), detecta servidores locales gratuitos
+  (Ollama/LM Studio) y permite crear un **Free API tier** OpenAI-compatible
+  desde el propio onboarding con base URL, modelo, cabeceras opcionales y clave
+  Vault opcional, sin requerir ningún CLI integrado instalado. Conserva las
+  rutas actuales de CLIs, instalación gestionada, detección y catálogo de
+  modelos; los motores custom cargan modelos con `models_for_engine` y el
+  proveedor/modelo elegido se persiste como `default_provider`/`default_models`.
+  El resolvedor de chats nuevos (`NewChatChoice`) acepta harness ids `custom:*`
+  para que el primer hilo use el motor elegido.
 - **Marketplace unificado: Apps, Skills y Plantillas** ([`docs/CONNECTORS.md`](docs/CONNECTORS.md), [`docs/SKILLS.md`](docs/SKILLS.md), [`docs/AUTOMATIONS.md`](docs/AUTOMATIONS.md)):
   nueva cabecera con pestañas Apps / Skills / Templates, búsqueda, filtros por
   colección o categoría, orden conmutable, estados de carga/error/vacío y

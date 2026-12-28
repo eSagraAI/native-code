@@ -608,6 +608,9 @@ fn run_turn_using(
             } else {
                 None
             };
+            let custom_openai = custom_engine
+                .as_ref()
+                .is_some_and(|engine| engine.kind == native_code_core::engines::EngineType::OpenAi);
             let kind = custom_engine
                 .as_ref()
                 .map(native_code_core::engines::Engine::transport_kind)
@@ -696,7 +699,7 @@ fn run_turn_using(
                     } else {
                         String::new()
                     };
-                let brief = if attempt_provider_id.is_none() && turn_start > 0 {
+                let brief = if !custom_openai && attempt_provider_id.is_none() && turn_start > 0 {
                     let plan = locked(&store).ok().and_then(|store| {
                         native_code_core::session_plan::load(&store, summary.id)
                             .ok()
@@ -737,7 +740,7 @@ fn run_turn_using(
                     &handoff.brief,
                     &prompt,
                 )
-            } else if attempt_provider_id.is_none() && turn_start > 0 {
+            } else if !custom_openai && attempt_provider_id.is_none() && turn_start > 0 {
                 let mut history = String::new();
                 for row in transcript.rows[..turn_start]
                     .iter()
@@ -779,9 +782,6 @@ fn run_turn_using(
             // Native Code's control layer (MCP registry, unified skills and
             // instructions) is prepared per turn for every harness, normal threads
             // and Bot chats alike. It is transport-only: never saved.
-            let custom_openai = custom_engine
-                .as_ref()
-                .is_some_and(|engine| engine.kind == native_code_core::engines::EngineType::OpenAi);
             let control_ready = !raw_native_command && !custom_openai;
             let operator_prompt =
                 if !raw_native_command && !settings.text_only && settings.operator_enabled {
@@ -1167,6 +1167,11 @@ fn run_turn_using(
             let _connectors_bridge = &connectors_bridge;
             turn_attachments = settings.attachments.clone();
             settings.engine = custom_engine.map(Arc::new);
+            settings.history = if custom_openai {
+                transcript.chat_history(turn_start)
+            } else {
+                Vec::new()
+            };
             let request = Request {
                 kind,
                 binary,

@@ -30,14 +30,14 @@ fn project(
     p.hidden = hidden.iter().map(|s| s.to_string()).collect();
 }
 
-fn pick(prefs: &Preferences, cwd: &str) -> (Kind, Option<String>) {
+fn pick(prefs: &Preferences, cwd: &str) -> (String, Option<String>) {
     let c = resolve(prefs, cwd);
     (c.kind, c.model)
 }
 
 #[test]
 fn nothing_set_starts_codex() {
-    assert_eq!(pick(&Preferences::default(), LOCAL), (Kind::Codex, None));
+    assert_eq!(pick(&Preferences::default(), LOCAL), ("codex".into(), None));
 }
 
 #[test]
@@ -57,12 +57,12 @@ fn project_provider_beats_settings_and_recents() {
     );
     assert_eq!(
         pick(&prefs, LOCAL),
-        (Kind::Grok, Some("grok-project".into()))
+        ("grok".into(), Some("grok-project".into()))
     );
     project(&mut prefs, LOCAL, Some("grok"), &[], &[]);
     assert_eq!(
         pick(&prefs, LOCAL),
-        (Kind::Grok, Some("grok-default".into()))
+        ("grok".into(), Some("grok-default".into()))
     );
 }
 
@@ -74,7 +74,7 @@ fn settings_provider_beats_recents_and_takes_its_default_model() {
         recent_models: vec![recent("pi", Some("pi-1"))],
         ..Default::default()
     };
-    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
+    assert_eq!(pick(&prefs, LOCAL), ("claude".into(), Some("opus".into())));
 }
 
 #[test]
@@ -83,11 +83,37 @@ fn last_choice_is_used_and_defaults_win_over_its_model() {
         recent_models: vec![recent("claude", Some("opus")), recent("pi", None)],
         ..Default::default()
     };
-    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
+    assert_eq!(pick(&prefs, LOCAL), ("claude".into(), Some("opus".into())));
     prefs
         .default_models
         .insert("claude".into(), "sonnet".into());
-    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("sonnet".into())));
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        ("claude".into(), Some("sonnet".into()))
+    );
+}
+
+#[test]
+fn custom_engine_default_and_recent_are_supported_and_hidden_skipped() {
+    let mut prefs = Preferences {
+        default_provider: Some("custom:free-api".into()),
+        default_models: [("custom:free-api".into(), "free-model".into())].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        ("custom:free-api".into(), Some("free-model".into()))
+    );
+    prefs.hidden_providers.push("custom:free-api".into());
+    assert_eq!(pick(&prefs, LOCAL), ("codex".into(), None));
+    let prefs = Preferences {
+        recent_models: vec![recent("custom:demo", Some("demo-model"))],
+        ..Default::default()
+    };
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        ("custom:demo".into(), Some("demo-model".into()))
+    );
 }
 
 #[test]
@@ -98,21 +124,21 @@ fn hidden_providers_are_skipped_step_by_step() {
         hidden_providers: vec!["claude".into(), "pi".into()],
         ..Default::default()
     };
-    assert_eq!(pick(&prefs, LOCAL), (Kind::Codex, None));
+    assert_eq!(pick(&prefs, LOCAL), ("codex".into(), None));
     // The first provider left when Codex is hidden too.
     prefs.hidden_providers.push("codex".into());
-    assert_eq!(pick(&prefs, LOCAL).0, Kind::Cursor);
+    assert_eq!(pick(&prefs, LOCAL).0, "cursor");
     // Everything hidden falls back to Codex.
     prefs.hidden_providers = Kind::ALL.iter().map(|k| k.id().into()).collect();
-    assert_eq!(pick(&prefs, LOCAL).0, Kind::Codex);
+    assert_eq!(pick(&prefs, LOCAL).0, "codex");
     // A project's own hidden list counts for that project.
     let mut prefs = Preferences {
         recent_models: vec![recent("pi", Some("pi-1"))],
         ..Default::default()
     };
     project(&mut prefs, LOCAL, None, &[], &["pi"]);
-    assert_eq!(pick(&prefs, LOCAL).0, Kind::Codex);
-    assert_eq!(pick(&prefs, "/work/other").0, Kind::Pi);
+    assert_eq!(pick(&prefs, LOCAL).0, "codex");
+    assert_eq!(pick(&prefs, "/work/other").0, "pi");
 }
 
 #[test]
@@ -122,8 +148,8 @@ fn remote_projects_ignore_the_hidden_list() {
         hidden_providers: vec!["claude".into()],
         ..Default::default()
     };
-    assert_eq!(pick(&prefs, LOCAL).0, Kind::Codex);
-    assert_eq!(pick(&prefs, REMOTE).0, Kind::Claude);
+    assert_eq!(pick(&prefs, LOCAL).0, "codex");
+    assert_eq!(pick(&prefs, REMOTE).0, "claude");
 }
 
 #[test]
@@ -133,7 +159,8 @@ fn explicit_provider_takes_the_project_then_default_model() {
         ..Default::default()
     };
     let c = NewChatChoice::explicit(&prefs, LOCAL, Kind::Claude);
-    assert_eq!((c.kind, c.model.as_deref()), (Kind::Claude, Some("sonnet")));
+    assert_eq!(c.kind, "claude");
+    assert_eq!(c.model.as_deref(), Some("sonnet"));
     project(&mut prefs, LOCAL, None, &[("claude", "opus")], &[]);
     assert_eq!(
         NewChatChoice::explicit(&prefs, LOCAL, Kind::Claude)

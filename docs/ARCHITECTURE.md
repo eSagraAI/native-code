@@ -122,11 +122,16 @@
   versionado `<datos>/engines.json` (`version: 1`), la validación estricta
   (slug, campos por transporte, sin secretos literales), la resolución del
   binario ACP (PATH/directorios habituales o ruta absoluta), las referencias
-  `vault:<entrada>` para `api_key`/`env`, el parseo de `/models` y la detección
-  concurrente de servidores locales (`127.0.0.1:11434` Ollama y
-  `127.0.0.1:1234` LM Studio, timeout 450 ms). `engines::initialize(root)` se
-  llama una vez al abrir la base de datos; la UI de Settings usa
-  `engines::load_at`/`save_at` sobre `SettingsContext::data_dir`.
+  `vault:<entrada>` para `api_key`/`env`/`headers`, el parseo de `/models` y la
+  detección concurrente de servidores locales (`127.0.0.1:11434` Ollama y
+  `127.0.0.1:1234` LM Studio, timeout 450 ms). Los motores OpenAI-compatible
+  admiten `headers` opcionales (hasta 32, nombres token HTTP, sin saltos de
+  línea, sin cabeceras del transporte ni `Authorization` junto con `api_key`);
+  los valores sensibles deben ser `vault:<entrada>` y se resuelven al construir
+  cada petición con `Engine::resolved_headers()`, sin filtrar secretos en
+  errores. `engines::initialize(root)` se llama una vez al abrir la base de
+  datos; la UI de Settings y el onboarding usan `engines::load_at`/`save_at`
+  sobre `SettingsContext::data_dir`.
 - **Transporte**: `Request.settings.engine` (transport-only, `#[serde(skip)]`)
   lleva la configuración del motor al turno. Los motores ACP usan `Kind::Hermes`
   como transporte genérico y reutilizan `provider/acp.rs` con ramas
@@ -134,9 +139,13 @@
   anunciados y aplicar permisos en el cliente; el pool en reposo incluye la
   huella del motor en su clave. Los motores OpenAI-compatible usan
   `provider/openai.rs`: `POST /chat/completions` en streaming SSE (texto,
-  razonamiento y uso), respuestas JSON completas y errores explícitos para
-  `tool_calls` o límites de tamaño. El modelo configurado se usa por defecto y
-  también se añade al catálogo de `/models`.
+  razonamiento y uso), respuestas JSON completas, cabeceras resueltas y errores
+  explícitos para `tool_calls` o límites de tamaño. `Request.settings.history`
+  (también transport-only) lleva los turnos previos mapeados por
+  `Transcript::chat_history` (`user`/`assistant`, en orden, con tope de 256 KiB)
+  y el transporte los envía tras el mensaje `system`; ya no se inyecta el
+  resumen textual «Continue this conversation». El modelo configurado se usa por
+  defecto y también se añade al catálogo de `/models`.
 - **Catálogo y API**: `catalog::models_for_engine`, `catalog::launch_models_for`
   y `app_access::models_catalog_with_engines` exponen cada motor como harness
   `custom:<slug>` en `models.list`; `app_access::launch_settings_for` y
@@ -944,16 +953,25 @@
   primer hilo o Bot—. El paso de proveedor muestra el estado del CLI elegido
   (sistema, gestionado con versión o ausente), ofrece **Install/Update** cuando
   hay artefacto fijado en `runtime-lock.json` con progreso y errores legibles, y
-  un botón **Check for updates** con caché diaria/offline. Se muestra una sola vez: `Shell::onboarding_if_first_run`
+  un botón **Check for updates** con caché diaria/offline. Además lista los
+  motores `custom:*` de `engines.json` con su tipo/endpoint y etiqueta **Free
+  tier**, detecta servidores locales gratuitos (Ollama/LM Studio) con acción
+  **Use**, y ofrece **Set up free API** para crear un motor OpenAI-compatible
+  sin CLI de pago (nombre, id, base URL, modelo, cabeceras `Name=value` y clave
+  `vault:<entrada>` opcional) durante el primer arranque; funciona aunque no haya
+  ningún CLI integrado instalado. Al elegir un motor custom, los modelos salen de
+  `catalog::models_for_engine` en background y el panel muestra endpoint,
+  cabeceras y estado de la clave. Se muestra una sola vez: `Shell::onboarding_if_first_run`
   comprueba el ajuste `onboarding-v1` del store y trata como uso previo el
   estado de UI guardado, preferencias no por defecto, hilos con mensajes o Bots
   existentes; al saltar, cerrar o completar una acción escribe
   `onboarding-v1=1`. El paso de proveedor/modelo actualiza
-  `default_provider`/`default_models` y persiste; los modelos salen del catálogo
-  en caché o de `catalog::models_for` bajo demanda en background, sin bloquear
-  el render. Respeta el tema activo (`theme::*`, `modal::surface`), reduced
-  motion (sin scrim/entrada animados), foco inicial y restauración del foco
-  previo; Escape, Saltar y Cerrar lo descartan.
+  `default_provider`/`default_models` (también para harness `custom:*`) y
+  persiste; `NewChatChoice` usa el harness id como `String` para que los hilos
+  nuevos respeten un motor custom por defecto. Respeta el tema activo
+  (`theme::*`, `modal::surface`), reduced motion (sin scrim/entrada animados),
+  foco inicial y restauración del foco previo; Escape, Saltar y Cerrar lo
+  descartan.
 - **Estados vacíos accionables** (`primitives.rs` con `EmptyState` y
   `action_button`, más `shell/sidebar_list.rs`, `bots/mod.rs`,
   `artifacts/viewer.rs`, `email/ui.rs`, `marketplace/mod.rs`, `search.rs`,

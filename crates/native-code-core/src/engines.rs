@@ -49,7 +49,9 @@ impl EngineType {
 }
 
 /// One configured engine. ACP uses `command`/`args`/`env`; OpenAI-compatible
-/// uses `base_url`/`model`/`api_key` (a `vault:<entry>` reference).
+/// uses `base_url`/`model`/`api_key` (a `vault:<entry>` reference) and optional
+/// HTTP `headers` (plain values for non-secret headers, `vault:<entry>` for
+/// secret-bearing ones).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Engine {
@@ -69,6 +71,8 @@ pub struct Engine {
     pub model: Option<String>,
     #[serde(rename = "api_key", default, skip_serializing_if = "Option::is_none")]
     pub api_key_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -239,6 +243,124 @@ fn clean_arg(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_HEADERS: usize = 32;
+const MAX_HEADER_NAME: usize = 128;
+const MAX_HEADER_VALUE: usize = 4096;
+
+fn clean_header_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > MAX_HEADER_NAME {
+        return Err("HTTP header names must be 1–128 characters.".into());
+    }
+    let token = |byte: u8| {
+        byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    };
+    if !name.bytes().all(token) {
+        return Err(format!("Invalid HTTP header name \"{name}\"."));
+    }
+    Ok(())
+}
+
+fn reserved_header_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "content-type"
+            | "accept"
+            | "connection"
+            | "transfer-encoding"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "proxy-connection"
+            | "expect"
+    )
+}
+
+fn sensitive_header_name(name: &str) -> bool {
+    sensitive_env_key(name) || name.to_ascii_uppercase().contains("COOKIE")
+}
+
+fn clean_header_value(name: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("HTTP header {name} cannot be empty."));
+    }
+    if value != value.trim() {
+        return Err(format!(
+            "HTTP header {name} cannot start or end with whitespace."
+        ));
+    }
+    if value.len() > MAX_HEADER_VALUE {
+        return Err(format!(
+            "HTTP header {name} is limited to {MAX_HEADER_VALUE} bytes."
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "HTTP header {name} cannot contain control characters or line breaks."
+        ));
+    }
+    if value.starts_with("vault:") {
+        return vault_reference(value)
+            .map(|_| ())
+            .map_err(|error| format!("HTTP header {name}: {error}"));
+    }
+    if sensitive_header_name(name) || secret_prefix(value) {
+        return Err(format!(
+            "HTTP header {name} looks like a secret. Use a Vault reference (vault:<entry>) instead of a literal secret."
+        ));
+    }
+    Ok(())
+}
+
+/// Splits the Settings form's header text (`Name=value; Name2=value2`) into the
+/// JSON `headers` map. Validation still runs through [`Engine::validate`].
+pub fn parse_header_pairs(raw: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut headers = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for entry in raw.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let (name, value) = entry
+            .split_once('=')
+            .ok_or("Header entries must be Name=value pairs separated by ';'.")?;
+        let name = name.trim();
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!("Duplicate HTTP header {name}."));
+        }
+        headers.insert(name.to_owned(), value.trim().to_owned());
+    }
+    Ok(headers)
+}
+
+/// Formats headers for the Settings form, preserving the `;`/`=` convention.
+pub fn header_pairs_text(headers: &BTreeMap<String, String>) -> String {
+    headers
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn clean_env_key(key: &str) -> Result<(), String> {
     let mut chars = key.chars();
     let Some(first) = chars.next() else {
@@ -375,8 +497,12 @@ impl Engine {
         clean_text(&self.name, "Name", 80)?;
         match self.kind {
             EngineType::Acp => {
-                if self.base_url.is_some() || self.model.is_some() || self.api_key_ref.is_some() {
-                    return Err("ACP engines only use command, args and env; base_url/model/api_key belong to OpenAI-compatible engines.".into());
+                if self.base_url.is_some()
+                    || self.model.is_some()
+                    || self.api_key_ref.is_some()
+                    || !self.headers.is_empty()
+                {
+                    return Err("ACP engines only use command, args and env; base_url/model/api_key/headers belong to OpenAI-compatible engines.".into());
                 }
                 let command = self
                     .command
@@ -411,7 +537,28 @@ impl Engine {
             }
             EngineType::OpenAi => {
                 if self.command.is_some() || !self.args.is_empty() || !self.env.is_empty() {
-                    return Err("OpenAI-compatible engines only use base_url, model and api_key; command/args/env belong to ACP engines.".into());
+                    return Err("OpenAI-compatible engines only use base_url, model, api_key and headers; command/args/env belong to ACP engines.".into());
+                }
+                if self.headers.len() > MAX_HEADERS {
+                    return Err(format!("Use at most {MAX_HEADERS} HTTP headers."));
+                }
+                let mut seen = HashSet::new();
+                for (name, value) in &self.headers {
+                    clean_header_name(name)?;
+                    clean_header_value(name, value)?;
+                    if reserved_header_name(name) {
+                        return Err(format!(
+                            "HTTP header {name} is managed by the OpenAI-compatible transport."
+                        ));
+                    }
+                    if name.eq_ignore_ascii_case("authorization") && self.api_key_ref.is_some() {
+                        return Err(
+                            "Use either api_key or an Authorization header, not both.".into()
+                        );
+                    }
+                    if !seen.insert(name.to_ascii_lowercase()) {
+                        return Err(format!("Duplicate HTTP header {name}."));
+                    }
                 }
                 let base_url = self
                     .base_url
@@ -470,6 +617,43 @@ impl Engine {
             })?;
             resolve_vault_entry(&service, reference)
         })
+    }
+
+    /// Resolves custom HTTP headers at request time. `vault:<entry>` values come
+    /// from the running Vault service; plain values pass through. Returned errors
+    /// name the header and the Vault entry but never echo a secret value.
+    pub fn resolved_headers(&self) -> Result<Vec<(String, Zeroizing<String>)>, String> {
+        self.resolve_headers_with(|reference| {
+            let service = crate::vault::global().ok_or_else(|| {
+                "The Vault service is unavailable; restart Native Code before using Vault references."
+                    .to_string()
+            })?;
+            resolve_vault_entry(&service, reference)
+        })
+    }
+
+    fn resolve_headers_with(
+        &self,
+        resolve: impl Fn(&str) -> Result<Zeroizing<String>, String>,
+    ) -> Result<Vec<(String, Zeroizing<String>)>, String> {
+        let mut out = Vec::with_capacity(self.headers.len());
+        for (name, value) in &self.headers {
+            let resolved = if let Some(reference) = value.strip_prefix("vault:") {
+                let secret =
+                    resolve(reference).map_err(|error| format!("HTTP header {name}: {error}"))?;
+                let trimmed = secret.trim();
+                if trimmed.is_empty() {
+                    return Err(format!(
+                        "The Vault entry used by HTTP header {name} is empty."
+                    ));
+                }
+                Zeroizing::new(trimmed.to_owned())
+            } else {
+                Zeroizing::new(value.clone())
+            };
+            out.push((name.clone(), resolved));
+        }
+        Ok(out)
     }
 
     fn resolve_env_with(
@@ -532,9 +716,11 @@ impl Engine {
             }
             EngineType::OpenAi => {
                 let key = self.api_key()?;
-                let models = fetch_models(
+                let headers = self.resolved_headers()?;
+                let models = fetch_models_with_headers(
                     self.base_url.as_deref().unwrap_or(""),
                     key.as_deref().map(|value| value.as_str()),
+                    &headers,
                     OPENAI_CATALOG_TIMEOUT,
                 )?;
                 let configured = self.model.as_deref().unwrap_or("");
@@ -856,12 +1042,25 @@ pub fn fetch_models(
     api_key: Option<&str>,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
+    fetch_models_with_headers(base_url, api_key, &[], timeout)
+}
+
+/// Same as [`fetch_models`], adding already-resolved custom HTTP headers.
+pub fn fetch_models_with_headers(
+    base_url: &str,
+    api_key: Option<&str>,
+    headers: &[(String, Zeroizing<String>)],
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
     validate_base_url(base_url)?;
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let agent = http_agent(timeout);
     let mut request = agent.get(&url).set("Accept", "application/json");
     if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
         request = request.set("Authorization", &format!("Bearer {}", key.trim()));
+    }
+    for (name, value) in headers {
+        request = request.set(name, value.as_str());
     }
     let response = match request.call() {
         Ok(response) => response,
@@ -971,6 +1170,7 @@ mod tests {
             base_url: None,
             model: None,
             api_key_ref: None,
+            headers: BTreeMap::new(),
         }
     }
 
@@ -985,6 +1185,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:1234/v1".into()),
             model: Some("qwen2.5-coder".into()),
             api_key_ref: Some("vault:local-llm".into()),
+            headers: BTreeMap::new(),
         }
     }
 
@@ -1010,6 +1211,148 @@ mod tests {
         bad.env
             .insert("MISTRAL_API_KEY".into(), "vault:vibe-key".into());
         bad.validate().unwrap();
+    }
+
+    #[test]
+    fn headers_accept_compat_payloads_and_reject_literal_secrets() {
+        let mut engine = openai();
+        engine.api_key_ref = None;
+        engine
+            .headers
+            .insert("X-CE-Free-Only".into(), "true".into());
+        engine
+            .headers
+            .insert("X-CE-Pin-Offer".into(), "offer-42".into());
+        engine
+            .headers
+            .insert("X-Gateway-Key".into(), "vault:gateway-key".into());
+        engine.validate().unwrap();
+
+        let mut bad = openai();
+        bad.api_key_ref = None;
+        bad.headers
+            .insert("X-Gateway-Key".into(), "plain-secret".into());
+        let error = bad.validate().unwrap_err();
+        assert!(error.contains("vault:"));
+        assert!(!error.contains("plain-secret"));
+
+        let mut bad = openai();
+        bad.api_key_ref = None;
+        bad.headers.insert("X-Trace".into(), "sk-literal".into());
+        let error = bad.validate().unwrap_err();
+        assert!(error.contains("vault:"));
+        assert!(!error.contains("sk-literal"));
+
+        let mut bad = openai();
+        bad.api_key_ref = None;
+        bad.headers.insert("X-Bad".into(), "line\r\nbreak".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = openai();
+        bad.api_key_ref = None;
+        bad.headers.insert("Bad Header".into(), "value".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = openai();
+        bad.headers.insert("X-API-Key".into(), "vault:x".into());
+        assert!(bad.validate().is_ok());
+        bad.headers.insert("Authorization".into(), "vault:x".into());
+        assert!(bad.validate().unwrap_err().contains("api_key"));
+
+        let mut bad = openai();
+        bad.api_key_ref = None;
+        bad.headers
+            .insert("Content-Type".into(), "text/plain".into());
+        assert!(bad.validate().unwrap_err().contains("managed"));
+
+        let mut bad = acp(&[]);
+        bad.headers.insert("X-CE-Free-Only".into(), "true".into());
+        assert!(bad.validate().unwrap_err().contains("OpenAI-compatible"));
+
+        let mut duplicate = openai();
+        duplicate.api_key_ref = None;
+        duplicate.headers.insert("X-Trace".into(), "a".into());
+        duplicate.headers.insert("x-trace".into(), "b".into());
+        assert!(duplicate.validate().unwrap_err().contains("Duplicate"));
+    }
+
+    #[test]
+    fn headers_serialize_compatibly_and_parse_from_form_text() {
+        let mut engine = openai();
+        engine.api_key_ref = None;
+        engine
+            .headers
+            .insert("X-CE-Free-Only".into(), "true".into());
+        engine
+            .headers
+            .insert("X-Gateway-Key".into(), "vault:gateway-key".into());
+        let raw = serde_json::to_value(&engine).unwrap();
+        assert_eq!(raw["headers"]["X-CE-Free-Only"], "true");
+        assert_eq!(raw["headers"]["X-Gateway-Key"], "vault:gateway-key");
+        let round_trip: Engine = serde_json::from_value(raw).unwrap();
+        assert_eq!(round_trip, engine);
+
+        let parsed =
+            parse_header_pairs("X-CE-Free-Only=true; X-CE-Pin-Offer=offer-42; X-Key=vault:secret")
+                .unwrap();
+        assert_eq!(parsed["X-CE-Free-Only"], "true");
+        assert_eq!(parsed["X-CE-Pin-Offer"], "offer-42");
+        assert_eq!(parsed["X-Key"], "vault:secret");
+        assert_eq!(
+            header_pairs_text(&parsed),
+            "X-CE-Free-Only=true; X-CE-Pin-Offer=offer-42; X-Key=vault:secret"
+        );
+        assert!(parse_header_pairs("missing-separator").is_err());
+        assert!(parse_header_pairs("X-Trace=one; X-Trace=two")
+            .unwrap_err()
+            .contains("Duplicate HTTP header X-Trace"));
+        assert!(parse_header_pairs("X-Trace=one; x-trace=two").is_err());
+
+        // Files written before headers existed keep loading without the field.
+        let old: Engine = serde_json::from_str(
+            r#"{"id":"old","name":"Old","type":"openai","base_url":"http://127.0.0.1:1234/v1","model":"m"}"#,
+        )
+        .unwrap();
+        assert!(old.headers.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("headers").is_none());
+    }
+
+    #[test]
+    fn resolved_headers_use_vault_without_echoing_values_in_errors() {
+        let mut engine = openai();
+        engine.api_key_ref = None;
+        engine
+            .headers
+            .insert("X-CE-Free-Only".into(), "true".into());
+        engine
+            .headers
+            .insert("X-Gateway-Key".into(), "vault:gateway-key".into());
+        let resolved = engine
+            .resolve_headers_with(|reference| Ok(Zeroizing::new(format!("secret-{reference}"))))
+            .unwrap();
+        let map: BTreeMap<_, _> = resolved
+            .into_iter()
+            .map(|(name, value)| (name, value.as_str().to_owned()))
+            .collect();
+        assert_eq!(map["X-CE-Free-Only"], "true");
+        assert_eq!(map["X-Gateway-Key"], "secret-gateway-key");
+
+        let error = engine
+            .resolve_headers_with(|_| Err("Vault entry not found: gateway-key".into()))
+            .unwrap_err();
+        assert!(error.contains("Vault entry not found: gateway-key"));
+        assert!(error.contains("X-Gateway-Key"));
+        assert!(!error.contains("secret-"));
+
+        let mut empty = engine.clone();
+        empty
+            .headers
+            .insert("X-Gateway-Key".into(), "vault:empty".into());
+        let error = empty
+            .resolve_headers_with(|_| Ok(Zeroizing::new("   ".into())))
+            .unwrap_err();
+        assert!(error.contains("empty"));
+        assert!(!error.contains("   "));
     }
 
     #[test]
