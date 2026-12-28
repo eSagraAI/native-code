@@ -308,21 +308,50 @@ fn collection_rank(collection: &str) -> u8 {
     }
 }
 
+pub fn filter_skill_refs<'a>(
+    skills: &'a [CatalogSkill],
+    query: &str,
+    collection: &str,
+    sort: SkillSort,
+) -> Vec<&'a CatalogSkill> {
+    let collection = normalize_collection(collection);
+    let mut matched: Vec<&CatalogSkill> = skills
+        .iter()
+        .filter(|skill| collection == "all" || skill.collection == collection)
+        .filter(|skill| matches_skill_query(skill, query))
+        .collect();
+    sort_catalog_refs(&mut matched, sort);
+    matched
+}
+
 pub fn filter_skills(
     skills: &[CatalogSkill],
     query: &str,
     collection: &str,
     sort: SkillSort,
 ) -> Vec<CatalogSkill> {
-    let collection = normalize_collection(collection);
-    let mut matched: Vec<CatalogSkill> = skills
-        .iter()
-        .filter(|skill| collection == "all" || skill.collection == collection)
-        .filter(|skill| matches_skill_query(skill, query))
+    filter_skill_refs(skills, query, collection, sort)
+        .into_iter()
         .cloned()
-        .collect();
-    sort_catalog(&mut matched, sort);
-    matched
+        .collect()
+}
+
+fn sort_catalog_refs(skills: &mut [&CatalogSkill], sort: SkillSort) {
+    match sort {
+        SkillSort::Default => skills.sort_by(|a, b| {
+            collection_rank(&a.collection)
+                .cmp(&collection_rank(&b.collection))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+        SkillSort::Name => skills.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| collection_rank(&a.collection).cmp(&collection_rank(&b.collection)))
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+    }
 }
 
 /// Chip counts for the Skills tab over the current search scope.

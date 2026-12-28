@@ -238,26 +238,30 @@ impl Shell {
         let store = self.store.clone();
         let seen = self.needs_you.cards_seen.clone();
         let work = cx.background_executor().spawn(async move {
-            stored
-                .into_iter()
-                .filter_map(|(_, session)| {
-                    // Loading decodes the whole history with the store held,
-                    // so an unchanged chat keeps the choices already read.
-                    let Ok(db) = locked(&store) else {
-                        return Some((session, None, Vec::new()));
-                    };
-                    let revision = db.bot_work_revision(session).ok().flatten();
-                    if revision.is_some() && seen.get(&session) == revision.as_ref() {
-                        return None;
+            let mut found = Vec::new();
+            for (_, session) in stored {
+                // Hold the store only for one query at a time: decoding every
+                // stored history under one guard starved all other readers.
+                let revision = match locked(&store) {
+                    Ok(db) => db.bot_work_revision(session).ok().flatten(),
+                    Err(_) => {
+                        found.push((session, None, Vec::new()));
+                        continue;
                     }
-                    let rows = db.load(session).map(|transcript| transcript.rows);
-                    drop(db);
-                    let cards = rows
-                        .map(|rows| model::pending_cards(&rows))
-                        .unwrap_or_default();
-                    Some((session, revision, cards))
-                })
-                .collect::<Vec<_>>()
+                };
+                if revision.is_some() && seen.get(&session) == revision.as_ref() {
+                    continue;
+                }
+                let rows = match locked(&store) {
+                    Ok(db) => db.load(session).map(|transcript| transcript.rows),
+                    Err(_) => Err(String::new()),
+                };
+                let cards = rows
+                    .map(|rows| model::pending_cards(&rows))
+                    .unwrap_or_default();
+                found.push((session, revision, cards));
+            }
+            found
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;

@@ -1814,8 +1814,10 @@ impl Bots {
                             }
                             crate::browser::BrowserEvent::OpenFloating => {
                                 let owner = this.owner.clone();
-                                let _ = owner.update(cx, |shell, cx| {
-                                    shell.open_browser_floating_from_bot(window, cx)
+                                window.defer(cx, move |window, cx| {
+                                    let _ = owner.update(cx, |shell, cx| {
+                                        shell.open_browser_floating_from_bot(window, cx)
+                                    });
                                 });
                             }
                         },

@@ -96,13 +96,17 @@ impl Shell {
         }
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
-            let store = locked(&store)?;
-            Ok::<_, String>(
-                missing
-                    .into_iter()
-                    .filter_map(|id| store.bot_session(id).ok().flatten())
-                    .collect::<Vec<_>>(),
-            )
+            let mut found = Vec::with_capacity(missing.len());
+            for id in missing {
+                let summary = {
+                    let db = locked(&store)?;
+                    db.bot_session(id).ok().flatten()
+                };
+                if let Some(summary) = summary {
+                    found.push(summary);
+                }
+            }
+            Ok::<_, String>(found)
         });
         cx.spawn(async move |this, cx| {
             let Ok(found) = work.await else {

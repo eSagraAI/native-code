@@ -535,19 +535,32 @@ impl Bots {
                                 });
                             }
                         }
+                        // Every Shell update is deferred until this Bots update
+                        // ends: Shell reads the roster (Projects & threads,
+                        // sidebar, capabilities) and updating it re-entrantly
+                        // would panic on the live Bots lease.
                         Effect::Groups(project, groups) => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.bot_apply_groups(project, groups, cx)
+                            let owner = this.owner.clone();
+                            let app: &mut App = cx;
+                            app.defer(move |cx| {
+                                let _ = owner.update(cx, |owner, cx| {
+                                    owner.bot_apply_groups(project, groups, cx)
+                                });
                             });
                         }
                         Effect::Todos => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.todos_changed(cx);
+                            let owner = this.owner.clone();
+                            let app: &mut App = cx;
+                            app.defer(move |cx| {
+                                let _ = owner.update(cx, |owner, cx| owner.todos_changed(cx));
                             });
                         }
                         Effect::Webhooks => {
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.sync_webhook_server(false, cx);
+                            let owner = this.owner.clone();
+                            let app: &mut App = cx;
+                            app.defer(move |cx| {
+                                let _ = owner
+                                    .update(cx, |owner, cx| owner.sync_webhook_server(false, cx));
                             });
                         }
                         Effect::Telegram => {
@@ -561,11 +574,13 @@ impl Bots {
                                 let key = this.caller_key(&bot_id, call.session);
                                 this.upsert_automation_card(Some(call.session), &key, card, cx);
                             }
-                            if let Some(due) = launch
-                                && let Some(owner) = this.owner.upgrade()
-                            {
-                                owner.update(cx, |owner, cx| {
-                                    owner.launch_automation_from_bot(*due, cx)
+                            if let Some(due) = launch {
+                                let owner = this.owner.clone();
+                                let app: &mut App = cx;
+                                app.defer(move |cx| {
+                                    let _ = owner.update(cx, |owner, cx| {
+                                        owner.launch_automation_from_bot(*due, cx)
+                                    });
                                 });
                             }
                         }
@@ -602,19 +617,28 @@ impl Bots {
                                     error: None,
                                 });
                             }
-                            let _ = this.owner.update(cx, |owner, cx| {
-                                owner.bot_install_app(summary, *settings, draft, cx)
+                            let owner = this.owner.clone();
+                            let settings = *settings;
+                            window.defer(cx, move |window, cx| {
+                                let _ = owner.update(cx, |shell, cx| {
+                                    shell.bot_install_app(summary, settings, draft, cx);
+                                    // Like Tauri, Bot launches stay in the
+                                    // background even if the agent asks to
+                                    // reveal a tab. Only an explicit split
+                                    // places a new session in the workspace.
+                                    if let Some(placement) = placement {
+                                        shell.app_place_launch(
+                                            id,
+                                            Some(placement),
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
                             });
                             this.save(cx);
                             this.group_launch(&bot_id, id, cx);
-                            // Like Tauri, Bot launches stay in the background
-                            // even if the agent asks to reveal a tab. Only an
-                            // explicit split places a new session in the workspace.
-                            if placement.is_some() {
-                                let _ = this.owner.update(cx, |owner, cx| {
-                                    owner.app_place_launch(id, placement, true, window, cx)
-                                });
-                            }
                         }
                     }
                     this.reload_files(&bot_id, cx);
@@ -2450,9 +2474,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
     }
 
     fn open_automation_card(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(owner) = self.owner.upgrade() {
-            owner.update(cx, |shell, cx| shell.open_automation_view(id, cx));
-        }
+        let owner = self.owner.clone();
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            let _ = owner.update(cx, |shell, cx| shell.open_automation_view(id, cx));
+        });
     }
 
     /// Runs a real control from a live automation card in a Bot's chat.
@@ -2531,10 +2557,14 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                         if let Some(card) = result.card {
                             this.upsert_automation_card(source_session, &target, card, cx);
                         }
-                        if let Some(due) = result.launch
-                            && let Some(owner) = this.owner.upgrade()
-                        {
-                            owner.update(cx, |owner, cx| owner.launch_automation_from_bot(due, cx));
+                        if let Some(due) = result.launch {
+                            let owner = this.owner.clone();
+                            let app: &mut App = cx;
+                            app.defer(move |cx| {
+                                let _ = owner.update(cx, |owner, cx| {
+                                    owner.launch_automation_from_bot(due, cx)
+                                });
+                            });
                         }
                     }
                     Err(error) => this.error = Some(error),
@@ -2584,8 +2614,14 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             groups.set_color(&folder, color);
             groups.add_to_folder(&folder, session);
         }
-        let _ = self.owner.update(cx, |o, cx| {
-            o.bot_apply_groups(project.clone(), groups.clone(), cx)
+        let owner = self.owner.clone();
+        let app: &mut App = cx;
+        let applied = groups.clone();
+        let deferred_project = project.clone();
+        app.defer(move |cx| {
+            let _ = owner.update(cx, |o, cx| {
+                o.bot_apply_groups(deferred_project, applied, cx)
+            });
         });
         let store = self.store.clone();
         cx.background_executor()

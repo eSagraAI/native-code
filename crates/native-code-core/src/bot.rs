@@ -551,13 +551,16 @@ impl Roster {
             }
         }
     }
-    pub fn save(&self, store: &Store) -> Result<(), String> {
+    /// Serialized, normalized roster, ready to persist. Call it off the store
+    /// lock so normalization and JSON encoding of large rosters never block
+    /// other readers.
+    pub fn encoded(&self) -> Result<String, String> {
         let mut roster = self.clone();
         roster.normalize();
-        store.save_setting(
-            "bot-roster",
-            &serde_json::to_string(&roster).map_err(|e| e.to_string())?,
-        )
+        serde_json::to_string(&roster).map_err(|e| e.to_string())
+    }
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        store.save_setting("bot-roster", &self.encoded()?)
     }
     /// Drops invalid/duplicate identities, trims text and keeps every Bot's
     /// category pointing at an existing category. Legacy rosters without the
