@@ -26,6 +26,7 @@ pub(crate) enum Section {
     Skills,
     #[serde(alias = "monos")]
     Bots,
+    Telegram,
     Proactivity,
     Inbox,
     Email,
@@ -56,6 +57,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
         "Bots",
         &[
             Section::Bots,
+            Section::Telegram,
             Section::Proactivity,
             Section::Desktops,
             Section::ComputerUse,
@@ -92,7 +94,7 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 25] = [
+    pub(crate) const ALL: [Section; 26] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
@@ -104,6 +106,7 @@ impl Section {
         Section::Web,
         Section::Images,
         Section::Bots,
+        Section::Telegram,
         Section::Proactivity,
         Section::Desktops,
         Section::ComputerUse,
@@ -140,6 +143,7 @@ impl Section {
             Section::Web => "web",
             Section::Skills => "skills",
             Section::Bots => "bots",
+            Section::Telegram => "telegram",
             Section::Proactivity => "proactivity",
             Section::Inbox => "inbox",
             Section::Email => "email",
@@ -169,6 +173,7 @@ impl Section {
             Section::Web => "Web",
             Section::Skills => "Skills",
             Section::Bots => "Bots",
+            Section::Telegram => "Telegram",
             Section::Proactivity => "Proactivity",
             Section::Inbox => "Inbox",
             Section::Email => "Email",
@@ -189,6 +194,7 @@ impl Section {
             Section::Sandbox => Some("Cloud machines agents can run code on."),
             Section::Proactivity => Some("Agents that write to you on their own."),
             Section::Webhooks => Some("Private URLs that wake Bots and automations."),
+            Section::Telegram => Some("Give each Bot its own Telegram bot."),
             Section::Worktrees => Some("Extra working copies of a project."),
             Section::Connections => Some("Other machines and phones."),
             Section::Usage => Some("Budgets that warn you or pause work."),
@@ -221,6 +227,9 @@ impl Section {
             }
             Section::Skills => "File skills from project, personal and harness folders.",
             Section::Bots => "Bots beside your tabs.",
+            Section::Telegram => {
+                "Telegram bot per Bot: BotFather token, pairing link, linked chats and runner state."
+            }
             Section::Proactivity => {
                 "Lead and member agents, topics, follow-ups, notice hours and sources."
             }
@@ -280,6 +289,9 @@ impl Section {
             }
             Section::Skills => "skill instructions prompt",
             Section::Bots => "bot resident agent avatar claim project title bar",
+            Section::Telegram => {
+                "telegram botfather token pairing link chat bot t.me messages long polling"
+            }
             Section::Proactivity => {
                 "proactivity proactive follow up follow-up deadlines replies next steps ideas lead agent notices quiet hours timezone level budget credits sources chats memory email automations pending history clear"
             }
@@ -318,6 +330,7 @@ impl Section {
             Section::Web => "search-01",
             Section::Skills => "sparkles",
             Section::Bots => "bot",
+            Section::Telegram => "send",
             Section::Proactivity => "sparkles",
             Section::Inbox => "inbox-hi",
             Section::Email => "mail",
@@ -894,6 +907,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Archive,
         "Show archived in the sidebar",
         "hidden conversations list",
+    ),
+    (
+        "telegram",
+        Section::Telegram,
+        "Telegram bots",
+        "telegram botfather token pairing link chat bot t.me messages long polling bot",
     ),
     (
         "webhooks",

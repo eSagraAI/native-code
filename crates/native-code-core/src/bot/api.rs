@@ -94,6 +94,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "webhooks.create" => "name description destination target template enabled",
         "webhooks.update" => "id name description destination target template enabled",
         "webhooks.deliveries" => "id limit",
+        "telegram.status" | "telegram.disconnect" | "telegram.chats"
+        | "telegram.regenerate_code" => "botId",
+        "telegram.connect" => "botId token deleteWebhook",
+        "telegram.unlink_chat" => "botId chatId",
         "proactivity.list" => "",
         "proactivity.propose" => "topic title detail source session sessionId agent agentId botId",
         "proactivity.complete" | "proactivity.dismiss" => "id",
@@ -149,6 +153,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "global",
             "pending",
             "history",
+            "deleteWebhook",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -270,6 +275,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "detail",
             "source",
             "session",
+            "botId",
+            "token",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -773,6 +780,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if action.starts_with("webhooks.") {
         crate::webhooks::tools::validate(action, input)?;
+    }
+    if action.starts_with("telegram.") {
+        crate::telegram::tools::validate(action, input)?;
     }
     if action.starts_with("todos.") {
         if input.get("status").is_some_and(|v| {

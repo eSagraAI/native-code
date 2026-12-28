@@ -3737,6 +3737,30 @@ impl TranscriptView {
             info.model = model.into();
         }
     }
+    /// Final assistant prose of the latest turn, bounded for external replies
+    /// such as Telegram, without the notification body clipping.
+    pub(crate) fn final_reply_text(&self, limit: usize) -> String {
+        let Some(end) = self
+            .source
+            .iter()
+            .rposition(|row| row.role == "assistant" && !row.text.trim().is_empty())
+        else {
+            return String::new();
+        };
+        let mut start = end;
+        while start > 0 && !self.source[start].first && self.source[start - 1].role == "assistant" {
+            start -= 1;
+        }
+        let mut text = String::new();
+        for row in &self.source[start..=end] {
+            text.push_str(&row.text);
+            if text.len() > limit.saturating_mul(4) {
+                break;
+            }
+        }
+        native_code_core::response::limit(text.trim(), limit)
+    }
+
     /// Latest assistant message, including its virtualized continuation rows.
     pub(crate) fn notification_reply_body(&self) -> String {
         let Some(end) = self

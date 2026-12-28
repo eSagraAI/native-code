@@ -114,6 +114,7 @@ impl Shell {
                 .webhook_service
                 .clone()
                 .or_else(native_code_core::webhooks::global),
+            telegram: self.telegram_service(),
             mobile: self.mobile.status.clone(),
             mobile_invite: self.mobile.invite.clone(),
             quick_error: self.quick.error.clone(),
@@ -185,6 +186,7 @@ impl Shell {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
                 SettingsEvent::WebhooksChanged => this.sync_webhook_server(false, cx),
+                SettingsEvent::TelegramChanged => this.sync_telegram_runtime(true, cx),
                 SettingsEvent::BudgetsChanged => this.budgets_changed(cx),
                 SettingsEvent::OpenMarketplace => this.open_marketplace(window, cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
@@ -411,7 +413,7 @@ impl Shell {
         }
         this_update(self, cx);
     }
-    pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_stale = false;
         if let Some(view) = self.settings.clone() {
             let context = self.settings_context(cx);

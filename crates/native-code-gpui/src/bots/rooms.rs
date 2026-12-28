@@ -617,6 +617,7 @@ impl Bots {
                 thread: None,
                 mode,
                 delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                telegram: None,
             };
             let (planned, _) = self.plan_bot_delivery(bot_id, MAIN_THREAD, &message, cx);
             let request = RoomRequest {

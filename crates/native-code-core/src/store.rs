@@ -1551,6 +1551,7 @@ mod tests {
                 thread: None,
                 mode: crate::delivery::SendMode::Queue,
                 delivery: crate::delivery::DeliveryStatus::Queued,
+                telegram: None,
             });
         roster.save(&store).unwrap();
         drop(store);

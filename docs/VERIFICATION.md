@@ -16,6 +16,56 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-28**.
 
+## Telegram por Bot con @BotFather (2026-12-28)
+
+Rama `nc/native-3085705616697758-1798479864937` sobre `dev` (`03f2b5a`),
+Windows 11 x64. Sin tocar `native-dev` ni la app abierta del usuario.
+
+### Cambios verificados
+
+- **Motor** (`crates/native-code-core/src/telegram/`): cliente Bot API sobre
+  `ureq` (`getMe`, `getWebhookInfo`, `deleteWebhook`, `getUpdates`,
+  `sendMessage`) con clasificación 401/409/429/red y redacción del token en
+  errores; SQLite `<datos>/telegram/telegram.db` con conexiones, chats y
+  dedupe/offset de updates; token solo en el Vault (tag `telegram`); runner
+  de long polling por conexión con backoff, `retry_after` y parada limpia;
+  acciones `telegram.*` con scoping Bot/Operator que nunca devuelven el token.
+- **App**: `Bots::deliver_telegram` encola un turno interno con tarjeta
+  `telegram` en el transcript y envoltorio `BEGIN UNTRUSTED TELEGRAM DATA`;
+  `Message.telegram` conserva el origen y solo los turnos originados en
+  Telegram emiten `TelegramOutbound` para responder al chat de origen;
+  `shell/telegram.rs` reconcilia runners con la app y los Bots no archivados
+  (arranque, cambios de conexión, archivado y salida); comandos `/start`,
+  `/help`, `/new`, `/status` y `/stop`.
+- **UI**: **Settings → Telegram** en el grupo Bots con asistente BotFather,
+  token enmascarado y limpiado al conectar, estado del runner, código de un
+  solo uso + deep link con copiar/regenerar, chats vinculados con desvincular
+  y desconexión con confirmación; chip de estado en el perfil del Bot.
+- **Docs**: nueva [`TELEGRAM.md`](TELEGRAM.md); actualizados
+  [`BOTS.md`](BOTS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
+  [`CLI.md`](CLI.md) y `CHANGELOG.md` `[Unreleased]`.
+
+### Comprobaciones ejecutadas
+
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` → OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` → OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev -- -D warnings` → falla solo por un aviso preexistente ajeno a este cambio (`clippy::unnecessary_to_owned` en `crates/native-code-core/src/store/shared.rs:935`, sin tocar en esta rama); con `-A clippy::unnecessary_to_owned` el clippy estricto termina sin warnings.
+- `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev telegram` → **18 pasan, 0 fallan**: mock HTTP local de la Bot API en loopback con long polling real (`getMe`/`getWebhookInfo`/`deleteWebhook`/`getUpdates`/`sendMessage`), token inválido 401, conflicto 409 con y sin `deleteWebhook`, emparejamiento correcto/incorrecto y de un solo uso, rechazo de chats desconocidos y de remitentes bot, dedupe/offset tras reabrir, 401/409/429/backoff de red, troceado >4096 con Unicode, envío sin fuga de token, persistencia y scoping Bot/Operator, CLI `telegram docs`.
+- `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev telegram -- --test-threads=1` → **2 pasan, 0 fallan**: entrega al Bot con tarjeta y envoltorio no confiable, rutado de respuestas solo para turnos Telegram y rechazo de Bot archivado; página Settings → Telegram con mock loopback (asistente, token enmascarado, conexión real por `getMe` desde la UI, código/deep link, chats vinculados, confirmación de desconexión con Escape).
+- `node scripts/check-repo.mjs` y `npm run check:fast` → OK (higiene, enlaces Markdown, secretos, bundles, fork GPUI y 23 pruebas de scripts sin fallos; 2 skip esperados).
+
+### Límites
+
+- No se contactó `api.telegram.org` real ni se usaron tokens reales de
+  @BotFather: toda la verificación de red es contra el mock loopback.
+- No se hizo prueba visual/smoke sobre una build real de escritorio con
+  `NATIVE_CODE_DATA_DIR` aislado; la UI se verificó en el harness de tests GPUI
+  con dobles locales y el perfil del Bot solo se valida por compilación y tests
+  del manager (sin captura real).
+- El runner y el despacho de comandos/eventos del shell no tienen un test de
+  integración con la ventana real; su lógica de transporte está cubierta en
+  core y la de entrega/respuesta en `Bots` + `TelegramOutbound`.
+
 ## Proactividad seleccionable: líder, seguimiento y avisos (2026-12-28)
 
 Rama `nc/native-8030319226828302-1798464363232` sobre `dev` (`34fec29`),

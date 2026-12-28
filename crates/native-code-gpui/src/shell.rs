@@ -59,6 +59,7 @@ pub(crate) mod settings_perf;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
+mod telegram;
 mod terminal_dock;
 mod terminal_panes;
 mod thread_popup;
@@ -667,6 +668,13 @@ pub(crate) struct Shell {
     webhook_server: Arc<std::sync::Mutex<Option<native_code_core::webhooks::WebhookServer>>>,
     webhook_task: Option<gpui::Task<()>>,
     webhook_applied: Option<(u16, bool, bool)>,
+    /// Per-Bot Telegram: shared service, runner handles, event task and the
+    /// last applied (bot_id, secret_entry_id) set.
+    telegram_service: Option<Arc<native_code_core::telegram::TelegramService>>,
+    telegram_runtime:
+        Arc<std::sync::Mutex<HashMap<String, native_code_core::telegram::RunnerHandle>>>,
+    telegram_task: Option<gpui::Task<()>>,
+    telegram_applied: Option<Vec<(String, String)>>,
     mobile: mobile_host::Mobile,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
@@ -1100,6 +1108,14 @@ impl Shell {
             log::warn!("Incoming webhooks are unavailable: {error}");
         }
         startup_step!("webhooks");
+        // Per-Bot Telegram connections live beside the app data; bot tokens
+        // are stored in the Vault initialized above.
+        if !cx.is_test()
+            && let Err(error) = native_code_core::telegram::init_global(remote_dir.join("telegram"))
+        {
+            log::warn!("Telegram is unavailable: {error}");
+        }
+        startup_step!("telegram");
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|error| {
                 log::warn!("The Computer Use service is unavailable: {error}");
@@ -1273,6 +1289,10 @@ impl Shell {
             webhook_server: Arc::new(std::sync::Mutex::new(None)),
             webhook_task: None,
             webhook_applied: None,
+            telegram_service: None,
+            telegram_runtime: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            telegram_task: None,
+            telegram_applied: None,
             mobile: mobile_host::Mobile::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
@@ -1588,6 +1608,12 @@ impl Shell {
         );
         this.observations.push(cx.subscribe(
             &bots,
+            |this, _, reply: &crate::bots::TelegramOutbound, cx| {
+                this.send_telegram_reply(reply.0.clone(), cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &bots,
             |_, _, request: &crate::bots::ShowDetails, cx| {
                 let id = request.0.clone();
                 cx.spawn(async move |this, cx| {
@@ -1610,6 +1636,7 @@ impl Shell {
         this.observations
             .push(cx.observe(&bots, move |this, bots, cx| {
                 this.settings_stale = true;
+                this.sync_telegram_runtime(false, cx);
                 let session = bots.read(cx).routed_session();
                 if session != bot_session {
                     bot_session = session;
@@ -1664,6 +1691,7 @@ impl Shell {
         this.initialize_automations(cx);
         this.poll_budgets(cx);
         this.init_webhooks(cx);
+        this.init_telegram(cx);
         if !cx.is_test() {
             let preview_rx = this.computer_service.subscribe_preview();
             this.preview_task = Some(cx.spawn(async move |this, cx| {

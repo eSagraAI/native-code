@@ -74,6 +74,9 @@ pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
 /// The sidebar's search/filter hid every Bot; clear it from the empty state.
 pub(crate) struct ClearSearch;
+/// A finished turn that started in Telegram, ready for the shell to send.
+#[derive(Clone, Debug)]
+pub(crate) struct TelegramOutbound(pub native_code_core::telegram::TelegramReply);
 pub(crate) use notifications::{
     NotificationChanged, NotificationFinished, NotificationPosted, ProactivityChanged,
     ProactivityPosted,
@@ -250,6 +253,7 @@ impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
 impl EventEmitter<ShowDetails> for Bots {}
 impl EventEmitter<ClearSearch> for Bots {}
+impl EventEmitter<TelegramOutbound> for Bots {}
 impl Bots {
     pub(crate) fn resource_sessions(
         &self,
@@ -1052,8 +1056,62 @@ impl Bots {
             thread: None,
             mode: native_code_core::delivery::SendMode::Queue,
             delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: None,
         };
         let _ = self.enqueue_message(&target, message, cx);
+        Ok(())
+    }
+    /// Delivers an authorized Telegram message to a Bot: a visible Telegram
+    /// card in the bound thread, then an internal turn wrapped as untrusted
+    /// external data. The reply returns only because the queued message keeps
+    /// its Telegram origin.
+    pub(crate) fn deliver_telegram(
+        &mut self,
+        incoming: &native_code_core::telegram::TelegramIncoming,
+        message: String,
+        card: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let target = incoming.bot_id.trim().to_owned();
+        let Some(bot) = self.roster.get(&target).cloned() else {
+            return Err("The Bot linked to this Telegram connection no longer exists.".into());
+        };
+        if bot.archived {
+            return Err(
+                "The Bot linked to this Telegram connection is archived; restore it to receive messages."
+                    .into(),
+            );
+        }
+        if let Some(block) = self.budget_block_for(Some(&target)) {
+            return Err(block.message);
+        }
+        let thread = bot.route_thread(Some(&incoming.thread_id)).to_owned();
+        let key = chat_key(&target, &thread);
+        self.ensure_chat(&key, cx);
+        if let Some(bot) = self.roster.get_mut(&target) {
+            bot.thread_reports_mut(&thread)
+                .push(format!("bot-card:{card}"));
+        }
+        let id = native_code_core::bot::files::content_hash(&format!(
+            "bot-telegram:{}:{}:{}",
+            target, incoming.chat_id, incoming.update_id
+        ));
+        let message = Message {
+            id,
+            text: message,
+            sent_at: Some(native_code_core::time::now_ms()),
+            internal: true,
+            unattended: false,
+            error: None,
+            attachments: Vec::new(),
+            delegation: None,
+            room: None,
+            thread: stored_thread(&thread),
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
+            telegram: Some(incoming.origin()),
+        };
+        let _ = self.enqueue_message(&key, message, cx);
         Ok(())
     }
     /// Sends a message to a Bot from the dock's chat. It goes to the chat the
@@ -1620,6 +1678,7 @@ impl Bots {
             thread: None,
             mode: if internal { SendMode::Queue } else { mode },
             delivery: DeliveryStatus::Queued,
+            telegram: None,
         };
         self.enqueue_message(id, message, cx)
     }
@@ -2192,6 +2251,21 @@ impl Bots {
                 had_inflight = true;
                 room_turn = sent.room.is_some();
                 let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
+                if sent.telegram.is_some() {
+                    let reply = if ok {
+                        self.chats[id].read(cx).final_reply(cx)
+                    } else if status.starts_with("Stopped") {
+                        String::new()
+                    } else {
+                        "The Bot could not complete that turn. Check Native Code for details."
+                            .to_owned()
+                    };
+                    if let Some(outbound) =
+                        native_code_core::telegram::telegram_reply(bot, &sent, &reply)
+                    {
+                        cx.emit(TelegramOutbound(outbound));
+                    }
+                }
                 if !ok && !status.starts_with("Stopped") {
                     if let Some(bot) = self.roster.get_mut(bot) {
                         if let Some(queued) = bot.outbox.iter_mut().find(|m| m.id == sent.id) {
