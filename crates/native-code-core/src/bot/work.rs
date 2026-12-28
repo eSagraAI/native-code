@@ -184,11 +184,28 @@ fn shell_segments(script: &str) -> Vec<String> {
                 quote = Some(ch);
                 current.push(ch);
             }
-            '#' if current.trim().is_empty() || current.ends_with(|c: char| c.is_whitespace()) => {
+            '#' if current.is_empty() || current.ends_with(|c: char| c.is_whitespace()) => {
                 comment = true;
             }
-            ';' | '\n' | '|' | '&' => {
-                if matches!(ch, '|' | '&') && chars.peek() == Some(&ch) {
+            '&' => {
+                // `2>&1`, `>&2` and `&>file` are redirections, not separators.
+                let redirection =
+                    current.ends_with('>') || current.ends_with('<') || chars.peek() == Some(&'>');
+                if redirection {
+                    current.push('&');
+                } else {
+                    if chars.peek() == Some(&'&') {
+                        chars.next();
+                    }
+                    if !current.trim().is_empty() {
+                        segments.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+            }
+            ';' | '\n' | '|' => {
+                if ch == '|' && chars.peek() == Some(&'|') {
                     chars.next();
                 }
                 if !current.trim().is_empty() {
@@ -206,15 +223,102 @@ fn shell_segments(script: &str) -> Vec<String> {
     segments
 }
 
-/// Split one simple command into words, dropping quotes and trailing
-/// redirections. Returns `None` for an unparseable segment.
+/// Remove redirections and their targets outside quotes so the remaining
+/// words keep the command's arguments even when `2>&1` or `> file` sits in
+/// the middle of the invocation.
+fn strip_redirections(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    let mut chars = segment.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    while let Some(ch) = chars.next() {
+        if escape {
+            out.push(ch);
+            escape = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            }
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escape = true;
+                out.push(ch);
+            }
+            '\'' | '"' => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            '<' | '>' => {
+                let digits = out.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+                if digits != out.len()
+                    && out[..digits].chars().next_back().is_none_or(|c| {
+                        c.is_whitespace() || matches!(c, '(' | ')' | ';' | '&' | '|')
+                    })
+                {
+                    out.truncate(digits);
+                }
+                while let Some(&next) = chars.peek() {
+                    if matches!(next, '<' | '>' | '&' | '|') {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+                if !chars
+                    .peek()
+                    .is_some_and(|c| matches!(c, '<' | '>' | ';' | '|' | '&' | ')'))
+                {
+                    let mut target_quote: Option<char> = None;
+                    while let Some(&next) = chars.peek() {
+                        if target_quote.is_none() {
+                            if next.is_whitespace() || next == '(' || next == ')' {
+                                break;
+                            }
+                            if matches!(next, '\'' | '"') {
+                                target_quote = Some(next);
+                                chars.next();
+                                continue;
+                            }
+                            if matches!(next, ';' | '|' | '&') {
+                                break;
+                            }
+                        } else if Some(next) == target_quote {
+                            chars.next();
+                            break;
+                        }
+                        chars.next();
+                    }
+                }
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Split one simple command into words with redirections removed. Returns
+/// `None` for an unparseable segment.
 fn segment_words(segment: &str) -> Option<Vec<String>> {
+    let cleaned = strip_redirections(segment);
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote: Option<char> = None;
     let mut escape = false;
     let mut started = false;
-    for ch in segment.chars() {
+    for ch in cleaned.chars() {
         if escape {
             word.push(ch);
             escape = false;
@@ -244,20 +348,11 @@ fn segment_words(segment: &str) -> Option<Vec<String>> {
                 started = true;
             }
             '\\' => escape = true,
-            ' ' | '\t' | '\r' | '\n' | '(' | ')' => {
+            ' ' | '\t' | '\r' | '\n' | '(' | ')' | '<' | '>' => {
                 if started {
                     words.push(std::mem::take(&mut word));
                     started = false;
                 }
-            }
-            '<' | '>' => {
-                if started && word.chars().all(|c| c.is_ascii_digit()) {
-                    word.clear();
-                } else if started {
-                    words.push(std::mem::take(&mut word));
-                }
-                started = false;
-                break;
             }
             _ => {
                 word.push(ch);
@@ -660,6 +755,10 @@ mod tests {
             "cd /tmp && jq -n --rawfile prompt p.md '{prompt:$prompt}' > payload.json && 'C:/Bot/native-code.exe' app sessions.start --input 'C:/tmp/payload.json'",
             "APP=\"C:/Bot/native-code.exe\"; for k in A B; do echo \"=== $k ===\"; \"$APP\" app sessions.start --input \"C:/tmp/$k.json\"; done",
             "cat <<'JSON' | 'C:/Bot/native-code.exe' app sessions.start --input - 2>&1 | head -c 3000\n{\"prompt\":\"don't stop\"}\nJSON",
+            "2>/dev/null native-code app sessions.start --json '{}'",
+            ">/tmp/log native-code app sessions.start --json '{}'",
+            "native-code app sessions.start 2>/dev/null --input '/tmp/payload.json'",
+            "cd /repo && echo ok; native-code app sessions.start --json '{}'",
         ] {
             assert_eq!(
                 command_action(command).as_deref(),
@@ -674,6 +773,8 @@ mod tests {
             "printf '%s' 'native-code app sessions.start'",
             "# native-code app sessions.start",
             "echo ok # native-code app sessions.start",
+            "echo hi > out.txt",
+            "echo native-code app sessions.start > /tmp/out",
         ] {
             assert_eq!(command_action(command), None, "{command}");
         }
