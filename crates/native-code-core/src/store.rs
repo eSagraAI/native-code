@@ -274,6 +274,24 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// Saves several `native_settings` keys atomically in local stores.
+    pub fn save_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
+        if self.shared.is_some() {
+            return self.shared_save_settings(entries);
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        for (key, value) in entries {
+            tx.execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
     pub fn ui_state(&self) -> Result<Option<String>, String> {
         if self.shared.is_some() {
             return self.shared_ui_state();

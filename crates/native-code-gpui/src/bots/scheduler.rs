@@ -2,13 +2,24 @@ use super::panels::{button, empty_state, matches_query, search_bar};
 use super::*;
 use native_code_core::bot::habits::{Run, Schedule};
 use native_code_core::bot::heartbeat;
+use native_code_core::proactivity as product;
 use native_code_core::time::now_ms;
 
 /// How many Bots may run a habit or heartbeat at the same time.
 const MAX_PARALLEL_RUNS: usize = 3;
+/// Proactivity checks started per tick, to keep model cost bounded.
+const MAX_PROACTIVE_CHECKS: usize = 2;
+/// How far back an agent's first proactivity check looks, like heartbeats.
+const PROACTIVE_LOOKBACK_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 enum Claimed {
     Habit(Box<Habit>),
     Heartbeat(String),
+    /// A proactivity check for `agent`; `None` means there was nothing to look
+    /// at and no model call was made.
+    Proactive {
+        agent: String,
+        text: Option<String>,
+    },
 }
 /// What a worker needs to decide whether a Bot's heartbeat is due.
 struct HeartbeatCandidate {
@@ -124,6 +135,171 @@ fn prepare_heartbeat(
         since,
         now,
     )))
+}
+
+fn clip_line(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    text.chars().take(max).collect::<String>() + "…"
+}
+
+/// Gathers the enabled sources for one agent's proactivity check on a worker.
+/// `None` means there was nothing to look at, so no model call is spent.
+fn prepare_proactivity(
+    store: &Database,
+    root: &std::path::Path,
+    settings: &product::Settings,
+    board: &product::Board,
+    bot: &Bot,
+    skip: &HashSet<i64>,
+    now: u64,
+) -> Result<Option<String>, String> {
+    let mut input = product::CheckInput {
+        now,
+        recent: board.recent_titles(8),
+        ..Default::default()
+    };
+    let since = board.agent(&bot.id).map_or(0, |state| state.last_run_at);
+    let lookback = since.max(now.saturating_sub(PROACTIVE_LOOKBACK_MS));
+    let (email_db, automations_db) = {
+        let db = locked(store)?;
+        if settings.sources.chats {
+            let rows = bot
+                .session_id
+                .map(|id| db.bot_session(id))
+                .transpose()?
+                .flatten()
+                .map(|summary| db.load(summary.id))
+                .transpose()?
+                .map(|transcript| transcript.rows)
+                .unwrap_or_default();
+            input.brief = heartbeat::brief(&rows);
+            let all = db.sessions()?;
+            for session in heartbeat::idle_sessions(
+                &all,
+                &bot.projects,
+                |id| skip.contains(&id),
+                lookback,
+                now,
+            )
+            .into_iter()
+            .take(5)
+            {
+                let (user, agent) = heartbeat::last_exchange(&db.load(session.id)?.rows);
+                let mut line = format!(
+                    "\"{}\" (sessionId {}) · idle {}m",
+                    clip_line(&session.title, 80),
+                    session.id,
+                    now.saturating_sub(session.updated_at) / 60_000
+                );
+                if !user.is_empty() {
+                    line.push_str(&format!(" · user: \"{}\"", clip_line(&user, 140)));
+                }
+                if !agent.is_empty() {
+                    line.push_str(&format!(" · agent: \"…{}\"", clip_line(&agent, 140)));
+                }
+                input.sessions.push(line);
+            }
+        }
+        if settings.sources.memory {
+            let notes = heartbeat::changed_notes(&db.list_notes()?, &bot.projects, lookback, now);
+            for note in notes.into_iter().take(5) {
+                let mut line = format!("\"{}\" (id {})", clip_line(&note.title, 100), note.id);
+                if !note.preview.is_empty() {
+                    line.push_str(&format!(" · \"{}\"", clip_line(&note.preview, 120)));
+                }
+                input.notes.push(line);
+            }
+            for todo in db
+                .list_todos()?
+                .into_iter()
+                .filter(|todo| {
+                    !todo.status.is_done()
+                        && todo
+                            .project
+                            .as_deref()
+                            .is_some_and(|project| bot.works_on(root, project))
+                })
+                .take(6)
+            {
+                let mut line = format!(
+                    "[{}] {} · {}",
+                    todo.status.id(),
+                    clip_line(&todo.title, 100),
+                    todo.priority.label()
+                );
+                let preview = todo.preview();
+                if !preview.is_empty() {
+                    line.push_str(&format!(" · {}", clip_line(&preview, 120)));
+                }
+                input.todos.push(line);
+            }
+        }
+        (
+            db.data_dir().map(|dir| dir.join("email").join("email.db")),
+            db.database_path().to_path_buf(),
+        )
+    };
+    if settings.sources.email
+        && let Some(path) = email_db
+        && path.is_file()
+        && let Ok(email) = native_code_core::email::EmailStore::open(&path)
+        && !email.list_accounts().unwrap_or_default().is_empty()
+    {
+        let query = native_code_core::email::MessageQuery {
+            unread_only: true,
+            limit: 5,
+            ..Default::default()
+        };
+        for message in email.list_messages(&query).unwrap_or_default() {
+            let from = if message.from_name.trim().is_empty() {
+                message.from_addr.clone()
+            } else {
+                message.from_name.clone()
+            };
+            input.emails.push(clip_line(
+                &format!("From {from}: {} — {}", message.subject, message.preview),
+                200,
+            ));
+        }
+    }
+    if settings.sources.automations
+        && let Ok(mut service) = native_code_core::automations::Service::open(&automations_db)
+    {
+        for automation in service
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|automation| {
+                automation.enabled
+                    && (automation.bot_id.as_deref() == Some(bot.id.as_str())
+                        || bot.works_on(root, &automation.cwd))
+            })
+            .take(5)
+        {
+            input.automations.push(clip_line(
+                &format!("{} · {}", automation.name, automation.trigger_label()),
+                160,
+            ));
+        }
+    }
+    let files = bot::load_files(root, bot)?;
+    input.standing = files
+        .soul
+        .as_deref()
+        .and_then(heartbeat::standing_instructions);
+    let has_data = !input.brief.trim().is_empty()
+        || !input.sessions.is_empty()
+        || !input.notes.is_empty()
+        || !input.todos.is_empty()
+        || !input.emails.is_empty()
+        || !input.automations.is_empty();
+    if !has_data && input.standing.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(product::check_message(settings, &bot.label(), &input)))
 }
 
 #[derive(Default)]
@@ -1386,6 +1562,7 @@ impl Bots {
     }
     fn check_habits(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
+        self.flush_proactivity_notices(cx);
         if let Some(id) = self.active.clone() {
             self.refresh_work(&id, cx);
         }
@@ -1468,6 +1645,50 @@ impl Bots {
             .collect();
         let all_ids: Vec<String> = self.roster.bots.iter().map(|m| m.id.clone()).collect();
         let beats = self.heartbeat_candidates(cx);
+        let proactive = if self.proactivity.enabled
+            && self.proactivity.topics.any()
+            && self.proactivity.notices.is_open_at(now)
+        {
+            let settings = self.proactivity.clone();
+            let board = self.proactivity_board.clone();
+            let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
+            for bot in &self.roster.bots {
+                skip.extend(bot.thread_sessions());
+                skip.extend(bot.habit_sessions.iter().copied());
+            }
+            let mut candidates = Vec::new();
+            for id in board.agents_due(&settings, &self.roster, now) {
+                let Some(bot) = self.roster.get(&id) else {
+                    continue;
+                };
+                let allowed = !bot.archived
+                    && bot.session_id.is_some()
+                    && bot.outbox.is_empty()
+                    && !bot.quiet_at(now)
+                    && !busy.contains(&bot.id)
+                    && !limited.contains(&bot.id)
+                    && !budget_blocked.contains(&bot.id)
+                    && !self.running.values().any(|run| run.bot == bot.id)
+                    && !self.bot_busy(&bot.id, cx)
+                    && !self.inflight.keys().any(|key| split_key(key).0 == bot.id)
+                    && !self
+                        .chats
+                        .get(&bot.id)
+                        .is_some_and(|view| view.read(cx).settings.usage_limit.is_some());
+                if allowed {
+                    candidates.push(HeartbeatCandidate {
+                        bot: bot.clone(),
+                        skip: skip.clone(),
+                    });
+                }
+                if candidates.len() >= MAX_PROACTIVE_CHECKS {
+                    break;
+                }
+            }
+            (!candidates.is_empty()).then_some((settings, board, candidates))
+        } else {
+            None
+        };
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
             let mut claims: Vec<(String, Claimed)> = Vec::new();
@@ -1522,6 +1743,32 @@ impl Bots {
                     claims.push((beat.bot.id.clone(), Claimed::Heartbeat(text)));
                 }
             }
+            if let Some((settings, board, candidates)) = proactive {
+                for candidate in candidates {
+                    if claims.len() >= slots {
+                        break;
+                    }
+                    if claims.iter().any(|(id, _)| id == &candidate.bot.id) {
+                        continue;
+                    }
+                    let text = prepare_proactivity(
+                        &store,
+                        &root,
+                        &settings,
+                        &board,
+                        &candidate.bot,
+                        &candidate.skip,
+                        now,
+                    )?;
+                    claims.push((
+                        candidate.bot.id.clone(),
+                        Claimed::Proactive {
+                            agent: candidate.bot.id.clone(),
+                            text,
+                        },
+                    ));
+                }
+            }
             Ok::<_, String>(claims)
         });
         cx.spawn(async move |this, cx| {
@@ -1534,6 +1781,16 @@ impl Bots {
                             match claimed {
                                 Claimed::Habit(habit) => this.start_habit(&id, *habit, cx),
                                 Claimed::Heartbeat(text) => this.start_heartbeat(&id, text, cx),
+                                Claimed::Proactive {
+                                    agent,
+                                    text: Some(text),
+                                } => {
+                                    this.mark_proactivity_started(&agent, now, cx);
+                                    this.start_proactivity(&agent, text, cx);
+                                }
+                                Claimed::Proactive { agent, text: None } => {
+                                    this.mark_proactivity_quiet(&agent, now, cx);
+                                }
                             }
                         }
                     }
@@ -1558,6 +1815,16 @@ impl Bots {
             id,
             heartbeat::RUN_ID.into(),
             "Heartbeat".into(),
+            text,
+            true,
+            cx,
+        );
+    }
+    pub(super) fn start_proactivity(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+        self.start_run(
+            id,
+            product::RUN_ID.into(),
+            "Proactivity".into(),
             text,
             true,
             cx,
@@ -1777,13 +2044,9 @@ impl Bots {
             ok = false;
             text = error;
         }
-        let report = ok
-            .then(|| {
-                habits::report(&native_code_core::response::final_prose(
-                    run.view.read(cx).bot_rows(cx),
-                ))
-            })
-            .flatten();
+        let prose =
+            ok.then(|| native_code_core::response::final_prose(run.view.read(cx).bot_rows(cx)));
+        let report = prose.clone().and_then(|text| habits::report(&text));
         let root = self.root.clone();
         let id = run.bot.clone();
         let habit = run.habit.clone();
@@ -1804,7 +2067,11 @@ impl Bots {
             error,
         };
         let beat = habit == heartbeat::RUN_ID;
-        if beat {
+        let proactive = habit == product::RUN_ID;
+        if proactive {
+            // A proactivity check records its outcome on the follow-up board;
+            // it never writes a habit's run history.
+        } else if beat {
             let remembered = report.clone();
             let quiet = ok && report.is_none();
             self.file_work(
@@ -1837,6 +2104,17 @@ impl Bots {
                 },
                 cx,
             );
+        }
+        if proactive {
+            let raws = if ok {
+                product::parse_output(prose.as_deref().unwrap_or_default())
+            } else {
+                Vec::new()
+            };
+            self.finish_proactivity_run(&run.bot, raws, cx);
+            self.discard_quiet_heartbeat(&run.bot, session, cx);
+            self.changed(cx);
+            return;
         }
         // Cards from a run that said nothing still reach the chat, with a line
         // from the Bot when it may speak unprompted.

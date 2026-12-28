@@ -94,6 +94,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "webhooks.create" => "name description destination target template enabled",
         "webhooks.update" => "id name description destination target template enabled",
         "webhooks.deliveries" => "id limit",
+        "proactivity.list" => "",
+        "proactivity.propose" => "topic title detail source session sessionId agent agentId botId",
+        "proactivity.complete" | "proactivity.dismiss" => "id",
+        "proactivity.clear" => "agent pending history",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     if matches!(
@@ -143,6 +147,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "reuseSession",
             "archived",
             "global",
+            "pending",
+            "history",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -169,6 +175,11 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if key == "before" && !value.is_string() && value.as_u64().is_none() {
             return Err("before must be a turn ID".into());
         }
+        // Only a JSON integer is accepted: strings (including anything that
+        // looks like a command or a session name) are rejected here.
+        if key == "session" && value.as_i64().is_none() {
+            return Err("session must be a numeric session ID".into());
+        }
         if matches!(key.as_str(), "id" | "sessionId" | "besideSessionId")
             && !value.is_string()
             && value.as_u64().is_none()
@@ -178,7 +189,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if (action.starts_with("bots.")
             || action.starts_with("automations.")
             || action.starts_with("webhooks.")
-            || action == "cards.dismiss")
+            || matches!(
+                action,
+                "cards.dismiss" | "proactivity.complete" | "proactivity.dismiss"
+            ))
             && key == "id"
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
@@ -247,6 +261,15 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "botIds",
             "leadBotId",
             "instructions",
+            "pending",
+            "history",
+            "agent",
+            "agentId",
+            "botId",
+            "topic",
+            "detail",
+            "source",
+            "session",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -484,6 +507,37 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if action == "chat.note" {
         crate::bot::proactivity::note_card(input, 0)?;
+    }
+    if matches!(action, "proactivity.complete" | "proactivity.dismiss")
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err(format!("{action} needs id (a follow-up ID)"));
+    }
+    if action == "proactivity.propose" {
+        for key in [
+            "topic", "title", "detail", "source", "agent", "agentId", "botId",
+        ] {
+            if input.get(key).is_some_and(|value| value.as_str().is_none()) {
+                return Err(format!("{key} must be text"));
+            }
+        }
+        if input
+            .get("title")
+            .and_then(Value::as_str)
+            .is_none_or(|title| title.trim().is_empty())
+        {
+            return Err("title must be a non-empty question or headline".into());
+        }
+    }
+    if action == "proactivity.clear"
+        && !["pending", "history"]
+            .iter()
+            .any(|key| input.get(*key).and_then(Value::as_bool) == Some(true))
+    {
+        return Err("proactivity.clear needs pending:true, history:true or both".into());
     }
     if let Some(level) = input.get("proactivity") {
         if level

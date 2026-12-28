@@ -636,12 +636,15 @@ catálogo actual (más reciente primero, con `answered` en `choices` y `started`
 en `habit`); `cards.dismiss` marca la tarjeta como retirada y el chat deja de
 mostrarla sin borrar la fila histórica.
 
-## Progreso en vivo, actividad y proactividad
+## Progreso en vivo, actividad y narración
 
 Cada Bot tiene una política de mensajes (`Bot.proactivity`, `notes_per_turn`
-y `quiet_hours`), editable en **Settings → Messages** del Bot y por
-`bots.create`/`bots.update` (`proactivity`, `notesPerTurn`, `quietHours`) o
-en sus plantillas portables:
+y `quiet_hours`), editable en la sección **Chat narration** de los ajustes del
+Bot y por `bots.create`/`bots.update` (`proactivity`, `notesPerTurn`,
+`quietHours`) o en sus plantillas portables. Esa política es la **narración en
+chat**; la **Proactividad de producto** (uno o varios agentes que escriben por
+iniciativa propia, con temas, seguimiento, avisos y fuentes) vive en
+**Settings → Proactivity** y se documenta en [`PROACTIVITY.md`](PROACTIVITY.md):
 
 - `proactivity`: `off` (solo respuestas y tarjetas), `milestones` (por
   defecto; notas solo en hitos de turnos largos y mensajes de eventos o
@@ -727,6 +730,21 @@ Los avisos proactivos llegan también como mensaje del Bot junto a su tarjeta:
 
 Con `quiet hours` activo los mensajes de aviso se guardan sin notificación; en
 `off` solo llegan las tarjetas.
+
+## Proactividad de producto
+
+Independiente de la narración de cada Bot: **Settings → Proactivity** elige un
+agente líder y, opcionalmente, más agentes; filtros de temas (fechas límite,
+respuestas, próximos pasos e ideas), ventana local de avisos (09:00–19:00 por
+defecto) con nivel, fuentes (chats/hilos, memoria/notas/tareas, email y
+automatizaciones, heredando permisos de cada Bot) y un tablero **Following**
+con pendientes e historial por agente. Las propuestas se admiten con
+deduplicación, cooldown, topes por nivel y coordinación determinista (el líder
+gana duplicados); las ideas se guardan sin aviso. Los avisos entregados son un
+mensaje más del Bot en su hilo principal (no leído + notificación de escritorio
+respetando horario, quiet hours, nivel y preferencias). Acciones de app:
+`proactivity.list|propose|complete|dismiss|clear`. Detalle completo en
+[`PROACTIVITY.md`](PROACTIVITY.md).
 
 ## Revisiones de memoria, historial y revert
 
