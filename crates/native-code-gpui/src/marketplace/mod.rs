@@ -28,6 +28,7 @@ use native_code_core::connectors::{
 use native_code_core::skills::catalog::{SkillScope, collection_label};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 mod detail;
@@ -139,7 +140,8 @@ pub(crate) struct Marketplace {
 
 #[derive(Default)]
 pub(crate) struct ConnectorsState {
-    pub snapshot: Option<Snapshot>,
+    /// Shared so redrawing the catalog never deep-clones every app entry.
+    pub snapshot: Option<Arc<Snapshot>>,
     pub loading: bool,
     pub loaded: bool,
     pub busy: Option<String>,
@@ -165,6 +167,15 @@ pub(crate) struct ConnectorsState {
 
 fn service() -> Option<std::sync::Arc<ConnectorsService>> {
     connectors::global()
+}
+
+/// Static curated catalog used while the background snapshot is still loading.
+/// Built once instead of on every animated skeleton frame.
+fn fallback_snapshot() -> Arc<Snapshot> {
+    static FALLBACK: OnceLock<Arc<Snapshot>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| Arc::new(ConnectorsService::default_snapshot()))
+        .clone()
 }
 
 fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
@@ -205,16 +216,17 @@ fn grid_columns_for_width(width: f32) -> u16 {
 }
 
 /// Sorts the already-filtered apps according to the toolbar order.
-pub(crate) fn sort_apps(apps: &mut [AppView], sort: AppSort) {
+pub(crate) fn sort_apps<T: std::borrow::Borrow<AppView>>(apps: &mut [T], sort: AppSort) {
     match sort {
         AppSort::Curated => {}
         AppSort::Name => apps.sort_by(|a, b| {
+            let (a, b) = (a.borrow(), b.borrow());
             a.name
                 .to_lowercase()
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         }),
-        AppSort::Connected => apps.sort_by_key(|app| !app.connected),
+        AppSort::Connected => apps.sort_by_key(|app| !app.borrow().connected),
     }
 }
 
@@ -395,6 +407,8 @@ fn backend_line_text(app: &AppView) -> String {
 pub(crate) struct CatalogSection {
     pub id: String,
     pub label: String,
+    /// Number of matching apps in the category before the preview cap.
+    pub total: usize,
     pub apps: Vec<AppView>,
 }
 
@@ -425,17 +439,20 @@ pub(crate) fn normalize_category(category: &str) -> String {
     }
 }
 
-pub(crate) fn filter_catalog(apps: &[AppView], query: &str, category: &str) -> Vec<AppView> {
+pub(crate) fn filter_catalog<'a>(
+    apps: &'a [AppView],
+    query: &str,
+    category: &str,
+) -> Vec<&'a AppView> {
     let category = normalize_category(category);
     let searching = !query.trim().is_empty();
-    let mut matched: Vec<AppView> = apps
+    let mut matched: Vec<&AppView> = apps
         .iter()
         // Default/category browsing stays curated; search covers the full
         // cached catalog with curated matches first.
         .filter(|app| searching || app.featured)
         .filter(|app| category == "all" || app.category == category)
         .filter(|app| matches_query(app, query))
-        .cloned()
         .collect();
     if searching {
         matched.sort_by_key(|app| !app.featured);
@@ -445,57 +462,83 @@ pub(crate) fn filter_catalog(apps: &[AppView], query: &str, category: &str) -> V
 
 /// Groups apps into sections in catalog order (categories without matches are
 /// omitted) and appends any future unknown category at the end.
+#[cfg(test)]
 pub(crate) fn group_sections(apps: Vec<AppView>) -> Vec<CatalogSection> {
+    let refs: Vec<&AppView> = apps.iter().collect();
+    group_sections_refs(&refs, None)
+}
+
+/// Grouping over borrowed catalog entries, cloning only the visible preview
+/// when `limit` caps each category.
+pub(crate) fn group_sections_refs(apps: &[&AppView], limit: Option<usize>) -> Vec<CatalogSection> {
     let mut sections: Vec<CatalogSection> = Vec::new();
     for (id, label) in CATEGORIES.iter().skip(1) {
-        let matched: Vec<AppView> = apps
+        let matching: Vec<&AppView> = apps
             .iter()
+            .copied()
             .filter(|app| app.category == *id)
-            .cloned()
             .collect();
-        if !matched.is_empty() {
+        if !matching.is_empty() {
+            let total = matching.len();
+            let apps = matching
+                .into_iter()
+                .take(limit.unwrap_or(usize::MAX))
+                .cloned()
+                .collect();
             sections.push(CatalogSection {
                 id: (*id).to_owned(),
                 label: (*label).to_owned(),
-                apps: matched,
+                total,
+                apps,
             });
         }
     }
     let mut others: Vec<String> = Vec::new();
-    for app in &apps {
+    for app in apps {
         if !CATEGORIES.iter().any(|(id, _)| *id == app.category) && !others.contains(&app.category)
         {
             others.push(app.category.clone());
         }
     }
     for category in others {
-        let matched: Vec<AppView> = apps
+        let matching: Vec<&AppView> = apps
             .iter()
+            .copied()
             .filter(|app| app.category == category)
-            .cloned()
             .collect();
-        let label = matched
+        let total = matching.len();
+        let label = matching
             .first()
             .map(|app| app.category_label.clone())
             .unwrap_or_else(|| "Other".into());
+        let apps = matching
+            .into_iter()
+            .take(limit.unwrap_or(usize::MAX))
+            .cloned()
+            .collect();
         sections.push(CatalogSection {
             id: category,
             label,
-            apps: matched,
+            total,
+            apps,
         });
     }
     sections
 }
 
 /// Chip counts: "All" plus one entry per known category for the apps in scope.
-pub(crate) fn category_counts(apps: &[AppView]) -> Vec<(&'static str, &'static str, usize)> {
+pub(crate) fn category_counts<T: std::borrow::Borrow<AppView>>(
+    apps: &[T],
+) -> Vec<(&'static str, &'static str, usize)> {
     CATEGORIES
         .iter()
         .map(|(id, label)| {
             let count = if *id == "all" {
                 apps.len()
             } else {
-                apps.iter().filter(|app| app.category == *id).count()
+                apps.iter()
+                    .filter(|app| app.borrow().category == *id)
+                    .count()
             };
             (*id, *label, count)
         })
@@ -775,7 +818,7 @@ impl Marketplace {
         self.connectors.error = None;
         cx.notify();
         let Some(service) = service() else {
-            self.connectors.snapshot = Some(ConnectorsService::default_snapshot());
+            self.connectors.snapshot = Some(fallback_snapshot());
             self.connectors.loading = false;
             self.connectors.loaded = true;
             cx.notify();
@@ -790,7 +833,7 @@ impl Marketplace {
                 if this.connectors.generation != generation {
                     return;
                 }
-                this.connectors.snapshot = Some(snapshot);
+                this.connectors.snapshot = Some(Arc::new(snapshot));
                 this.connectors.loading = false;
                 this.connectors.loaded = true;
                 cx.notify();
@@ -1463,7 +1506,7 @@ impl Marketplace {
             .connectors
             .snapshot
             .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
+            .unwrap_or_else(fallback_snapshot);
         let key_saved = snapshot.composio_key_saved;
         let busy = self.connectors.busy.is_some();
         let validation = self.connectors.composio_validated.clone();
@@ -1656,8 +1699,8 @@ impl Marketplace {
             .connectors
             .snapshot
             .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
-        let direct = snapshot.direct;
+            .unwrap_or_else(fallback_snapshot);
+        let direct = snapshot.direct.clone();
         let busy = self.connectors.busy.is_some();
         let github_badge = if direct.github_ready {
             status_badge("Ready", ok_ink(), true)
@@ -2700,22 +2743,17 @@ impl Marketplace {
             .connectors
             .snapshot
             .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
+            .unwrap_or_else(fallback_snapshot);
         let busy = self.connectors.busy.is_some();
         let has_query = !self.connectors.query.trim().is_empty();
         let active_category = normalize_category(&self.connectors.category);
-        let curated_scope: Vec<AppView>;
-        let query_scope: Vec<AppView>;
-        let counts_scope: &[AppView] = if has_query {
+        let curated_scope: Vec<&AppView>;
+        let query_scope: Vec<&AppView>;
+        let counts_scope: &[&AppView] = if has_query {
             query_scope = filter_catalog(&snapshot.apps, &self.connectors.query, "all");
             &query_scope
         } else {
-            curated_scope = snapshot
-                .apps
-                .iter()
-                .filter(|app| app.featured)
-                .cloned()
-                .collect();
+            curated_scope = snapshot.apps.iter().filter(|app| app.featured).collect();
             &curated_scope
         };
         let counts = category_counts(counts_scope);
@@ -2724,18 +2762,25 @@ impl Marketplace {
         sort_apps(&mut filtered, self.app_sort);
         let filtered_count = filtered.len();
         let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
+        let capped = active_category == "all" && !has_query;
         let sections = if has_query {
             if filtered.is_empty() {
                 Vec::new()
             } else {
+                let apps: Vec<AppView> = filtered
+                    .iter()
+                    .take(SEARCH_RESULT_LIMIT)
+                    .map(|app| (*app).clone())
+                    .collect();
                 vec![CatalogSection {
                     id: "search".into(),
                     label: "Results".into(),
-                    apps: filtered.iter().take(SEARCH_RESULT_LIMIT).cloned().collect(),
+                    total: apps.len(),
+                    apps,
                 }]
             }
         } else {
-            group_sections(filtered)
+            group_sections_refs(&filtered, capped.then_some(SECTION_PREVIEW_LIMIT))
         };
         let cols: u16 = match self.connectors.catalog_anchor.get() {
             Some(bounds) if bounds.size.width < px(720.) => 1,
@@ -2979,20 +3024,11 @@ impl Marketplace {
             if sections.is_empty() {
                 body.push(self.connectors_empty_state(cx));
             } else {
-                let capped = active_category == "all" && !has_query;
+                let _ = capped;
                 let mut section_els: Vec<AnyElement> = Vec::new();
                 for section in sections {
-                    let total_in_section = section.apps.len();
-                    let visible: Vec<AppView> = if capped {
-                        section
-                            .apps
-                            .iter()
-                            .take(SECTION_PREVIEW_LIMIT)
-                            .cloned()
-                            .collect()
-                    } else {
-                        section.apps.clone()
-                    };
+                    let total_in_section = section.total;
+                    let visible: Vec<&AppView> = section.apps.iter().collect();
                     let section_id = section.id.clone();
                     let count_selector = format!("marketplace-connectors-count-{section_id}");
                     let see_all_selector = format!("marketplace-connectors-see-all-{section_id}");
@@ -3235,7 +3271,7 @@ impl Marketplace {
             .connectors
             .snapshot
             .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
+            .unwrap_or_else(fallback_snapshot);
         let configured = snapshot.composio_key_saved || snapshot.composio_ready;
         let button = div()
             .id("marketplace-connection-settings")
@@ -3291,7 +3327,7 @@ impl Marketplace {
             .connectors
             .snapshot
             .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
+            .unwrap_or_else(fallback_snapshot);
         let total = snapshot.apps.len();
         let connected = snapshot.apps.iter().filter(|app| app.connected).count();
         let summary = format!("{connected} connected · {total} apps");
@@ -3592,6 +3628,136 @@ mod tests {
 
     fn snapshot_apps() -> Vec<AppView> {
         ConnectorsService::default_snapshot().apps
+    }
+
+    /// A/B micro-benchmark of the per-render catalog work with a cache-sized
+    /// remote catalog. No timing assertion: run with `--nocapture`.
+    #[test]
+    fn probe_catalog_filtering_and_skill_cloning() {
+        use std::time::Instant;
+        let base = ConnectorsService::default_snapshot();
+        let mut apps = base.apps.clone();
+        for i in 0..2500 {
+            let mut app = base.apps[i % base.apps.len()].clone();
+            app.id = format!("remote_{i}");
+            app.name = format!("Remote tool {i}");
+            app.description = format!("Remote catalog entry {i} for integrations");
+            app.featured = false;
+            app.connected = false;
+            apps.push(app);
+        }
+        let iterations = 20u32;
+        for query in ["", "remote tool 12"] {
+            let started = Instant::now();
+            let mut checksum = 0usize;
+            for _ in 0..iterations {
+                let snapshot = apps.clone();
+                let mut filtered: Vec<AppView> = snapshot
+                    .iter()
+                    .filter(|app| !query.is_empty() || app.featured)
+                    .filter(|app| matches_query(app, query))
+                    .cloned()
+                    .collect();
+                sort_apps(&mut filtered, AppSort::Curated);
+                let sections = group_sections(filtered);
+                checksum += snapshot.len() + sections.iter().map(|s| s.apps.len()).sum::<usize>();
+            }
+            let old_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(iterations);
+            let snapshot = Arc::new(apps.clone());
+            let started = Instant::now();
+            let mut checksum_new = 0usize;
+            for _ in 0..iterations {
+                let snapshot = snapshot.clone();
+                let mut filtered = filter_catalog(&snapshot, query, "all");
+                sort_apps(&mut filtered, AppSort::Curated);
+                let sections = group_sections_refs(&filtered, Some(SECTION_PREVIEW_LIMIT));
+                checksum_new +=
+                    snapshot.len() + sections.iter().map(|s| s.apps.len()).sum::<usize>();
+            }
+            let new_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(iterations);
+            assert_eq!(checksum > 0, checksum_new > 0);
+            println!(
+                "PROBE marketplace::apps(query={query:?}, 2500 apps): antes {old_ms:.3} ms/render -> ahora {new_ms:.3} ms/render"
+            );
+        }
+        let instructions = "Follow the project conventions.\n".repeat(160);
+        let skills: Vec<native_code_core::skills::catalog::CatalogSkill> = (0..150)
+            .map(|i| native_code_core::skills::catalog::CatalogSkill {
+                id: format!("library-skill-{i}"),
+                name: format!("Skill {i}"),
+                description: format!("Skill number {i} for the catalog"),
+                version: Some("1.0.0".into()),
+                tags: vec!["catalog".into()],
+                author: Some("Native Code".into()),
+                source: Some("local".into()),
+                provider: "library".into(),
+                scope: "library".into(),
+                collection: if i % 3 == 0 { "project" } else { "installed" }.into(),
+                path: format!("/skills/skill-{i}/SKILL.md"),
+                enabled: true,
+                installed_at: Some(1),
+                updated_at: Some(1),
+                instructions: Some(instructions.clone()),
+                resources: Vec::new(),
+            })
+            .collect();
+        let started = Instant::now();
+        let mut checksum = 0usize;
+        for _ in 0..iterations {
+            let items = skills.clone();
+            let query_scope = native_code_core::skills::catalog::filter_skills(
+                &items,
+                "skill 1",
+                "all",
+                native_code_core::skills::catalog::SkillSort::Default,
+            );
+            let filtered = native_code_core::skills::catalog::filter_skills(
+                &items,
+                "skill 1",
+                "all",
+                native_code_core::skills::catalog::SkillSort::Default,
+            );
+            let sections =
+                native_code_core::skills::catalog::group_skill_sections(filtered.clone());
+            checksum += query_scope.len() + sections.iter().map(|s| s.skills.len()).sum::<usize>();
+        }
+        let old_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(iterations);
+        let started = Instant::now();
+        let mut checksum_new = 0usize;
+        for _ in 0..iterations {
+            let query_scope = native_code_core::skills::catalog::filter_skill_refs(
+                &skills,
+                "skill 1",
+                "all",
+                native_code_core::skills::catalog::SkillSort::Default,
+            );
+            let filtered = native_code_core::skills::catalog::filter_skill_refs(
+                &skills,
+                "skill 1",
+                "all",
+                native_code_core::skills::catalog::SkillSort::Default,
+            );
+            let visible: Vec<native_code_core::skills::catalog::CatalogSkill> = filtered
+                .iter()
+                .take(12)
+                .map(|skill| (*skill).clone())
+                .collect();
+            checksum_new += query_scope.len() + visible.len();
+        }
+        let new_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(iterations);
+        assert_eq!(checksum > 0, checksum_new > 0);
+        println!(
+            "PROBE marketplace::skills(150 skills con {:.0} KiB de instrucciones): antes {old_ms:.3} ms/render -> ahora {new_ms:.3} ms/render",
+            instructions.len() as f64 / 1024.
+        );
+    }
+
+    #[test]
+    fn fallback_snapshot_is_built_once_for_every_loading_frame() {
+        let first = fallback_snapshot();
+        let second = fallback_snapshot();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(!first.apps.is_empty());
     }
 
     #[test]

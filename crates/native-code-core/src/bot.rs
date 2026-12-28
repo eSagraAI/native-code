@@ -513,12 +513,14 @@ pub struct Roster {
     #[serde(skip_serializing_if = "Option::is_none")]
     desktop_source: Option<Vec<Bot>>,
 }
+/// Settings key holding the serialized Bot roster.
+pub const ROSTER_SETTING: &str = "bot-roster";
 impl Roster {
     pub fn load(store: &Store) -> Result<Self, String> {
         // `mono-roster` is the key written before Bots replaced that naming;
         // settings migration moves it to `bot-roster`, and this fallback keeps
         // read-only snapshots and legacy backups readable without a write.
-        let raw = match store.setting("bot-roster")? {
+        let raw = match store.setting(ROSTER_SETTING)? {
             Some(text) => Some(text),
             None => store.setting("mono-roster")?,
         };
@@ -551,13 +553,16 @@ impl Roster {
             }
         }
     }
-    pub fn save(&self, store: &Store) -> Result<(), String> {
+    /// Serialized, normalized roster, ready to persist. Call it off the store
+    /// lock so normalization and JSON encoding of large rosters never block
+    /// other readers.
+    pub fn encoded(&self) -> Result<String, String> {
         let mut roster = self.clone();
         roster.normalize();
-        store.save_setting(
-            "bot-roster",
-            &serde_json::to_string(&roster).map_err(|e| e.to_string())?,
-        )
+        serde_json::to_string(&roster).map_err(|e| e.to_string())
+    }
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        store.save_setting(ROSTER_SETTING, &self.encoded()?)
     }
     /// Drops invalid/duplicate identities, trims text and keeps every Bot's
     /// category pointing at an existing category. Legacy rosters without the

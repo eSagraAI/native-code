@@ -73,21 +73,25 @@ impl PendingSave {
         if self.from.is_none() && !self.context_dirty {
             return Ok(());
         }
-        let mut store = locked(store)?;
         let started = Instant::now();
         if let Some(from) = self.from {
+            let mut store = locked(store)?;
             store.write_rows(session, from, &transcript.rows[from..])?;
         }
         if self.context_dirty {
-            let selected = if let Some((provider, account)) = &self.context_owner {
-                store
-                    .agent_settings(session)?
-                    .is_some_and(|settings| settings.account.id == *account)
-                    && store.session_provider_matches(session, provider)?
-            } else {
-                true
+            let selected = {
+                let store = locked(store)?;
+                if let Some((provider, account)) = &self.context_owner {
+                    store
+                        .agent_settings(session)?
+                        .is_some_and(|settings| settings.account.id == *account)
+                        && store.session_provider_matches(session, provider)?
+                } else {
+                    true
+                }
             };
             if selected {
+                let store = locked(store)?;
                 store.save_context_usage(session, context)?;
             }
         }

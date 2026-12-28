@@ -266,3 +266,33 @@ fn probe_streaming_saves_of_a_long_thread() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// What every Shell update paid for capabilities: reloading the roster from
+/// the store versus using the Bot already in memory.
+#[test]
+fn probe_capability_resolution_reloads_roster() {
+    let store = seed_native_sessions(20);
+    let session = store.sessions().unwrap()[0].id;
+    let mut roster = crate::bot::Roster::default();
+    for _ in 0..20 {
+        roster.create(vec!["/work/one".into()]);
+    }
+    roster.bots[0].session_id = Some(session);
+    roster.bots[0].name = "Atlas".into();
+    roster.save(&store).unwrap();
+    let owner = roster.owner_of_session(session).cloned();
+    bench(
+        "capabilities::resolve_session(roster reloaded)",
+        200,
+        || {
+            std::hint::black_box(store.resolve_session_capabilities(session, None));
+        },
+    );
+    bench(
+        "capabilities::resolve_session(owner in memory)",
+        5000,
+        || {
+            std::hint::black_box(store.resolve_session_capabilities(session, owner.as_ref()));
+        },
+    );
+}

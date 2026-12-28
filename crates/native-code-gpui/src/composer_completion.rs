@@ -342,12 +342,17 @@ impl Completion {
         }
         let text = self.expand_mentions(text);
         let text = native_code_core::provider::native_prompt(self.provider, &text);
-        let text = self
-            .store
-            .as_ref()
-            .and_then(|store| crate::runtime::locked(store).ok())
-            .and_then(|store| store.apply_notes_to_turn(&text).ok())
-            .unwrap_or(text);
+        // Only touch the shared store when the prompt actually names a note;
+        // the guard can wait behind background saves.
+        let text = if native_code_core::notes::slugs_in_text(&text).is_empty() {
+            text
+        } else {
+            self.store
+                .as_ref()
+                .and_then(|store| crate::runtime::locked(store).ok())
+                .and_then(|store| store.apply_notes_to_turn(&text).ok())
+                .unwrap_or(text)
+        };
         let servers = self
             .selected_mcp
             .iter()

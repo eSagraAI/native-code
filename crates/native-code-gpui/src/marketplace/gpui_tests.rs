@@ -240,7 +240,7 @@ fn marketplace_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
     harness
         .window
         .update(cx, |view, _, cx| {
-            view.connectors.snapshot = Some(snapshot);
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             view.connectors.loaded = true;
             view.connectors.oauth_url = Some("https://connect.composio.dev/link/ln_test".into());
             cx.notify();
@@ -622,7 +622,7 @@ fn marketplace_cards_cover_loading_busy_error_and_grid_columns(cx: &mut TestAppC
             snapshot.composio_error = Some("The Vault is locked. Unlock it to continue.".into());
             snapshot.composio_key_saved = true;
             view.connectors.loading = false;
-            view.connectors.snapshot = Some(snapshot);
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             view.connection_settings_open = true;
             cx.notify();
         })
@@ -708,7 +708,7 @@ fn marketplace_search_reaches_remote_catalog_and_shows_catalog_states(cx: &mut T
     harness
         .window
         .update(cx, |view, _, cx| {
-            view.connectors.snapshot = Some(snapshot);
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             view.connectors.loaded = true;
             view.connectors.loading = false;
             cx.notify();
@@ -787,10 +787,10 @@ fn marketplace_search_reaches_remote_catalog_and_shows_catalog_states(cx: &mut T
         .window
         .update(visual, |view, _, cx| {
             view.connectors.query.clear();
-            if let Some(snapshot) = view.connectors.snapshot.as_mut() {
-                snapshot.catalog_error = Some("cannot reach backend.composio.dev: offline".into());
-                snapshot.catalog_stale = true;
-            }
+            let mut snapshot = (**view.connectors.snapshot.as_ref().expect("snapshot set")).clone();
+            snapshot.catalog_error = Some("cannot reach backend.composio.dev: offline".into());
+            snapshot.catalog_stale = true;
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             cx.notify();
         })
         .unwrap();
@@ -887,7 +887,7 @@ fn marketplace_popover_shows_accounts_active_and_connect_another(cx: &mut TestAp
     harness
         .window
         .update(cx, |view, _, cx| {
-            view.connectors.snapshot = Some(snapshot);
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             view.connectors.loaded = true;
             view.connectors.loading = false;
             view.connectors.open_menu = Some("slack".into());
@@ -921,15 +921,15 @@ fn marketplace_popover_shows_accounts_active_and_connect_another(cx: &mut TestAp
     harness
         .window
         .update(visual, |view, _, cx| {
-            if let Some(snapshot) = view.connectors.snapshot.as_mut()
-                && let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack")
-            {
+            let mut snapshot = (**view.connectors.snapshot.as_ref().expect("snapshot set")).clone();
+            if let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack") {
                 slack.composio_account = Some("Trabajo".into());
                 slack.composio_account_id = Some("ca_work".into());
                 for account in &mut slack.composio_accounts {
                     account.active = account.id == "ca_work";
                 }
             }
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             cx.notify();
         })
         .unwrap();
@@ -1620,7 +1620,7 @@ fn marketplace_apps_sort_detail_navigation_and_connected_controls(cx: &mut TestA
     harness
         .window
         .update(cx, |view, _, cx| {
-            view.connectors.snapshot = Some(snapshot);
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
             view.connectors.loaded = true;
             view.connectors.loading = false;
             cx.notify();

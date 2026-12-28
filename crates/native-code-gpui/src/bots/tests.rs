@@ -1967,6 +1967,40 @@ fn sidebar_hidden_launches_still_list_in_the_bot_panel_after_a_restart(cx: &mut 
     });
 }
 #[gpui::test]
+fn app_launch_with_projects_view_open_does_not_reenter_bots(cx: &mut TestAppContext) {
+    // Regression: launching a session from a Bot while Projects & threads is
+    // active made Shell refresh its snapshot during the Bots update, and the
+    // snapshot read `hidden_session` back from the leased Bots entity.
+    let s = setup(cx);
+    s.window
+        .update(cx, |shell, window, cx| shell.open_projects(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let started = call(
+        &s,
+        "projects-open-launch",
+        "sessions.start",
+        json!({
+            "project": s.project,
+            "prompt": "Review quietly",
+            "title": "Quiet review",
+            "draft": true
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    cx.update(|cx| {
+        let owner = s.manager.read(cx).owner.upgrade().unwrap();
+        let shell = owner.read(cx);
+        assert_eq!(shell.app_view_label(), Some("Projects & threads"));
+        assert!(shell.bot_session_entity(child).is_some());
+        assert!(s.manager.read(cx).hidden_session(child));
+    });
+}
+#[gpui::test]
 fn bot_app_launch_visibility_can_be_toggled_and_survives_roster_reload(cx: &mut TestAppContext) {
     let s = setup(cx);
     let started = call(

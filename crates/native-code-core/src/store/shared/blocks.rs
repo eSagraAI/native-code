@@ -455,38 +455,181 @@ fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
     }
     Ok(block)
 }
-/// Apply a row delta to owned source blocks. Each block is projected once and
-/// untouched history is moved without cloning or re-projecting it.
+/// Number of display rows `Transcript::begin` + `append(text)` creates,
+/// without allocating the chunk strings. Mirrors `Transcript::append`.
+fn row_count_for_text(text: &str) -> usize {
+    let mut rows = 1usize;
+    let mut len = 0usize;
+    let mut lines = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let room = if lines >= 12 {
+            0
+        } else {
+            crate::transcript::ROW_BYTES - len
+        };
+        let mut end = room.min(rest.len());
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some((ix, _)) = rest[..end].match_indices('\n').nth(11 - lines.min(11)) {
+            end = ix + 1;
+        }
+        if end == 0 {
+            // `len`/`lines` reset whenever `rest` remains, so `room` is
+            // ROW_BYTES and `end` cannot be zero; never spin if that changes.
+            end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        len += end;
+        lines += rest[..end].matches('\n').count();
+        rest = &rest[end..];
+        if !rest.is_empty() {
+            rows += 1;
+            len = 0;
+            lines = 0;
+        }
+    }
+    rows
+}
+
+/// The `first` flag of every display row a block projects to, without
+/// materializing tool outputs or message text. Same row count as
+/// `project_block`, used to skip untouched history in `merge`.
+fn project_block_firsts(block: &Value) -> Result<Vec<bool>, String> {
+    if block["draft"] == true || (block["internal"] == true && block["role"] != "user") {
+        return Ok(Vec::new());
+    }
+    let mut firsts = Vec::new();
+    if block["nativeRemotePlan"] == true && block["role"] == "plan" {
+        firsts.push(true);
+    } else if block["interjection"].is_object() {
+        let note = crate::transcript::Interjection {
+            text: block["text"].as_str().unwrap_or("").into(),
+            custom_type: block["interjection"]["customType"]
+                .as_str()
+                .unwrap_or("custom")
+                .into(),
+            severity: block["interjection"]["severity"]
+                .as_str()
+                .map(str::to_owned),
+        };
+        let encoded = super::encode(&note)?;
+        let count = row_count_for_text(&encoded);
+        firsts.push(true);
+        firsts.extend(std::iter::repeat_n(false, count - 1));
+    } else if block["role"] == "tool"
+        || (block["role"] == "tasks" && tasks::from_desktop(block).is_some())
+    {
+        firsts.push(true);
+    } else {
+        let role = block["role"].as_str().unwrap_or("system");
+        let text = block["text"].as_str().unwrap_or("");
+        if !(text.is_empty()
+            && (!matches!(role, "user" | "assistant" | "reasoning") || bot_card(block).is_some()))
+        {
+            let count = row_count_for_text(text);
+            firsts.push(true);
+            firsts.extend(std::iter::repeat_n(false, count - 1));
+        }
+    }
+    if block["role"] == "user"
+        && (block["nativeRemoteAttachments"] == true
+            || block["attachments"]
+                .as_array()
+                .is_some_and(|files| !files.is_empty()))
+    {
+        firsts.push(true);
+    }
+    firsts.extend(std::iter::repeat_n(
+        true,
+        crate::bot::work::document_cards(block).len(),
+    ));
+    if block["noteCard"]["id"].as_str().is_some() {
+        firsts.push(true);
+    }
+    firsts.extend(std::iter::repeat_n(
+        true,
+        crate::bot::work::block_launches(std::slice::from_ref(block))
+            .into_iter()
+            .flatten()
+            .count(),
+    ));
+    if bot_card(block).is_some() {
+        firsts.push(true);
+    }
+    Ok(firsts)
+}
+
+/// Apply a row delta to owned source blocks. Untouched history before the
+/// delta is counted without projecting its text or tool outputs, and the
+/// affected tail is projected once and moved without cloning.
 pub(super) fn merge(
     mut blocks: Vec<Value>,
     start: usize,
     delta: &[Row],
 ) -> Result<Vec<Value>, String> {
-    let mut flat = Vec::new();
     let mut spans = Vec::with_capacity(blocks.len());
+    let mut firsts: Vec<bool> = Vec::new();
+    let mut total = 0usize;
+    let mut tail_start: Option<usize> = None;
+    let mut tail: Vec<Row> = Vec::new();
     for block in &blocks {
-        let from = flat.len();
-        let displayed = project_block(block)?;
-        flat.extend(displayed);
-        spans.push((from, flat.len() - from));
+        let from = total;
+        if tail_start.is_none() {
+            let light = project_block_firsts(block)?;
+            let light_len = light.len();
+            if from + light_len > start {
+                let projected = project_block(block)?;
+                debug_assert_eq!(projected.len(), light_len);
+                let len = projected.len();
+                if len == 0 {
+                    spans.push((from, 0));
+                    continue;
+                }
+                tail_start = Some(from);
+                firsts.extend(projected.iter().map(|row| row.first));
+                total += len;
+                spans.push((from, len));
+                tail = projected;
+                continue;
+            }
+            firsts.extend(light);
+            total += light_len;
+            spans.push((from, light_len));
+        } else {
+            let projected = project_block(block)?;
+            let len = projected.len();
+            firsts.extend(projected.iter().map(|row| row.first));
+            tail.extend(projected);
+            total += len;
+            spans.push((from, len));
+        }
     }
-    let original_len = flat.len();
+    let original_len = total;
     if start > original_len {
         return Err(
             "Transcript changed; refusing to overwrite a different conversation revision".into(),
         );
     }
+    let tail_start = tail_start.unwrap_or(original_len);
     let final_len = original_len.max(start + delta.len());
+    let row_first = |index: usize| -> bool {
+        if index >= start && index - start < delta.len() {
+            delta[index - start].first
+        } else {
+            firsts[index]
+        }
+    };
     let row_at = |index: usize| -> &Row {
         if index >= start && index - start < delta.len() {
             &delta[index - start]
         } else {
-            &flat[index]
+            &tail[index - tail_start]
         }
     };
     let mut group_starts = Vec::new();
     for index in 0..final_len {
-        if index == 0 || row_at(index).first {
+        if index == 0 || row_first(index) {
             group_starts.push(index);
         }
     }
@@ -501,20 +644,32 @@ pub(super) fn merge(
     let rows_between = |from: usize, to: usize| -> Vec<Row> {
         (from..to).map(|index| row_at(index).clone()).collect()
     };
+    let mut prefix_slot = 0usize;
     for (ix, (block_start, block_len)) in spans.into_iter().enumerate() {
         if block_len == 0 {
             continue;
         }
+        let block_end = block_start + block_len;
+        if block_end <= start {
+            // Untouched prefix: every display group here stays as stored.
+            while prefix_slot < group_starts.len() && group_starts[prefix_slot] < block_end {
+                consumed[prefix_slot] = true;
+                prefix_slot += 1;
+            }
+            continue;
+        }
+        debug_assert!(block_start >= tail_start);
+        let original_block = &tail[block_start - tail_start..block_end - tail_start];
         let mut changed: Option<Value> = None;
         let mut local = 0;
         while local < block_len {
             let end = (local + 1..block_len)
-                .find(|&i| flat[block_start + i].first)
+                .find(|&i| original_block[i].first)
                 .unwrap_or(block_len);
             let boundary = block_start + local;
             let (slot, group_end) = group_at(boundary)?;
             consumed[slot] = true;
-            let original = &flat[boundary..block_start + end];
+            let original = &original_block[local..end];
             let same = group_end - boundary == original.len()
                 && (boundary..group_end)
                     .zip(original)
@@ -585,6 +740,80 @@ pub(super) fn merge(
         }
     }
     Ok(blocks)
+}
+
+#[cfg(test)]
+mod light_projection_tests {
+    use super::*;
+
+    fn text_block(id: &str, role: &str, text: &str) -> Value {
+        json!({"id": id, "role": role, "text": text})
+    }
+
+    #[test]
+    fn light_projection_matches_full_projection_counts_and_flags() {
+        let long = "line of prose with **markdown**\n".repeat(600);
+        let many_lines = (0..80)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let call = ToolCall {
+            id: "call-1".into(),
+            name: "Bash".into(),
+            input: "{\"command\":\"cargo check\"}".into(),
+            output: "compiling output\n".repeat(500),
+            panel: None,
+            display: None,
+            state: ToolState::Completed,
+        };
+        let blocks = vec![
+            text_block("u", "user", "hello"),
+            text_block("a", "assistant", &long),
+            text_block("n", "assistant", &many_lines),
+            text_block("e", "assistant", ""),
+            json!({"id":"t","role":"tool","text":serde_json::to_string(&call).unwrap()}),
+            json!({"id":"d","role":"assistant","text":"x","draft":true}),
+            json!({"id":"i","role":"assistant","text":"internal","internal":true}),
+            json!({"id":"r","role":"plan","text":"plan","nativeRemotePlan":true,"plan":{"status":"ready"}}),
+            json!({"id":"j","role":"interjection","text":"Wait"}),
+            json!({"id":"f","role":"user","text":"with files","attachments":[{"path":"a.rs"}]}),
+            json!({"id":"c","role":"assistant","text":"","artifactCards":[{"id":"doc-1","kind":"document","title":"Doc"}]}),
+            json!({"id":"note","role":"assistant","text":"","noteCard":{"id":"n1","title":"Note"}}),
+            json!({"id":"card","role":"assistant","text":"","botCard":{"id":"x","type":"notice","title":"Hi"}}),
+        ];
+        for block in &blocks {
+            let full = project_block(block).unwrap();
+            let light = project_block_firsts(block).unwrap();
+            assert_eq!(light.len(), full.len(), "row count for {block}");
+            assert_eq!(
+                light,
+                full.iter().map(|row| row.first).collect::<Vec<_>>(),
+                "first flags for {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_merge_only_rewrites_the_tail() {
+        let mut blocks = Vec::new();
+        for i in 0..40 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            blocks.push(text_block(
+                &format!("b{i}"),
+                role,
+                &format!("Message {i} {}", "prose ".repeat(200)),
+            ));
+        }
+        let rows = project(&blocks).unwrap();
+        let start = rows.len() - 1;
+        let mut delta = vec![rows[start].clone()];
+        delta[0].text = "streamed delta".into();
+        let merged = merge(blocks.clone(), start, &delta).unwrap();
+        let mut expected = rows;
+        expected[start].text = "streamed delta".into();
+        assert_eq!(project(&merged).unwrap(), expected);
+        assert_eq!(&merged[..blocks.len() - 1], &blocks[..blocks.len() - 1]);
+    }
 }
 
 #[cfg(test)]
