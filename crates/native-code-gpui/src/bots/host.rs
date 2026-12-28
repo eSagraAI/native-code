@@ -38,6 +38,18 @@ pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usi
         .map_or(default, |n| n as usize)
         .clamp(min, max)
 }
+/// Defers a Shell update until the current `Bots` update ends: Shell reads
+/// the roster, so updating it re-entrantly would panic on the live Bots lease.
+fn defer_shell(
+    owner: &WeakEntity<Shell>,
+    cx: &mut App,
+    update: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+) {
+    let owner = owner.clone();
+    cx.defer(move |cx| {
+        let _ = owner.update(cx, update);
+    });
+}
 /// A Bot as the app actions report it: enough to identify and manage it
 /// without returning every queued outbox entry or document body.
 pub(super) fn bot_view(bot: &Bot, roster: &bot::Roster) -> Value {
@@ -569,18 +581,23 @@ impl Bots {
                                 owner.sync_settings(cx);
                             });
                         }
+                        Effect::Webhooks => defer_shell(&this.owner, cx, |owner, cx| {
+                            owner.sync_webhook_server(false, cx);
+                        }),
+                        Effect::Telegram => defer_shell(&this.owner, cx, |owner, cx| {
+                            owner.sync_telegram_runtime(true, cx);
+                            owner.sync_settings(cx);
+                        }),
                         Effect::Automation { card, launch } => {
                             if let Some(card) = card {
                                 let key = this.caller_key(&bot_id, call.session);
                                 this.upsert_automation_card(Some(call.session), &key, card, cx);
                             }
-                            if let Some(due) = launch {
-                                let owner = this.owner.clone();
-                                let app: &mut App = cx;
-                                app.defer(move |cx| {
-                                    let _ = owner.update(cx, |owner, cx| {
-                                        owner.launch_automation_from_bot(*due, cx)
-                                    });
+                            if let Some(due) = launch
+                                && this.owner.upgrade().is_some()
+                            {
+                                defer_shell(&this.owner, cx, move |owner, cx| {
+                                    owner.launch_automation_from_bot(*due, cx);
                                 });
                             }
                         }
@@ -2474,10 +2491,8 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
     }
 
     fn open_automation_card(&mut self, id: String, cx: &mut Context<Self>) {
-        let owner = self.owner.clone();
-        let app: &mut App = cx;
-        app.defer(move |cx| {
-            let _ = owner.update(cx, |shell, cx| shell.open_automation_view(id, cx));
+        defer_shell(&self.owner, cx, move |shell, cx| {
+            shell.open_automation_view(id, cx);
         });
     }
 
@@ -2557,13 +2572,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                         if let Some(card) = result.card {
                             this.upsert_automation_card(source_session, &target, card, cx);
                         }
-                        if let Some(due) = result.launch {
-                            let owner = this.owner.clone();
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = owner.update(cx, |owner, cx| {
-                                    owner.launch_automation_from_bot(due, cx)
-                                });
+                        if let Some(due) = result.launch
+                            && this.owner.upgrade().is_some()
+                        {
+                            defer_shell(&this.owner, cx, move |owner, cx| {
+                                owner.launch_automation_from_bot(due, cx);
                             });
                         }
                     }
@@ -2614,14 +2627,10 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             groups.set_color(&folder, color);
             groups.add_to_folder(&folder, session);
         }
-        let owner = self.owner.clone();
-        let app: &mut App = cx;
         let applied = groups.clone();
         let deferred_project = project.clone();
-        app.defer(move |cx| {
-            let _ = owner.update(cx, |o, cx| {
-                o.bot_apply_groups(deferred_project, applied, cx)
-            });
+        defer_shell(&self.owner, cx, move |o, cx| {
+            o.bot_apply_groups(deferred_project, applied, cx);
         });
         let store = self.store.clone();
         cx.background_executor()

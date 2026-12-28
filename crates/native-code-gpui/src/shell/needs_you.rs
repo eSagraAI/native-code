@@ -254,7 +254,12 @@ impl Shell {
                 }
                 let rows = match locked(&store) {
                     Ok(db) => db.load(session).map(|transcript| transcript.rows),
-                    Err(_) => Err(String::new()),
+                    Err(_) => {
+                        // Contention is transient: clear the revision so the
+                        // next refresh retries instead of caching empty cards.
+                        found.push((session, None, Vec::new()));
+                        continue;
+                    }
                 };
                 let cards = rows
                     .map(|rows| model::pending_cards(&rows))

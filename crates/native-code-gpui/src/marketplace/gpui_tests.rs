@@ -787,8 +787,8 @@ fn marketplace_search_reaches_remote_catalog_and_shows_catalog_states(cx: &mut T
         .window
         .update(visual, |view, _, cx| {
             view.connectors.query.clear();
-            if let Some(snapshot) = view.connectors.snapshot.as_mut()
-                && let Some(snapshot) = std::sync::Arc::get_mut(snapshot)
+            let snapshot = view.connectors.snapshot.as_mut().expect("snapshot set");
+            let snapshot = std::sync::Arc::get_mut(snapshot).expect("test owns the snapshot");
             {
                 snapshot.catalog_error = Some("cannot reach backend.composio.dev: offline".into());
                 snapshot.catalog_stale = true;
@@ -923,10 +923,9 @@ fn marketplace_popover_shows_accounts_active_and_connect_another(cx: &mut TestAp
     harness
         .window
         .update(visual, |view, _, cx| {
-            if let Some(snapshot) = view.connectors.snapshot.as_mut()
-                && let Some(snapshot) = std::sync::Arc::get_mut(snapshot)
-                && let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack")
-            {
+            let snapshot = view.connectors.snapshot.as_mut().expect("snapshot set");
+            let snapshot = std::sync::Arc::get_mut(snapshot).expect("test owns the snapshot");
+            if let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack") {
                 slack.composio_account = Some("Trabajo".into());
                 slack.composio_account_id = Some("ca_work".into());
                 for account in &mut slack.composio_accounts {

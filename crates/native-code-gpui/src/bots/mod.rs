@@ -1260,7 +1260,7 @@ impl Bots {
                 // Normalize and encode before taking the shared store lock.
                 let encoded = roster.encoded()?;
                 let db = locked(&store)?;
-                db.save_setting("bot-roster", &encoded)
+                db.save_setting(native_code_core::bot::ROSTER_SETTING, &encoded)
             });
             let result = work.await;
             let _ = this.update(cx, |this, cx| match result {
