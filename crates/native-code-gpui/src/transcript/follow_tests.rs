@@ -4121,7 +4121,7 @@ fn a_launched_thread_card_streams_while_the_bot_still_works(cx: &mut TestAppCont
     let window = chat(cx);
     let mut tool = ToolCall::new("launch", "exec_command");
     tool.input = serde_json::json!({
-        "cmd": "native-code app sessions.start --json '{}'"
+        "cmd": "cd /repo && ./crates/native-code-gpui/target/native-dev/native-code.exe app sessions.start --json '{}' 2>&1 | head -c 3000"
     })
     .to_string();
     tool.output = serde_json::json!({
