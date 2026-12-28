@@ -277,10 +277,7 @@ impl Store {
     /// Saves several `native_settings` keys atomically in local stores.
     pub fn save_settings(&self, entries: &[(&str, &str)]) -> Result<(), String> {
         if self.shared.is_some() {
-            for (key, value) in entries {
-                self.shared_save_setting(key, value)?;
-            }
-            return Ok(());
+            return self.shared_save_settings(entries);
         }
         let tx = self
             .conn
