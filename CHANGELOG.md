@@ -44,6 +44,68 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   enlazables, vista previa y errores claros. `<datos>/web.json` se incluye en
   las copias `.ncbak`. Los servidores MCP SearxNG y Crawl4AI existentes siguen
   intactos.
+- **Carga perezosa de MCP en harnesses sin ToolSearch nativo**
+  ([`docs/MCP.md`](docs/MCP.md)): nuevo gateway compacto
+  `native-code mcp-gateway` (`crates/native-code-core/src/mcp_gateway.rs`) que
+  expone solo `find_tools` y `call_tool` y mantiene los esquemas upstream fuera
+  del contexto hasta que se usan. Sustituye la inyección directa de servidores
+  lazy en Pi, omp, ACP (excepto motores ACP personalizados) y OpenCode v1;
+  Claude y Codex conservan su ToolSearch/tool_search nativo y OpenCode v2 usa
+  Code Mode con `codemode` explícito por servidor. La config del gateway es
+  content-addressed (`<datos>/control/mcp/gateway-<hash>/config.json`) y solo
+  guarda nombres de variables de binding, nunca secretos; si falta ejecutable o
+  `data_dir` o falla el staging, hay fallback a inyección directa.
+- **Registro MCP**: campos aditivos `lazyTools` global (por defecto `true`,
+  ausente en ficheros antiguos = `true`) y `toolLoading` por servidor
+  (`lazy`/`eager`), sin subir `version`; `mcp.list`/`mcp.update` y la UI los
+  exponen. Settings → MCP añade el toggle «Load tools on demand» y el selector
+  por servidor «Tools: On demand / Always loaded».
+- **Auditoría de contexto**: `native-code context audit --json '{...}'`
+  (`context_audit.rs`) mide instrucciones, catálogo de skills, servidores
+  lazy/eager, modo de entrega por harness, alma/memoria/diario de un Bot y,
+  con `"probe":true`, los esquemas MCP reales frente al coste fijo del gateway.
+  Sin Vault desbloqueado, los servidores con `vault:` se cuentan con transporte
+  placeholder y se listan en `unresolvedServers`.
+- **Operador y tool `app` compactos**: la tool `app` MCP ya no embebe el
+  catálogo `HELP` (~14 KB) en su descripción; `action:"help"` lo sirve
+  localmente bajo demanda. El prompt de Operator se reduce y viaja por la capa
+  de control (system prompt/instrucciones preparadas) en harnesses con control.
+- **Estabilidad de bridges**: `interact`, `browser`, `computer`, `sandbox`,
+  `vault`, `email`, `image` y `connectors` comparten `turn_hub::TurnHub`
+  (listener loopback por proceso, secreto/token estable por sesión y hook de
+  cierre solo para la generación dueña del turno), de modo que el entorno del
+  turno es estable entre turnos de la misma sesión y el pool `parked` puede
+  reutilizar procesos en caliente.
+
+### Cambiado
+
+- **Memoria y contexto de Bots** ([`docs/BOTS.md`](docs/BOTS.md)):
+  `memory::within_budget` colapsa duplicados cercanos vivos (Jaccard ≥ 0,85;
+  gana una copia fijada frente a una sin fijar y, entre iguales, la más
+  reciente; siempre sobrevive una copia fijada) y omite historial tachado no fijado
+  en ficheros estructurados; los ficheros legacy sin duplicados siguen siendo
+  byte-idénticos dentro del presupuesto. El alma se limita a 12 000 caracteres
+  con marcador de truncado.
+- **Brief de rotación**: `rotation_brief_with_plan` incluye el plan actual de
+  la sesión (título, progreso, pasos y detalle del paso activo), elimina
+  bloques de código de intercambios antiguos, deduplica y corta por palabra;
+  el umbral de rotación usa `CompactionPolicy::for_kind(kind).enter`.
+- **ACP**: el bloque de control viaja una vez por sesión (`systemPrompt` con
+  `mode:"append"` si el agente lo anuncia; si no, antepuesto al primer prompt)
+  y solo se reenvía si cambia o tras compactar, en lugar de repetirse en cada
+  `session/prompt`.
+- **Catálogo de skills**: presupuesto total de 16 KiB con descripciones
+  adaptativas y recuento de skills omitidas; `context::estimate_tokens` añade
+  recargo acotado para Unicode y código denso manteniendo ASCII a 4 chars/token.
+- **Bridges internos**: `serve` usa `TurnHub::authorize_with` (token de sesión
+  en tiempo constante + puerta de turno activo) y los default por turno
+  (`default_cwd` de Vault, sandbox por defecto) viajan en metadatos del turno.
+
+### Corregido
+
+- Los puertos y tokens de `interact`, `computer`, `sandbox`, `vault`, `email`,
+  `image` y `connectors` ya no cambian en cada turno, evitando invalidar la
+  clave del pool `parked` y la caché de prompt de procesos reutilizados.
 
 ## [0.8.3] - 2026-12-27
 

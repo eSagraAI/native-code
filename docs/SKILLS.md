@@ -21,9 +21,16 @@ de Bots) y produce `TurnControl` (`Settings.control`, `#[serde(skip)]`):
   catálogo ni en `--skill`).
 - **Catálogo compacto** (`name + description + ruta exacta de SKILL.md`): el
   modelo lee el cuerpo bajo demanda con la tool de lectura; el cuerpo no se
-  inyecta en cada turno.
+  inyecta en cada turno. El catálogo tiene un presupuesto total de 16 KiB:
+  si muchas skills harían crecer el prompt, se acorta la descripción por
+  entrada (mínimo 40 caracteres) y, si aun así no cabe, la cola se sustituye
+  por «(N more skills exist; use / to search in Native Code.)».
 - **Cuerpo bajo demanda** para OpenCode/Pi/omp: se exponen las skills reales
   en el mecanismo nativo del harness (ver tabla).
+- **Instrucciones ACP sin repetir**: el bloque `<native_code_control>` viaja
+  una vez por sesión ACP (en `systemPrompt` con `mode:"append"` cuando el
+  agente anuncia `sessionCapabilities.systemPrompt`, o antepuesto al primer
+  prompt en el resto); solo se reenvía si su contenido cambia o tras compactar.
 
 | Harness | Mecanismo de skills | Dedupe / precedencia |
 | --- | --- | --- |

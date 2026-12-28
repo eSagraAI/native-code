@@ -68,6 +68,17 @@ fn bot_desktop_router(
     )))
 }
 
+/// Compact operator guidance. It travels in the control layer (system prompt
+/// or staged instructions) for normal harnesses and inline only for engines
+/// without control; the full action catalog stays one on-demand `app help`
+/// call away.
+fn operator_app_prompt(cli: &std::path::Path) -> String {
+    let cli = shlex_quote(&cli.to_string_lossy());
+    format!(
+        "You have Native Code app access for this project. Use `{cli} app ACTION --json '{{...}}'` (or the `app` MCP tool) for sessions, worktrees, folders, todos, inbox, artifacts and other app actions. Common: sessions.start {{prompt}}, sessions.list {{}}, sessions.send {{sessionId,prompt}}, todos.list {{}}, todos.create {{title}}, worktrees.list {{}}. Run `{cli} app help` or call the `app` tool with action \"help\" for the full action catalog and input fields. Scope is this thread's project. Use todos.* (not legacy notes.*) for actionable To-dos; retry uncertain mutations with the same requestId and identical input."
+    )
+}
+
 fn execution_cwd(cwd: &str) -> PathBuf {
     if cwd == "~" {
         std::env::var_os("HOME")
@@ -645,8 +656,9 @@ fn run_turn_using(
                 prompt
             } else if let Some(bot) = &settings.bot {
                 let files = native_code_core::bot::load_files(&bot.root, &bot.bot)?;
-                let rotated =
-                    attempt_provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
+                let rotate_at = native_code_core::context::CompactionPolicy::for_kind(kind).enter;
+                let rotated = attempt_provider_id.is_some()
+                    && context.ratio().is_some_and(|r| r >= rotate_at);
                 if rotated {
                     attempt_provider_id = None;
                     if !is_fallback {
@@ -685,7 +697,15 @@ fn run_turn_using(
                         String::new()
                     };
                 let brief = if attempt_provider_id.is_none() && turn_start > 0 {
-                    native_code_core::bot::rotation_brief(&transcript.rows[..turn_start])
+                    let plan = locked(&store).ok().and_then(|store| {
+                        native_code_core::session_plan::load(&store, summary.id)
+                            .ok()
+                            .flatten()
+                    });
+                    native_code_core::bot::rotation_brief_with_plan(
+                        &transcript.rows[..turn_start],
+                        plan.as_ref(),
+                    )
                 } else {
                     String::new()
                 };
@@ -699,8 +719,18 @@ fn run_turn_using(
                     prompt
                 };
                 // Outside the hashed context, so the clock never resends it.
+                // Skip empty sections so steady turns do not pay blank lines.
                 let now = chrono::Local::now().format("%A %-d %B %Y, %H:%M");
-                format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
+                let mut prefix = String::new();
+                if !intro.is_empty() {
+                    prefix.push_str(&intro);
+                    prefix.push_str("\n\n");
+                }
+                if !brief.is_empty() {
+                    prefix.push_str(&brief);
+                    prefix.push_str("\n\n");
+                }
+                format!("{prefix}<local_time>{now}</local_time>\n{prompt}")
             } else if let Some(handoff) = &settings.handoff {
                 native_code_core::response::wrap_handoff_prompt(
                     &handoff.from,
@@ -752,13 +782,29 @@ fn run_turn_using(
             let custom_openai = custom_engine
                 .as_ref()
                 .is_some_and(|engine| engine.kind == native_code_core::engines::EngineType::OpenAi);
-            if !raw_native_command && !custom_openai {
+            let control_ready = !raw_native_command && !custom_openai;
+            let operator_prompt =
+                if !raw_native_command && !settings.text_only && settings.operator_enabled {
+                    let cli = std::env::current_exe().map_err(|e| e.to_string())?;
+                    Some(operator_app_prompt(&cli))
+                } else {
+                    None
+                };
+            if control_ready {
                 settings.control = Some(native_code_core::control::prepare_turn(
                     kind,
                     cwd,
                     disabled_skills,
                     settings.text_only,
                 ));
+                if let (Some(operator), Some(control)) =
+                    (&operator_prompt, settings.control.as_mut())
+                {
+                    if !control.instructions.trim().is_empty() {
+                        control.instructions.push_str("\n\n");
+                    }
+                    control.instructions.push_str(operator);
+                }
             }
             let mut prompt = if custom_engine.is_some() {
                 native_code_core::composer::prepare_prompt_for(
@@ -800,12 +846,12 @@ fn run_turn_using(
                     native_code_core::orchestration::INSTRUCTIONS
                 );
             }
-            if !raw_native_command && settings.operator_enabled {
-                let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-                prompt = format!(
-                    "You have Native Code app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, todos.list {{status?,project?,limit?,offset?}}, todos.read {{id}}, todos.create {{title,body?,status?,priority?,project?,tags?}}, todos.update {{id,title?,body?,status?,priority?,project?,tags?}}, todos.complete {{id,done?}}, todos.delete {{id}}, worktrees.list {{}}. Scope is this thread's project. Use todos.* (not legacy notes.*) for actionable To-dos: create one when asked to track work, update status/priority as it changes and mark it done when finished; the To-dos board updates live. Documents and visual deliverables use the artifact tools (or `native-code artifact`), never To-dos. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
-                    shlex_quote(&cli.to_string_lossy())
-                );
+            // Normal harnesses receive the operator guidance through the
+            // control layer (system prompt / staged instructions) so it is
+            // cached once instead of repeated in every user message. Only
+            // transport-without-control engines keep it inline.
+            if let Some(operator) = operator_prompt.as_ref().filter(|_| !control_ready) {
+                prompt = format!("{operator}\n\n{prompt}");
             }
             // Every foreground session receives an independent visual capability.
             // This happens after configuration was persisted, and Settings' env is

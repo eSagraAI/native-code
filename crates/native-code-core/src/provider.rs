@@ -2469,6 +2469,7 @@ mod tests {
                 cwd: None,
             },
             timeout_ms: 30_000,
+            tool_loading: crate::mcp_registry::ToolLoading::Lazy,
         }
     }
 
@@ -2483,6 +2484,7 @@ mod tests {
                         headers: vec![("Authorization".into(), "Bearer secret-value".into())],
                     },
                     timeout_ms: 30_000,
+                    tool_loading: crate::mcp_registry::ToolLoading::Lazy,
                 }
             }],
             skills: Vec::new(),
@@ -2490,6 +2492,7 @@ mod tests {
                 .into(),
             warnings: Vec::new(),
             data_dir: None,
+            lazy_mcp: false,
         }
     }
 

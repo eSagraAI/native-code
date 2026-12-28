@@ -17,7 +17,9 @@ use gpui::{
     prelude::*, px,
 };
 use native_code_core::mcp::McpConnection;
-use native_code_core::mcp_registry::{self, McpHealth, McpRegistry, McpServerDef, McpTransport};
+use native_code_core::mcp_registry::{
+    self, McpHealth, McpRegistry, McpServerDef, McpTransport, ToolLoading,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,6 +42,7 @@ pub(crate) struct McpState {
     pub form: Option<McpForm>,
     pub transport: String,
     pub enabled: bool,
+    pub tool_loading: String,
     pub import_busy: bool,
     pub generation: u64,
     notice_generation: u64,
@@ -63,6 +66,7 @@ impl Default for McpState {
             form: None,
             transport: "stdio".into(),
             enabled: true,
+            tool_loading: "lazy".into(),
             import_busy: false,
             generation: 0,
             notice_generation: 0,
@@ -314,6 +318,7 @@ impl SettingsView {
         if let Some(server) = server {
             self.mcp.transport = server.transport.id().into();
             self.mcp.enabled = server.enabled;
+            self.mcp.tool_loading = server.tool_loading.id().into();
             self.mcp_set_value("name", server.name.clone(), false, cx);
             self.mcp_set_value(
                 "description",
@@ -360,6 +365,7 @@ impl SettingsView {
         } else {
             self.mcp.transport = "stdio".into();
             self.mcp.enabled = true;
+            self.mcp.tool_loading = "lazy".into();
             for (key, multiline) in [
                 ("name", false),
                 ("description", false),
@@ -523,12 +529,18 @@ impl SettingsView {
                 return;
             }
         };
+        let tool_loading = if self.mcp.tool_loading == "eager" {
+            ToolLoading::Eager
+        } else {
+            ToolLoading::Lazy
+        };
         let def = McpServerDef {
             name,
             enabled,
             description,
             transport,
             timeout_ms: None,
+            tool_loading,
         };
         let def = match def.normalize() {
             Ok(def) => def,
@@ -794,13 +806,42 @@ impl SettingsView {
                 });
             },
         );
-        page.push(self.lead(vec![self.row(
-            None,
-            true,
-            "MCP tools",
-            Some("Offer these servers to every agent.".into()),
-            vec![enabled],
-        )]));
+        let lazy_tools = self.toggle(
+            "mcp-lazy-tools",
+            "Load MCP tools on demand",
+            self.mcp.registry.lazy_tools,
+            busy,
+            cx,
+            |this, on, cx| {
+                this.mcp_mutate(cx, move |registry| {
+                    registry.lazy_tools = on;
+                    Ok(if on {
+                        "New turns load MCP tools on demand to save context.".into()
+                    } else {
+                        "New turns inject every MCP tool eagerly.".into()
+                    })
+                });
+            },
+        );
+        page.push(self.lead(vec![
+            self.row(
+                None,
+                true,
+                "MCP tools",
+                Some("Offer these servers to every agent.".into()),
+                vec![enabled],
+            ),
+            self.row(
+                None,
+                false,
+                "Load tools on demand",
+                Some(
+                    "Use a compact gateway on harnesses without native tool search. Claude and Codex keep their own tool search."
+                        .into(),
+                ),
+                vec![lazy_tools],
+            ),
+        ]));
 
         let servers = self.mcp.registry.servers.clone();
         let rows = if servers.is_empty() {
@@ -855,12 +896,15 @@ impl SettingsView {
             ));
         }
         // What it does, when it says so; how it starts waits in the tooltip.
-        let line = server
+        let mut line = server
             .description
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map_or_else(|| connection.clone(), str::to_owned);
+        if server.tool_loading.is_lazy() && self.mcp.registry.lazy_tools {
+            line.push_str(" · on demand");
+        }
 
         let health = {
             let selector = format!("settings-mcp-health-{name}");
@@ -1013,6 +1057,24 @@ impl SettingsView {
                 this.mcp.enabled = on;
                 cx.notify();
             },
+        );
+        let loading = self.mcp.tool_loading.clone();
+        fields.push(
+            labelled(
+                "Tools",
+                div().flex().child(self.segmented(
+                    "mcp-tool-loading",
+                    "MCP tool loading",
+                    &loading,
+                    &[("lazy", "On demand"), ("eager", "Always loaded")],
+                    cx,
+                    |this, value, cx| {
+                        this.mcp.tool_loading = value.into();
+                        cx.notify();
+                    },
+                )),
+            )
+            .into_any_element(),
         );
         fields.push(
             div()

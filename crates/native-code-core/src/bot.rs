@@ -1269,7 +1269,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and bots.* with project set to an assigned path. Manage other Bots with bots.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use bots.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. A Bot can keep several conversation threads, grouped in folders (bots.threads.list, create, rename, archive, move); your memory, soul and diary are shared by all of them, and bots.send botThread addresses a specific thread of the other Bot. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with bots.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. Call the app tool with action \"help\" (or run `{cli} help`) to load the exact action catalog and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and bots.* with project set to an assigned path. Manage other Bots with bots.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use bots.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. A Bot can keep several conversation threads, grouped in folders (bots.threads.list, create, rename, archive, move); your memory, soul and diary are shared by all of them, and bots.send botThread addresses a specific thread of the other Bot. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with bots.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
 ## Progress and follow-ups\n\
 {progress}\n\n\
 ## Background sessions\n\
@@ -1307,6 +1307,11 @@ pub fn rules_in_system(
         && (!resuming || kind != crate::provider::Kind::Codex || held_rules == Some(rules))
 }
 
+/// Upper bound for the Bot's soul in the per-turn prompt. Souls are meant to
+/// be short standing instructions; longer ones are clipped with a marker
+/// instead of crowding out memory and the user's message.
+pub const MAX_SOUL_CHARS: usize = 12_000;
+
 /// The context a Bot's turn carries in the user's message: its soul and
 /// memory, which change between turns, and its standing rules too when the
 /// provider has no system instructions to hold them.
@@ -1328,16 +1333,147 @@ pub fn context(
     } else {
         format!("\n\n<diary>\n{diary}\n</diary>")
     };
+    let soul = files.soul.as_deref().unwrap_or_default().trim();
+    let soul = if soul.chars().count() > MAX_SOUL_CHARS {
+        let mut out: String = soul.chars().take(MAX_SOUL_CHARS).collect();
+        out.push_str("\n… (soul truncated)");
+        out
+    } else {
+        soul.to_owned()
+    };
     format!(
-        "<native_code_context>\nNative Code adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{diary}\n</native_code_context>",
-        files.soul.as_deref().unwrap_or_default(),
+        "<native_code_context>\nNative Code adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{soul}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{diary}\n</native_code_context>",
         memory::within_budget(&files.memory),
         files.topics.join(", ")
     )
 }
 
-/// A fresh provider session gets a bounded brief; the saved chat stays whole.
+/// Maximum characters of the rotation brief (plan + earlier + recent). Keeps
+/// prompts from growing without bound as the conversation gets longer.
+pub const ROTATION_BRIEF_MAX_CHARS: usize = 15_000;
+
+/// One-line text without fenced code blocks (old code listings rarely help
+/// continue a conversation and dominate the brief).
+fn without_code_fences(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        out.push_str(line);
+        out.push(' ');
+    }
+    out
+}
+
+/// Clips normalized prose at a word boundary (never mid-word unless a single
+/// word exceeds the limit), appending an ellipsis.
+fn clip_words(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= max_chars {
+        return normalized;
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for word in normalized.split(' ') {
+        let len = word.chars().count();
+        let next = used + len + usize::from(used > 0);
+        if next + 1 > max_chars {
+            break;
+        }
+        if used > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        used = next;
+    }
+    if out.is_empty() {
+        return format!(
+            "{}…",
+            normalized
+                .chars()
+                .take(max_chars.saturating_sub(1))
+                .collect::<String>()
+        );
+    }
+    out.push('…');
+    out
+}
+
+/// Cuts multi-line text at a word boundary while preserving its layout.
+fn truncate_words(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars || max_chars == 0 {
+        return text.to_owned();
+    }
+    let byte_end = text
+        .char_indices()
+        .nth(max_chars)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    let head = &text[..byte_end];
+    let cut = head
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(index, _)| index)
+        .unwrap_or(byte_end);
+    format!("{}…", head[..cut].trim_end())
+}
+
+fn plan_brief(plan: &crate::session_plan::SessionPlanView) -> String {
+    if plan.steps.is_empty() {
+        return String::new();
+    }
+    let (done, total) = plan.progress();
+    let mut out = format!(
+        "Current plan: {} ({done}/{total} done, {}%)\n",
+        clip_words(plan.title.trim(), 160),
+        plan.percent()
+    );
+    for step in plan.steps.iter().take(16) {
+        let mark = match step.status {
+            crate::todos::TodoStatus::Done => "x",
+            crate::todos::TodoStatus::InProgress => ">",
+            _ => " ",
+        };
+        out.push_str(&format!("- [{mark}] {}\n", clip_words(&step.title, 160)));
+    }
+    if total > 16 {
+        out.push_str(&format!("- (+{} more steps)\n", total - 16));
+    }
+    if let Some(current) = plan.current_step() {
+        let detail = current.detail.trim();
+        if !detail.is_empty() {
+            out.push_str(&format!(
+                "Current step detail: {}\n",
+                clip_words(detail, 400)
+            ));
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+/// A fresh provider session gets a bounded brief of the plan and the chat
+/// exchanges (without old fenced code). The saved chat stays whole.
 pub fn rotation_brief(rows: &[Row]) -> String {
+    rotation_brief_with_plan(rows, None)
+}
+
+/// Same as [`rotation_brief`], also carrying the thread's current plan so a
+/// rotated provider session does not forget what it was doing.
+pub fn rotation_brief_with_plan(
+    rows: &[Row],
+    plan: Option<&crate::session_plan::SessionPlanView>,
+) -> String {
     let mut exchanges: Vec<(String, String)> = Vec::new();
     for row in rows {
         if row.is_prompt() {
@@ -1356,33 +1492,60 @@ pub fn rotation_brief(rows: &[Row]) -> String {
             }
         }
     }
+    if exchanges.is_empty() {
+        return String::new();
+    }
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(plan) = plan {
+        let brief = plan_brief(plan);
+        if !brief.is_empty() {
+            sections.push(brief);
+        }
+    }
     let split = exchanges.len().saturating_sub(2);
-    let clip = |text: &str, n: usize| text.chars().take(n).collect::<String>();
-    let earlier = exchanges[..split]
+    let mut seen_earlier = std::collections::HashSet::new();
+    let earlier: Vec<String> = exchanges[..split]
         .iter()
         .rev()
-        .take(10)
-        .map(|(u, a)| {
-            clip(
+        .filter_map(|(u, a)| {
+            let line = clip_words(
                 &format!(
                     "User: {} → {}",
-                    u.split_whitespace().collect::<Vec<_>>().join(" "),
-                    a.split_whitespace().collect::<Vec<_>>().join(" ")
+                    clip_words(&without_code_fences(u), 120),
+                    clip_words(&without_code_fences(a), 140)
                 ),
                 280,
-            )
+            );
+            seen_earlier.insert(line.clone()).then_some(line)
         })
+        .take(10)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
-        .collect::<Vec<_>>()
-        .join("\n");
-    let recent = exchanges[split..]
+        .collect();
+    let mut seen_recent = std::collections::HashSet::new();
+    let recent: Vec<String> = exchanges[split..]
         .iter()
-        .map(|(u, a)| format!("User: {}\nYou: {}", clip(u, 2000), clip(a, 3000)))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    format!(
-        "Your provider context was rotated while preserving the full chat. Earlier exchanges:\n{earlier}\n\nRecent exchanges:\n{recent}"
-    )
+        .filter_map(|(u, a)| {
+            let user = clip_words(u, 2000);
+            let reply = clip_words(a, 3000);
+            let block = format!("User: {user}\nYou: {reply}");
+            seen_recent.insert(block.clone()).then_some(block)
+        })
+        .collect();
+    let mut out = String::from(
+        "Your provider context was rotated while preserving the full chat. Continue from the plan and exchanges below without repeating completed work.",
+    );
+    if !earlier.is_empty() {
+        out.push_str("\n\nEarlier exchanges:\n");
+        out.push_str(&earlier.join("\n"));
+    }
+    if !recent.is_empty() {
+        out.push_str("\n\nRecent exchanges:\n");
+        out.push_str(&recent.join("\n\n"));
+    }
+    if !sections.is_empty() {
+        out = format!("{}\n\n{out}", sections.join("\n\n"));
+    }
+    truncate_words(&out, ROTATION_BRIEF_MAX_CHARS)
 }

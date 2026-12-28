@@ -29,8 +29,8 @@ los repositorios, en `<datos>/bots/<id>/`:
 
 | Archivo | Uso |
 | --- | --- |
-| `SOUL.md` | Instrucciones permanentes del usuario; lo edita el usuario o el Bot con `soul.update` y `expectedHash`. |
-| `MEMORY.md` | Hechos fechados; se carga en cada turno con presupuesto (200 líneas / 24 KiB, conservando lo más reciente) y secretos redactados. Al desbordarse, `memory::fit` archiva lo antiguo/superado en `memory/archive.md`. |
+| `SOUL.md` | Instrucciones permanentes del usuario; lo edita el usuario o el Bot con `soul.update` y `expectedHash`. Se inyecta con tope de 12 000 caracteres (marcador `soul truncated` si crece más) para no desplazar a la memoria ni al mensaje. |
+| `MEMORY.md` | Hechos fechados; se carga en cada turno con presupuesto (200 líneas / 24 KiB, conservando lo más reciente) y secretos redactados. Los duplicados cercanos vivos (similitud Jaccard ≥ 0,85) se colapsan a una sola entrada (gana una copia fijada frente a una sin fijar y, entre iguales, la más reciente; siempre sobrevive una copia fijada); en ficheros estructurados el historial tachado no se inyecta y en legacy solo se recorta al desbordar el presupuesto. Al desbordarse, `memory::fit` archiva lo antiguo/superado en `memory/archive.md`. |
 | `DIARY.md` | Diario de continuidad: notas cortas fechadas (`## YYYY-MM-DD`, `- HH:MM · texto`). Las últimas ~2000 letras viajan en el contexto del turno, incluso tras rotar la sesión del proveedor. |
 | `habits.json` | Hábitos programados, historial de las últimas 20 ejecuciones, estado de ejecución y error. |
 | `heartbeat.json` | Cursor del último heartbeat, propuestas recientes y racha silenciosa para el backoff. |
@@ -204,8 +204,19 @@ Campos relevantes de `Bot`:
   diario.
 - La hora local viaja fuera del contexto hasheado (`<local_time>`), así que el
   reloj no provoca reenvíos del bloque de reglas.
-- Al rotar el contexto del proveedor se inyecta un `rotation_brief` acotado con
-  los últimos intercambios y el diario conserva la continuidad de trabajo.
+- Al rotar el contexto del proveedor se inyecta un `rotation_brief` acotado
+  (`ROTATION_BRIEF_MAX_CHARS = 15 000`) con el plan actual (título, progreso,
+  pasos y detalle del paso activo), hasta 10 intercambios antiguos sin bloques
+  de código y deduplicados, y los 2 intercambios recientes. Los cortes son por
+  palabra, no a mitad de token; si no hay intercambios el brief es vacío. El
+  umbral de rotación sale de `CompactionPolicy::for_kind(kind).enter` (0,80 por
+  defecto; 0,85 en Codex) y el diario conserva la continuidad de trabajo.
+- La tool `app` describe el catálogo de acciones en ~550 caracteres: la lista
+  completa (`HELP`, antes embebida en el schema MCP) se sirve bajo demanda con
+  `action:"help"` sin contactar con la app (`native-code app help` sigue
+  funcionando por CLI). El prompt de Operator también es compacto y, en
+  harnesses con capa de control, viaja en las instrucciones del sistema en vez
+  de repetirse en cada mensaje del usuario.
 
 ## Herramientas (app tool / CLI)
 

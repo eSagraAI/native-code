@@ -5,16 +5,11 @@
 use crate::sandbox;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
-    thread,
+    net::{SocketAddr, TcpStream},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -81,17 +76,21 @@ struct Reply {
 }
 
 pub struct Server {
-    endpoint: String,
-    secret: Arc<String>,
+    hub: Arc<crate::turn_hub::TurnHub>,
     session: i64,
-    stop: Arc<AtomicBool>,
+    generation: u64,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(&self.endpoint);
+        self.hub.detach(self.session, self.generation);
     }
+}
+
+static HUB: OnceLock<Mutex<Option<Arc<crate::turn_hub::TurnHub>>>> = OnceLock::new();
+
+fn serve_connection(stream: TcpStream, hub: &Arc<crate::turn_hub::TurnHub>) {
+    let _ = serve(stream, hub);
 }
 
 impl Server {
@@ -108,86 +107,49 @@ impl Server {
     ) -> Result<Self, String> {
         let service = sandbox::global()
             .ok_or_else(|| "The sandbox service is not available in this process".to_owned())?;
+        let mut meta = HashMap::new();
+        if let Some(id) = default.map(|binding| binding.id) {
+            meta.insert("default".into(), id);
+        }
         Self::listen(
             session,
             Arc::new(move |tool: &str, arguments: &Value| {
                 sandbox::execute_tool(tool, arguments, &service)
             }),
-            "127.0.0.1:0".parse().unwrap(),
-            default.map(|binding| binding.id),
+            meta,
         )
     }
 
     pub fn start_with(session: i64, handler: Handler) -> Result<Self, String> {
-        Self::listen(session, handler, "127.0.0.1:0".parse().unwrap(), None)
+        Self::listen(session, handler, HashMap::new())
     }
 
     fn listen(
         session: i64,
         handler: Handler,
-        address: SocketAddr,
-        default: Option<String>,
+        meta: HashMap<String, String>,
     ) -> Result<Self, String> {
-        let listener = TcpListener::bind(address).map_err(|e| e.to_string())?;
-        let endpoint = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .to_string();
-        let secret = Arc::new(format!(
-            "{:032x}{}",
-            rand::random::<u128>(),
-            crate::bot::new_id()
-        ));
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(AtomicUsize::new(0));
-        let owner = stop.clone();
-        let key = secret.clone();
-        thread::Builder::new()
-            .name("nc-sandbox-bridge".into())
-            .spawn(move || {
-                while !owner.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(_) if owner.load(Ordering::Acquire) => break,
-                        Ok((stream, _)) => {
-                            if connections.fetch_add(1, Ordering::Relaxed) >= 16 {
-                                connections.fetch_sub(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            let key = key.clone();
-                            let handler = handler.clone();
-                            let connections = connections.clone();
-                            let default = default.clone();
-                            let _ = thread::Builder::new().name("nc-sandbox-call".into()).spawn(
-                                move || {
-                                    let _ =
-                                        serve(stream, session, &key, &handler, default.as_deref());
-                                    connections.fetch_sub(1, Ordering::Relaxed);
-                                },
-                            );
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| format!("Cannot start the sandbox bridge: {e}"))?;
+        let hub = crate::turn_hub::TurnHub::get(&HUB, "sandbox", 16, serve_connection)?;
+        let generation = hub.attach_with(session, handler, meta, None)?;
         Ok(Self {
-            endpoint,
-            secret,
+            hub,
             session,
-            stop,
+            generation,
         })
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        self.hub.endpoint()
     }
 
     /// Environment inherited by the provider child for this turn.
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
         HashMap::from([
-            (ENV_ENDPOINT.into(), self.endpoint.clone()),
-            (ENV_TOKEN.into(), token(&self.secret, self.session)),
+            (ENV_ENDPOINT.into(), self.hub.endpoint().to_owned()),
+            (
+                ENV_TOKEN.into(),
+                self.hub.token(self.session).unwrap_or_default(),
+            ),
             (ENV_SESSION.into(), self.session.to_string()),
             (
                 ENV_EXECUTABLE.into(),
@@ -215,28 +177,7 @@ fn with_default_id(tool: &str, mut arguments: Value, default: Option<&str>) -> V
     arguments
 }
 
-fn token(secret: &str, session: i64) -> String {
-    Sha256::digest(format!("{secret}:{session}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
-
-fn serve(
-    mut stream: TcpStream,
-    session: i64,
-    secret: &str,
-    handler: &Handler,
-    default: Option<&str>,
-) -> Result<(), String> {
+fn serve(mut stream: TcpStream, hub: &Arc<crate::turn_hub::TurnHub>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
     let mut line = String::new();
@@ -247,11 +188,16 @@ fn serve(
         return Err("Invalid sandbox request".into());
     }
     let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid sandbox request")?;
-    let expected = token(secret, session);
-    if wire.session != session
-        || wire.request_id.is_empty()
+    let Some(authorized) = hub.authorize_with(wire.session, &wire.token) else {
+        return Err("Invalid sandbox capability".into());
+    };
+    if !authorized.active {
+        return Err("Sandbox capability requires an active session turn".into());
+    }
+    let handler = authorized.handler;
+    let default = authorized.meta.get("default").cloned();
+    if wire.request_id.is_empty()
         || wire.request_id.len() > 128
-        || !constant_time_eq(&wire.token, &expected)
         || wire.tool.is_empty()
         || wire.tool.len() > 80
     {
@@ -272,7 +218,7 @@ fn serve(
         return writeln!(stream, "{}", serde_json::to_string(&reply).unwrap())
             .map_err(|e| e.to_string());
     }
-    let arguments = with_default_id(&wire.tool, arguments, default);
+    let arguments = with_default_id(&wire.tool, arguments, default.as_deref());
     let reply = match handler(&wire.tool, &arguments) {
         Ok(text) => Reply {
             ok: true,
@@ -740,13 +686,9 @@ mod tests {
                 .push((tool.to_owned(), arguments.clone()));
             Ok("ok".into())
         });
-        let server = Server::listen(
-            11,
-            handler,
-            "127.0.0.1:0".parse().unwrap(),
-            Some("b-42".into()),
-        )
-        .unwrap();
+        let mut meta = HashMap::new();
+        meta.insert("default".to_string(), "b-42".to_string());
+        let server = Server::listen(11, handler, meta).unwrap();
         let environment = env(&server);
         let call = |tool: &str, arguments: Value| {
             call_endpoint(
@@ -918,5 +860,26 @@ mod tests {
         let unknown =
             client_local_with_vault(&["bogus".into()], &sandbox_root, Some(vault)).unwrap_err();
         assert!(unknown.contains("sandbox docs"));
+    }
+
+    #[test]
+    fn credentials_stay_stable_between_turns_and_die_with_the_turn() {
+        let session = 910_003;
+        let first = Server::start_with(session, Arc::new(|_, _| Ok("ok".into()))).unwrap();
+        let before = env(&first);
+        drop(first);
+        assert!(call_endpoint(
+            &before[ENV_ENDPOINT],
+            session,
+            &before[ENV_TOKEN],
+            "sandbox_list",
+            json!({}),
+            Duration::from_secs(3),
+        )
+        .is_err());
+        let second = Server::start_with(session, Arc::new(|_, _| Ok("ok".into()))).unwrap();
+        let after = env(&second);
+        assert_eq!(before[ENV_ENDPOINT], after[ENV_ENDPOINT]);
+        assert_eq!(before[ENV_TOKEN], after[ENV_TOKEN]);
     }
 }

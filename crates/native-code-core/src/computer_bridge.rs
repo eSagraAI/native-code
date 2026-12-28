@@ -5,16 +5,11 @@ use crate::computer::{self, ImageBlock, ToolOutput};
 use crate::desktops::{self, TurnRouter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
-    thread,
+    net::{SocketAddr, TcpStream},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -84,20 +79,24 @@ struct Reply {
 }
 
 pub struct Server {
-    endpoint: String,
-    secret: Arc<String>,
+    hub: Arc<crate::turn_hub::TurnHub<Handler>>,
     session: i64,
-    stop: Arc<AtomicBool>,
-    end: Box<dyn Fn() + Send + Sync>,
+    generation: u64,
     bot_desktop: bool,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(&self.endpoint);
-        (self.end)();
+        // The end hook (session_ended or router.end) runs only for the turn
+        // generation that still owns this session.
+        self.hub.detach(self.session, self.generation);
     }
+}
+
+static HUB: OnceLock<Mutex<Option<Arc<crate::turn_hub::TurnHub<Handler>>>>> = OnceLock::new();
+
+fn serve_connection(stream: TcpStream, hub: &Arc<crate::turn_hub::TurnHub<Handler>>) {
+    let _ = serve(stream, hub);
 }
 
 impl Server {
@@ -118,18 +117,14 @@ impl Server {
         Self::listen(
             session,
             Arc::new(move |tool, arguments| calls.handle(tool, arguments)),
-            Box::new(move || router.end()),
+            Arc::new(move || router.end()),
             bot_desktop,
         )
     }
 
     pub fn start_with(session: i64, handler: Handler) -> Result<Self, String> {
-        let server = Self::listen(
-            session,
-            handler,
-            Box::new(move || computer::session_ended(session)),
-            false,
-        )?;
+        let end: crate::turn_hub::EndHook = Arc::new(move || computer::session_ended(session));
+        let server = Self::listen(session, handler, end, false)?;
         computer::session_started(session);
         Ok(server)
     }
@@ -137,69 +132,31 @@ impl Server {
     fn listen(
         session: i64,
         handler: Handler,
-        end: Box<dyn Fn() + Send + Sync>,
+        end: crate::turn_hub::EndHook,
         bot_desktop: bool,
     ) -> Result<Self, String> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let endpoint = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .to_string();
-        let secret = Arc::new(format!(
-            "{:032x}{}",
-            rand::random::<u128>(),
-            crate::bot::new_id()
-        ));
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(AtomicUsize::new(0));
-        let owner = stop.clone();
-        let key = secret.clone();
-        thread::Builder::new()
-            .name("nc-computer-bridge".into())
-            .spawn(move || {
-                while !owner.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(_) if owner.load(Ordering::Acquire) => break,
-                        Ok((stream, _)) => {
-                            if connections.fetch_add(1, Ordering::Relaxed) >= 24 {
-                                connections.fetch_sub(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            let key = key.clone();
-                            let handler = handler.clone();
-                            let connections = connections.clone();
-                            let _ = thread::Builder::new()
-                                .name("nc-computer-call".into())
-                                .spawn(move || {
-                                    let _ = serve(stream, session, &key, &handler);
-                                    connections.fetch_sub(1, Ordering::Relaxed);
-                                });
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| format!("Cannot start the Computer Use bridge: {e}"))?;
+        let hub = crate::turn_hub::TurnHub::get(&HUB, "computer", 24, serve_connection)?;
+        let generation = hub.attach_with(session, handler, HashMap::new(), Some(end))?;
         Ok(Self {
-            endpoint,
-            secret,
+            hub,
             session,
-            stop,
-            end,
+            generation,
             bot_desktop,
         })
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        self.hub.endpoint()
     }
 
     /// Environment inherited by the provider child for this turn.
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
         let mut environment = HashMap::from([
-            (ENV_ENDPOINT.into(), self.endpoint.clone()),
-            (ENV_TOKEN.into(), token(&self.secret, self.session)),
+            (ENV_ENDPOINT.into(), self.hub.endpoint().to_owned()),
+            (
+                ENV_TOKEN.into(),
+                self.hub.token(self.session).unwrap_or_default(),
+            ),
             (ENV_SESSION.into(), self.session.to_string()),
             (
                 ENV_EXECUTABLE.into(),
@@ -213,26 +170,9 @@ impl Server {
     }
 }
 
-fn token(secret: &str, session: i64) -> String {
-    Sha256::digest(format!("{secret}:{session}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
-
 fn serve(
     mut stream: TcpStream,
-    session: i64,
-    secret: &str,
-    handler: &Handler,
+    hub: &Arc<crate::turn_hub::TurnHub<Handler>>,
 ) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
@@ -244,11 +184,15 @@ fn serve(
         return Err("Invalid computer request".into());
     }
     let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid computer request")?;
-    let expected = token(secret, session);
-    if wire.session != session
-        || wire.request_id.is_empty()
+    let Some(authorized) = hub.authorize_with(wire.session, &wire.token) else {
+        return Err("Invalid computer capability".into());
+    };
+    if !authorized.active {
+        return Err("Computer Use capability requires an active session turn".into());
+    }
+    let handler = authorized.handler;
+    if wire.request_id.is_empty()
         || wire.request_id.len() > 128
-        || !constant_time_eq(&wire.token, &expected)
         || wire.tool.is_empty()
         || wire.tool.len() > 80
     {
@@ -928,5 +872,26 @@ mod tests {
         assert_eq!(refused["result"]["isError"], true);
         let hint = bot_desktop_cli_hint(std::path::Path::new("C:/a b/native-code.exe"));
         assert!(hint.contains("\"C:/a b/native-code.exe\" computer docs"));
+    }
+
+    #[test]
+    fn credentials_stay_stable_between_turns_and_die_with_the_turn() {
+        let session = 910_007;
+        let first = Server::start_with(session, Arc::new(|_, _| Ok(output("ok")))).unwrap();
+        let before = env(&first);
+        drop(first);
+        assert!(call_endpoint(
+            &before[ENV_ENDPOINT],
+            session,
+            &before[ENV_TOKEN],
+            "computer_windows",
+            json!({}),
+            Duration::from_secs(3),
+        )
+        .is_err());
+        let second = Server::start_with(session, Arc::new(|_, _| Ok(output("ok")))).unwrap();
+        let after = env(&second);
+        assert_eq!(before[ENV_ENDPOINT], after[ENV_ENDPOINT]);
+        assert_eq!(before[ENV_TOKEN], after[ENV_TOKEN]);
     }
 }
