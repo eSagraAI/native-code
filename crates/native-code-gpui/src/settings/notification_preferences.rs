@@ -21,12 +21,13 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const CATEGORIES: [(&str, &str); 5] = [
+pub(crate) const CATEGORIES: [(&str, &str); 6] = [
     ("pullRequests", "Pull and merge requests"),
     ("issues", "Issues"),
     ("agentFinished", "Agent finished"),
     ("agentInput", "Approvals and questions"),
     ("reminders", "Reminders"),
+    ("proactive", "Proactive suggestions"),
 ];
 fn path_key(path: &str) -> String {
     let windows =

@@ -56,6 +56,9 @@ pub(crate) struct SettingsContext {
     /// The shared incoming-webhooks service, when the app initialized it.
     pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
     pub bots: Vec<BotSetting>,
+    /// Global Proactivity policy and its pending/history follow-ups.
+    pub proactivity: native_code_core::proactivity::Settings,
+    pub proactivity_board: native_code_core::proactivity::Board,
     pub classic: bool,
     pub new_layout_boxy: bool,
     /// The selected project, or empty outside one.
@@ -95,6 +98,8 @@ impl PartialEq for SettingsContext {
         }
         self.data_dir == other.data_dir
             && self.bots == other.bots
+            && self.proactivity == other.proactivity
+            && self.proactivity_board == other.proactivity_board
             && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
             && self.cwd == other.cwd
@@ -153,6 +158,12 @@ pub(crate) enum SettingsEvent {
         delete_sessions: bool,
     },
     ResetBot(String),
+    /// Proactivity settings changed on its Settings page.
+    Proactivity(Box<native_code_core::proactivity::Settings>),
+    /// A follow-up on the board was completed, dismissed or cleared.
+    ProactivityAction(crate::bots::ProactivityAction),
+    /// Open the chat or source behind one follow-up.
+    ProactivityOpen(String),
     BotSidebar(String, bool, bool),
     BotArchive(String, bool),
     /// Portable Bot/team templates: save one Bot or the whole roster, or open
@@ -334,6 +345,7 @@ pub(crate) struct SettingsView {
     images: pages::ImagesState,
     web: pages::WebState,
     pub(super) usage: pages::UsageBudgetState,
+    proactivity: pages::ProactivityState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     backup: pages::BackupState,
@@ -507,6 +519,7 @@ impl SettingsView {
             images: pages::ImagesState::default(),
             web: pages::WebState::default(),
             usage: pages::UsageBudgetState::default(),
+            proactivity: pages::ProactivityState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             backup: pages::BackupState::default(),
@@ -643,6 +656,7 @@ impl SettingsView {
             self.recording = None;
             self.diagnostics_copied = false;
             self.diagnostics_feedback = None;
+            self.proactivity.reset_transient();
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
@@ -755,6 +769,9 @@ impl SettingsView {
             self.disclosures.insert(disclosure, true);
         }
         self.revealed = result.setting.map(str::to_owned);
+        if let Some(setting) = self.revealed.as_deref() {
+            self.proactivity.reveal(setting);
+        }
         self.pending_scroll = self.revealed.is_some();
         self.search_query.clear();
         self.search

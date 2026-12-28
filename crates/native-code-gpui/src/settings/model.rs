@@ -26,6 +26,7 @@ pub(crate) enum Section {
     Skills,
     #[serde(alias = "monos")]
     Bots,
+    Proactivity,
     Inbox,
     Email,
     Webhooks,
@@ -55,6 +56,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
         "Bots",
         &[
             Section::Bots,
+            Section::Proactivity,
             Section::Desktops,
             Section::ComputerUse,
             Section::Sandbox,
@@ -90,7 +92,7 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 24] = [
+    pub(crate) const ALL: [Section; 25] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
@@ -102,6 +104,7 @@ impl Section {
         Section::Web,
         Section::Images,
         Section::Bots,
+        Section::Proactivity,
         Section::Desktops,
         Section::ComputerUse,
         Section::Sandbox,
@@ -137,6 +140,7 @@ impl Section {
             Section::Web => "web",
             Section::Skills => "skills",
             Section::Bots => "bots",
+            Section::Proactivity => "proactivity",
             Section::Inbox => "inbox",
             Section::Email => "email",
             Section::Webhooks => "webhooks",
@@ -165,6 +169,7 @@ impl Section {
             Section::Web => "Web",
             Section::Skills => "Skills",
             Section::Bots => "Bots",
+            Section::Proactivity => "Proactivity",
             Section::Inbox => "Inbox",
             Section::Email => "Email",
             Section::Webhooks => "Webhooks",
@@ -182,6 +187,7 @@ impl Section {
             Section::Web => Some("Search and read public web pages from any agent."),
             Section::Desktops => Some("Where Bots work."),
             Section::Sandbox => Some("Cloud machines agents can run code on."),
+            Section::Proactivity => Some("Agents that write to you on their own."),
             Section::Webhooks => Some("Private URLs that wake Bots and automations."),
             Section::Worktrees => Some("Extra working copies of a project."),
             Section::Connections => Some("Other machines and phones."),
@@ -215,6 +221,9 @@ impl Section {
             }
             Section::Skills => "File skills from project, personal and harness folders.",
             Section::Bots => "Bots beside your tabs.",
+            Section::Proactivity => {
+                "Lead and member agents, topics, follow-ups, notice hours and sources."
+            }
             Section::Inbox => "Inbox services and notifications.",
             Section::Email => "Accounts, servers and filtering rules.",
             Section::Webhooks => "Incoming URLs that wake Bots and automations.",
@@ -271,6 +280,9 @@ impl Section {
             }
             Section::Skills => "skill instructions prompt",
             Section::Bots => "bot resident agent avatar claim project title bar",
+            Section::Proactivity => {
+                "proactivity proactive follow up follow-up deadlines replies next steps ideas lead agent notices quiet hours timezone level budget credits sources chats memory email automations pending history clear"
+            }
             Section::Inbox => {
                 "github gitlab linear jira atlassian azure devops connect token integration"
             }
@@ -306,6 +318,7 @@ impl Section {
             Section::Web => "search-01",
             Section::Skills => "sparkles",
             Section::Bots => "bot",
+            Section::Proactivity => "sparkles",
             Section::Inbox => "inbox-hi",
             Section::Email => "mail",
             Section::Webhooks => "zap",
@@ -376,6 +389,42 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Bots,
         "Your bots",
         "bot reset soul name projects sessions sidebar visibility hidden show",
+    ),
+    (
+        "proactivity-enabled",
+        Section::Proactivity,
+        "Proactivity",
+        "proactive follow-ups follow ups agents message write on their own lead member",
+    ),
+    (
+        "proactivity-topic-deadlines",
+        Section::Proactivity,
+        "Proactivity topics",
+        "deadlines replies next steps ideas topics notifications",
+    ),
+    (
+        "proactivity-following",
+        Section::Proactivity,
+        "Following up",
+        "pending history follow-ups follow ups clear filter agent open done dismiss",
+    ),
+    (
+        "proactivity-notices-enabled",
+        Section::Proactivity,
+        "Proactivity notices",
+        "notify me notices hours timezone level quiet normal frequent from until",
+    ),
+    (
+        "proactivity-source-chats",
+        Section::Proactivity,
+        "Proactivity sources",
+        "chats threads memory notes todos email automations connectors permissions",
+    ),
+    (
+        "proactivity-agents",
+        Section::Proactivity,
+        "Proactivity agents",
+        "lead principal member agents select bots",
     ),
     (
         "project-worktrees",

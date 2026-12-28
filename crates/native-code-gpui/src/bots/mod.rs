@@ -24,6 +24,7 @@ mod overview;
 mod panel_stack;
 mod panels;
 mod proactive;
+mod proactivity;
 mod profile;
 mod rooms;
 mod scheduler;
@@ -73,7 +74,11 @@ pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
 /// The sidebar's search/filter hid every Bot; clear it from the empty state.
 pub(crate) struct ClearSearch;
-pub(crate) use notifications::{NotificationChanged, NotificationFinished, NotificationPosted};
+pub(crate) use notifications::{
+    NotificationChanged, NotificationFinished, NotificationPosted, ProactivityChanged,
+    ProactivityPosted,
+};
+pub(crate) use proactivity::ProactivityAction;
 // Re-exported so the theme's presentation tests can assert Bot chrome
 // parity without widening the module itself.
 #[cfg(test)]
@@ -209,6 +214,9 @@ pub(crate) struct Bots {
     card_refresh: HashMap<String, u64>,
     /// When each proactive source last had a message, per Bot.
     announced: HashMap<String, u64>,
+    /// Product Proactivity: global policy and the pending/history board.
+    pub(crate) proactivity: native_code_core::proactivity::Settings,
+    pub(crate) proactivity_board: native_code_core::proactivity::Board,
     /// Bumped when a stored chat's card changes, so "Needs you" reads it again.
     pub(crate) cards_revision: u64,
     session_filters: filters::Filters,
@@ -474,6 +482,13 @@ impl Bots {
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (proactivity, proactivity_board) = match locked(&store) {
+            Ok(db) => (
+                native_code_core::proactivity::load(&db),
+                native_code_core::proactivity::load_board(&db),
+            ),
+            Err(_) => Default::default(),
+        };
         let (roster, root, roster_error) = match locked(&store) {
             Ok(db) => match Roster::load(&db) {
                 Ok(roster) => (roster, bot::root(&db), None),
@@ -626,6 +641,8 @@ impl Bots {
             inflight: HashMap::new(),
             card_refresh: HashMap::new(),
             announced: HashMap::new(),
+            proactivity,
+            proactivity_board,
             cards_revision: 0,
             session_filters,
             session_filter_anchor: AnchorSlot::default(),
@@ -1877,14 +1894,22 @@ impl Bots {
                         failed.push(report);
                         continue;
                     }
+                    let proactive_report = report
+                        .strip_prefix(proactivity::PROACTIVE_REPORT)
+                        .and_then(|rest| rest.split_once('\n'));
                     let quiet = report
                         .strip_prefix(proactive::QUIET_MESSAGE)
                         .or_else(|| report.strip_prefix("mono-announce:"));
-                    let (role, text) = report
+                    let (role, text, proactive) = if let Some((_, body)) = proactive_report {
+                        ("assistant", body.to_string(), true)
+                    } else if let Some(card) = report
                         .strip_prefix("bot-card:")
                         .or_else(|| report.strip_prefix("mono-card:"))
-                        .map(|s| ("bot-card", s.to_string()))
-                        .unwrap_or_else(|| ("assistant", quiet.unwrap_or(&report).to_string()));
+                    {
+                        ("bot-card", card.to_string(), false)
+                    } else {
+                        ("assistant", quiet.unwrap_or(&report).to_string(), false)
+                    };
                     let body = (role == "assistant" && quiet.is_none()).then(|| {
                         text.strip_prefix("**Habit report**")
                             .unwrap_or(&text)
@@ -1900,7 +1925,13 @@ impl Bots {
                         failed.push(report);
                     } else if let Some(body) = body {
                         let session = view.read(cx).summary.id;
-                        cx.emit(NotificationPosted { session, body });
+                        cx.emit(NotificationPosted {
+                            session,
+                            body: body.clone(),
+                        });
+                        if proactive {
+                            cx.emit(ProactivityPosted { session, body });
+                        }
                     }
                 }
                 if let Some(bot) = self.roster.get_mut(bot) {

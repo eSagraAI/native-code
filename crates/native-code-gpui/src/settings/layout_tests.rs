@@ -1624,3 +1624,377 @@ fn pages_never_repeat_an_element_id_for_screen_readers(cx: &mut TestAppContext) 
     }
     assert!(repeated.is_empty(), "{repeated:#?}");
 }
+
+fn proactivity_bot(id: &str, name: &str) -> BotSetting {
+    BotSetting {
+        id: id.into(),
+        name: name.into(),
+        mascot: "ghost".into(),
+        color: 0x4f8ef7,
+        projects: vec!["native-code".into()],
+        show: false,
+        folders: false,
+        archived: false,
+        heartbeat_minutes: 30,
+        max_active_sessions: 6,
+    }
+}
+
+#[gpui::test]
+fn proactivity_page_switches_topics_notices_sources_and_agents(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Proactivity, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(cx, |view, _, cx| {
+            let mut settings = native_code_core::proactivity::Settings {
+                enabled: true,
+                ..Default::default()
+            };
+            view.ctx.bots = vec![
+                proactivity_bot("bot-a", "Aria"),
+                proactivity_bot("bot-b", "Bolt"),
+            ];
+            settings.set_lead("bot-a");
+            settings.set_agent("bot-b", true);
+            view.ctx.proactivity = settings;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for selector in [
+        "settings-proactivity-master",
+        "settings-toggle-proactivity-enabled",
+        "settings-proactivity-tabs-topics",
+        "settings-proactivity-tabs-following",
+        "settings-proactivity-tabs-notices",
+        "settings-proactivity-tabs-sources",
+        "settings-proactivity-privacy",
+        "settings-toggle-proactivity-topic-deadlines",
+        "settings-toggle-proactivity-topic-replies",
+        "settings-toggle-proactivity-topic-next-steps",
+        "settings-toggle-proactivity-topic-ideas",
+        "settings-select-proactivity-lead",
+        "settings-toggle-proactivity-agent-bot-b",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered on the Topics tab"
+        );
+    }
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-proactivity-agent-bot-a")
+            .is_none(),
+        "the lead is shown by the selector, not as a member switch"
+    );
+    click_selector(visual, "settings-toggle-proactivity-topic-ideas");
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.ctx.proactivity.topics.ideas);
+            assert!(view.ctx.proactivity.topics.deadlines);
+        })
+        .unwrap();
+    click_selector(visual, "settings-toggle-proactivity-enabled");
+    window
+        .update(cx, |view, _, _| assert!(!view.ctx.proactivity.enabled))
+        .unwrap();
+    click_selector(visual, "settings-toggle-proactivity-enabled");
+    window
+        .update(cx, |view, _, _| assert!(view.ctx.proactivity.enabled))
+        .unwrap();
+
+    click_selector(visual, "settings-proactivity-tabs-notices");
+    for selector in [
+        "settings-toggle-proactivity-notices",
+        "proactivity-from-earlier",
+        "proactivity-from-later",
+        "proactivity-to-earlier",
+        "proactivity-to-later",
+        "settings-proactivity-level-normal",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered on the Notices tab"
+        );
+    }
+    assert!(visual.debug_bounds("settings-proactivity-master").is_some());
+    click_selector(visual, "proactivity-from-later");
+    click_selector(visual, "settings-proactivity-level-quiet");
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.ctx.proactivity.notices.from, "09:30");
+            assert_eq!(view.ctx.proactivity.notices.to, "19:00");
+            assert_eq!(
+                view.ctx.proactivity.notices.level,
+                native_code_core::proactivity::NoticeLevel::Quiet
+            );
+        })
+        .unwrap();
+    click_selector(visual, "proactivity-to-earlier");
+    click_selector(visual, "settings-toggle-proactivity-notices");
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.ctx.proactivity.notices.to, "18:30");
+            assert!(!view.ctx.proactivity.notices.enabled);
+        })
+        .unwrap();
+
+    click_selector(visual, "settings-proactivity-tabs-sources");
+    for selector in [
+        "settings-toggle-proactivity-source-chats",
+        "settings-toggle-proactivity-source-memory",
+        "settings-toggle-proactivity-source-email",
+        "settings-toggle-proactivity-source-automations",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered on the Sources tab"
+        );
+    }
+    click_selector(visual, "settings-toggle-proactivity-source-email");
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.ctx.proactivity.sources.email);
+            assert!(view.ctx.proactivity.sources.chats);
+        })
+        .unwrap();
+
+    // Agent selection: lead wins duplicates and members are optional.
+    click_selector(visual, "settings-toggle-proactivity-agent-bot-b");
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.ctx.proactivity.is_selected("bot-b"));
+            assert!(view.ctx.proactivity.is_lead("bot-a"));
+        })
+        .unwrap();
+    click_selector(visual, "settings-select-proactivity-lead");
+    click_selector(visual, "settings-option-proactivity-lead-1");
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.ctx.proactivity.is_lead("bot-b"));
+            assert!(view.ctx.proactivity.is_selected("bot-a"));
+        })
+        .unwrap();
+
+    // Narrow windows still paint every control inside the page.
+    visual.simulate_resize(size(px(520.), px(1200.)));
+    visual.run_until_parked();
+    let master = visual.debug_bounds("settings-proactivity-master").unwrap();
+    assert!(master.right() <= px(520.));
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-proactivity-source-chats")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn proactivity_following_board_settles_filters_and_clears(cx: &mut TestAppContext) {
+    use native_code_core::proactivity::{Board, Proposal, Status, Topic};
+    let window = tall_window(Section::Proactivity, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(cx, |view, _, cx| {
+            let mut settings = native_code_core::proactivity::Settings {
+                enabled: true,
+                ..Default::default()
+            };
+            view.ctx.bots = vec![
+                proactivity_bot("bot-a", "Aria"),
+                proactivity_bot("bot-b", "Bolt"),
+            ];
+            settings.set_lead("bot-a");
+            settings.set_agent("bot-b", true);
+            view.ctx.proactivity = settings;
+            let item =
+                |id: &str, agent: &str, topic: Topic, title: &str, status: Status| Proposal {
+                    id: id.into(),
+                    agent_id: agent.into(),
+                    topic,
+                    title: title.into(),
+                    detail: "Concrete detail".into(),
+                    key: format!("{id}-key"),
+                    source: "Note: budget".into(),
+                    created_at: 100,
+                    updated_at: 100,
+                    status,
+                    ..Default::default()
+                };
+            view.ctx.proactivity_board = Board {
+                pending: vec![
+                    item(
+                        "one",
+                        "bot-a",
+                        Topic::Deadlines,
+                        "Budget due at 15:00",
+                        Status::Pending,
+                    ),
+                    item(
+                        "two",
+                        "bot-b",
+                        Topic::Ideas,
+                        "Try a changelog",
+                        Status::Pending,
+                    ),
+                    item(
+                        "three",
+                        "bot-a",
+                        Topic::NextSteps,
+                        "Plan launch",
+                        Status::Pending,
+                    ),
+                ],
+                history: vec![item(
+                    "old",
+                    "bot-b",
+                    Topic::Replies,
+                    "Did Maya answer?",
+                    Status::Dismissed,
+                )],
+                ..Default::default()
+            };
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click_selector(visual, "settings-proactivity-tabs-following");
+    for selector in [
+        "settings-proactivity-following-tabs-pending",
+        "settings-proactivity-following-tabs-history",
+        "settings-select-proactivity-agent-filter",
+        "proactivity-clear",
+        "proactivity-item-one",
+        "proactivity-item-two",
+        "proactivity-done-one",
+        "proactivity-dismiss-two",
+        "proactivity-open-one",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in Following → Pending"
+        );
+    }
+    assert!(
+        visual.debug_bounds("proactivity-item-old").is_none(),
+        "history stays on the History tab"
+    );
+
+    // Filtering by the first agent keeps only its pending follow-ups.
+    click_selector(visual, "settings-select-proactivity-agent-filter");
+    click_selector(visual, "settings-option-proactivity-agent-filter-1");
+    assert!(visual.debug_bounds("proactivity-item-one").is_some());
+    assert!(visual.debug_bounds("proactivity-item-two").is_none());
+    click_selector(visual, "settings-select-proactivity-agent-filter");
+    click_selector(visual, "settings-option-proactivity-agent-filter-0");
+    assert!(visual.debug_bounds("proactivity-item-two").is_some());
+
+    // Marking done moves the item to history and out of Pending.
+    click_selector(visual, "proactivity-done-one");
+    window
+        .update(cx, |view, _, _| {
+            let board = &view.ctx.proactivity_board;
+            assert!(board.pending.iter().all(|item| item.id != "one"));
+            assert_eq!(board.history[0].id, "one");
+            assert_eq!(board.history[0].status, Status::Done);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("proactivity-item-one").is_none());
+
+    // History lists what was done or dismissed, newest first.
+    click_selector(visual, "settings-proactivity-following-tabs-history");
+    assert!(visual.debug_bounds("proactivity-item-one").is_some());
+    assert!(visual.debug_bounds("proactivity-item-old").is_some());
+    assert!(visual.debug_bounds("proactivity-done-one").is_none());
+    assert!(visual.debug_bounds("proactivity-open-one").is_some());
+
+    // Clear asks first, can be cancelled, then empties history.
+    click_selector(visual, "proactivity-clear");
+    assert!(visual.debug_bounds("proactivity-clear-confirm").is_some());
+    click_selector(visual, "proactivity-clear-cancel");
+    assert!(visual.debug_bounds("proactivity-clear-confirm").is_none());
+    assert!(visual.debug_bounds("proactivity-item-one").is_some());
+    click_selector(visual, "proactivity-clear");
+    click_selector(visual, "proactivity-clear-confirm");
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.ctx.proactivity_board.history.is_empty());
+            assert_eq!(view.ctx.proactivity_board.pending.len(), 2);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("proactivity-empty-history").is_some());
+
+    // Clearing pending removes only pending follow-ups.
+    click_selector(visual, "settings-proactivity-following-tabs-pending");
+    click_selector(visual, "proactivity-dismiss-two");
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.ctx.proactivity_board.pending.len(), 1);
+            assert_eq!(
+                view.ctx.proactivity_board.history[0].status,
+                Status::Dismissed
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("proactivity-item-two").is_none());
+    assert!(visual.debug_bounds("proactivity-item-three").is_some());
+    click_selector(visual, "proactivity-clear");
+    click_selector(visual, "proactivity-clear-confirm");
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.ctx.proactivity_board.pending.is_empty())
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("proactivity-empty-pending").is_some());
+}
+
+#[gpui::test]
+fn proactivity_is_searchable_and_opens_the_matching_tab(cx: &mut TestAppContext) {
+    let window = window(Section::General, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let results = model::search("proactivity", "");
+    assert!(
+        results
+            .iter()
+            .any(|result| result.section == Section::Proactivity),
+        "settings search should surface the Proactivity page"
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.ctx.proactivity = native_code_core::proactivity::Settings {
+                enabled: true,
+                ..Default::default()
+            };
+            view.reveal(Section::Proactivity, "proactivity-notices-enabled", cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-proactivity-notices")
+            .is_some(),
+        "revealing a notice row switches to the Notices tab"
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-proactivity-topic-ideas")
+            .is_none(),
+        "only the revealed tab's rows stay on screen"
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.reveal(Section::Proactivity, "proactivity-following", cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-proactivity-following-tabs-pending")
+            .is_some(),
+        "revealing a Following row switches to the Following tab"
+    );
+}

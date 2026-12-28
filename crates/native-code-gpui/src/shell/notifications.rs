@@ -310,6 +310,21 @@ impl Shell {
             ));
             self.observations.push(cx.subscribe(
                 &bots,
+                |this, _, event: &crate::bots::ProactivityPosted, cx| {
+                    this.deliver_proactivity_notice(event.session, &event.body, cx);
+                    cx.notify();
+                },
+            ));
+            self.observations.push(cx.subscribe(
+                &bots,
+                |this, _, _: &crate::bots::ProactivityChanged, cx| {
+                    this.sync_settings(cx);
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                },
+            ));
+            self.observations.push(cx.subscribe(
+                &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
                     if !event.was_cancelled && !event.habit && !event.summary.archived {
                         this.deliver_session_notice(
@@ -687,6 +702,30 @@ impl Shell {
         );
     }
 
+    /// A proactive follow-up landed in its Bot's chat: desktop notice only.
+    /// Paired phones already receive the Bot message through `NotificationPosted`.
+    pub(super) fn deliver_proactivity_notice(
+        &mut self,
+        session: i64,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(summary) = self
+            .notification_chat(session, cx)
+            .map(|view| view.read(cx).summary.clone())
+        else {
+            return;
+        };
+        self.dispatch_notice(
+            &summary,
+            "proactive",
+            Target::Session(session),
+            body,
+            None,
+            cx,
+        );
+    }
+
     pub(super) fn deliver_reminder_notice(&mut self, id: i64, due_at: u64, cx: &mut Context<Self>) {
         if let Some(summary) = self.session_summaries.get(&id).cloned() {
             let body = self
@@ -723,7 +762,19 @@ impl Shell {
             Target::Reminder { due_at, .. } => due_at,
         };
         let prefs = &self.workspace.preferences;
-        if !prefs.allows_project_notification(&summary.cwd, category, Some(occurred), now) {
+        let allowed = if category == "proactive" {
+            // Bot chats live in the Bot's own workspace, which is usually not
+            // a listed project: honour a project rule when one exists and
+            // otherwise let the global notification settings decide.
+            prefs
+                .known_notification_project_id(&summary.cwd)
+                .is_none_or(|id| {
+                    prefs.allows_notification_project(&id, category, Some(occurred), now)
+                })
+        } else {
+            prefs.allows_project_notification(&summary.cwd, category, Some(occurred), now)
+        };
+        if !allowed {
             return;
         }
         let notify = delivery::should_notify(

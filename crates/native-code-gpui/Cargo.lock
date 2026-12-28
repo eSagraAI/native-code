@@ -4037,6 +4037,7 @@ dependencies = [
  "flate2",
  "hostname",
  "html5ever",
+ "iana-time-zone",
  "if-addrs",
  "igd-next",
  "image",

@@ -60,6 +60,11 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "backup.inspect"
             | "backup.export"
             | "backup.restore"
+            | "proactivity.list"
+            | "proactivity.propose"
+            | "proactivity.complete"
+            | "proactivity.dismiss"
+            | "proactivity.clear"
     ) {
         return Err("Unknown Operator action. Run app help for project actions; To-dos use todos.*, documents use artifacts, and memory, habits, chat cards and Bot documents require a Bot.".into());
     }

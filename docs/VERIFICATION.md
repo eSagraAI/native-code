@@ -16,6 +16,77 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-28**.
 
+## Proactividad seleccionable: líder, seguimiento y avisos (2026-12-28)
+
+Rama `nc/native-8030319226828302-1798464363232` sobre `dev` (`34fec29`),
+Windows 11 x64. Checks y tests con el target compartido de compilación; el
+binario de humo se compiló con `--profile dev` (carpeta `debug`), sin
+reconstruir `native-dev` ni tocar la app abierta del usuario.
+
+### Cambios verificados
+
+- **Settings → Proactivity** aparece en el grupo Bots con el sistema visual de
+  Settings: maestro opt-in, pestañas Temas / Seguimiento / Avisos / Fuentes,
+  selector de agente líder y miembros, estados vacíos, pie de privacidad,
+  foco/ARIA y `debug_selector` estables. Capturas antes/después y por estado en
+  `%TEMP%\nc-proactivity-capturas` (23 PNG: oscuro 1146×753 con Temas,
+  Seguimiento pendientes/historial/confirmación/historial vacío, Avisos y
+  Fuentes; claro 1146×753 con las mismas pestañas y pie de privacidad; estrecho
+  815×753 con Temas, Seguimiento pendientes, historial vacío, Avisos y Fuentes).
+- **Instancia aislada real** (`NATIVE_CODE_DATA_DIR=%TEMP%\nc-proactivity-smoke\data`,
+  `--dev-data`, proyecto temporal, dos Bots «Aria» líder y «Bolt», tablero
+  sembrado): en el primer tick del scheduler (`flush_proactivity_notices`) se
+  entregaron `followup-demo-deadline` (Aria) y `followup-demo-reply` (Bolt):
+  `notified: true` persistido en `proactivity-board`, filas `assistant` con el
+  texto de cada propuesta en el hilo principal de cada Bot (`sessions` /
+  `blocks_json`) y contadores no leídos visibles en la UI
+  («Aria, idle, 1 new reply» y «Bolt, idle, 1 new reply»). La idea
+  `followup-demo-idea` quedó pendiente con `notified: false` y sin mensaje.
+- **Interacción real con la UI**: bajar «Send notices from» a 08:30, apagar la
+  fuente Email y marcar hecha la fecha límite movieron el elemento a Historial;
+  **Clear** mostró confirmación, se canceló una vez y al confirmar vació el
+  historial. Todo persistió en `native-code.db.gpui.sqlite3`
+  (`proactivity`, `proactivity-board`) y siguió igual tras cerrar y reabrir la
+  instancia aislada; el cambio a tema Light persistió en `workspace`.
+- **Bug de layout corregido durante la revisión visual**: el pie de privacidad
+  desbordaba la columna sin hacer wrap; con `min_w_0().flex_1()` se ve completo
+  y en dos líneas tanto a 1146 como a 815 px (ventana mínima que impone GPUI).
+- **Notificaciones**: categoría `proactive` («Proactive suggestions») en las
+  preferencias por proyecto; en el chat propio de un Bot (su workspace no suele
+  ser un proyecto listado) se respeta la regla del proyecto si existe y, si no,
+  deciden los ajustes globales de notificaciones, permiso del sistema, foco de
+  ventana y sonido.
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| Tests core dirigidos `--lib proactivity` (`--test-threads=1`) | **OK — 21 passed, 0 failed** (incluye 4 previos de `bot::proactivity` y 17 nuevos) |
+| Tests core dirigidos `--lib bot::api` (`--test-threads=1`) | **OK — 5 passed, 0 failed** |
+| Tests GPUI dirigidos `--bin native-code proactivity` (`--profile native-dev`, `--test-threads=1`) | **OK — 5 passed, 0 failed** (página/pestañas, tablero filtro/limpieza, búsqueda, entrega/persistencia de propuestas y flush) |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** |
+| `npm run check:fast` | **OK — 23 passed, 2 skipped (25)** |
+
+### Límites
+
+- No se ejecutó un run real de proveedor para la comprobación de proactividad
+  (sin credenciales/red en la instancia aislada): el smoke cubrió la entrega de
+  seguimientos sembrados mediante el flush del scheduler y las acciones
+  `proactivity.*`; el parseo JSON del modelo, la coordinación multiagente y el
+  entrega de un run estructurado están cubiertos por tests core/GPUI. El camino
+  `prepare_proactivity` con un proveedor real no se ejecutó.
+- El toast nativo de Windows no se observó visualmente con permiso y
+  notificaciones activadas (la preferencia global `notifications` está apagada
+  por defecto en una instalación nueva); se verificó el estado no leído real en
+  la UI y la ruta evento → `deliver_proactivity_notice` → `dispatch_notice` por
+  código y tests.
+- La ventana de GPUI no baja de ~815 px de ancho de contenido; el estado
+  estrecho se verificó a ese ancho.
+- No se ejecutó la suite GPUI completa; solo los tests dirigidos anteriores.
+
 ## Projects & threads rediseñado (2026-12-28)
 
 Rama `nc/native-6289630738730968-1798457037247` sobre `dev` (`6754a57`), Windows 11 x64.

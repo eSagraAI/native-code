@@ -756,6 +756,64 @@ impl Bots {
             .or_else(|| self.running.get(&call.session).map(|r| &r.view))
             .cloned();
         let result = match action.as_str() {
+            "proactivity.list" => {
+                let value = json!({
+                    "settings": self.proactivity,
+                    "pending": self.proactivity_board.pending,
+                    "history": self.proactivity_board.history,
+                });
+                self.finish_call(call, Ok(value), cx);
+                return;
+            }
+            "proactivity.propose" => {
+                let fallback = bot.id.clone();
+                let result = self.propose_followup(&input, Some(&fallback), cx);
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "proactivity.complete" | "proactivity.dismiss" => {
+                let Some(id) = input
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                else {
+                    self.finish_call(call, Err(format!("{action} needs id (a follow-up ID)")), cx);
+                    return;
+                };
+                let action = if action == "proactivity.complete" {
+                    crate::bots::ProactivityAction::Complete(id)
+                } else {
+                    crate::bots::ProactivityAction::Dismiss(id)
+                };
+                self.proactivity_action(action, cx);
+                let value = json!({
+                    "pending": self.proactivity_board.pending,
+                    "history": self.proactivity_board.history,
+                });
+                self.finish_call(call, Ok(value), cx);
+                return;
+            }
+            "proactivity.clear" => {
+                let action = crate::bots::ProactivityAction::Clear {
+                    agent: input
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                    pending: flag(&input, "pending", false),
+                    history: flag(&input, "history", false),
+                };
+                self.proactivity_action(action, cx);
+                let value = json!({
+                    "pending": self.proactivity_board.pending,
+                    "history": self.proactivity_board.history,
+                });
+                self.finish_call(call, Ok(value), cx);
+                return;
+            }
             "logs.path" => Ok(json!({
                 "path": crate::app_log::log_dir().to_string_lossy(),
                 "file": crate::app_log::current_log_path().to_string_lossy(),
