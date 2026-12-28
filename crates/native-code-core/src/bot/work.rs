@@ -77,56 +77,277 @@ fn launch(value: &Value) -> Option<Value> {
     )
 }
 
-/// Conservative shell tokenization: a CLI mention in echo/output is not a call.
-fn words(command: &str) -> Option<Vec<String>> {
-    let mut result = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
+/// Conservative shell splitting: a CLI mention in echo/output is not a call.
+fn base_name(token: &str) -> &str {
+    token.rsplit(['/', '\\']).next().unwrap_or(token)
+}
+
+fn expand_variables(word: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut chars = word.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        let name = if chars.peek() == Some(&'{') {
+            chars.next();
+            let mut name = String::new();
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '}' {
+                    closed = true;
+                    break;
+                }
+                name.push(c);
+            }
+            if !closed {
+                out.push_str("${");
+                out.push_str(&name);
+                continue;
+            }
+            name
+        } else {
+            let mut name = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    name.push(c);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if name.is_empty() {
+                out.push('$');
+                continue;
+            }
+            name
+        };
+        if name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        {
+            if let Some(value) = vars.get(&name) {
+                out.push_str(value);
+            }
+        } else {
+            out.push('$');
+            out.push_str(&name);
+        }
+    }
+    out
+}
+
+/// Split a shell script into simple commands at unquoted list and pipe
+/// operators. Quotes are respected per segment; an unbalanced tail simply
+/// stops contributing matches instead of hiding earlier commands.
+fn shell_segments(script: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
     let mut escape = false;
-    for ch in command.chars() {
-        if escape {
-            word.push(ch);
-            escape = false;
-            continue;
-        }
-        if ch == '\\' && quote != Some('\'') {
-            escape = true;
-            continue;
-        }
-        if quote == Some(ch) {
-            quote = None;
-            continue;
-        }
-        if (ch == '\'' || ch == '"') && quote.is_none() {
-            quote = Some(ch);
-            continue;
-        }
-        if quote.is_none() && ch.is_whitespace() {
-            if !word.is_empty() {
-                result.push(std::mem::take(&mut word));
+    let mut comment = false;
+    let mut chars = script.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if comment {
+            if ch == '\n' {
+                comment = false;
+                if !current.trim().is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
             }
             continue;
         }
-        if quote != Some('\'') && matches!(ch, '$' | '`') {
-            return None;
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
         }
-        if quote.is_none()
-            && matches!(
-                ch,
-                ';' | '&' | '|' | '<' | '>' | '(' | ')' | '#' | '\n' | '\r'
-            )
-        {
-            return None;
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            }
+            current.push(ch);
+            continue;
         }
-        word.push(ch);
+        match ch {
+            '\\' => {
+                escape = true;
+                current.push(ch);
+            }
+            '\'' | '"' => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            '#' if current.trim().is_empty() || current.ends_with(|c: char| c.is_whitespace()) => {
+                comment = true;
+            }
+            ';' | '\n' | '|' | '&' => {
+                if matches!(ch, '|' | '&') && chars.peek() == Some(&ch) {
+                    chars.next();
+                }
+                if !current.trim().is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
+/// Split one simple command into words, dropping quotes and trailing
+/// redirections. Returns `None` for an unparseable segment.
+fn segment_words(segment: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    let mut started = false;
+    for ch in segment.chars() {
+        if escape {
+            word.push(ch);
+            escape = false;
+            started = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '\'' {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    word.push(ch);
+                }
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                quote = None;
+            } else {
+                word.push(ch);
+            }
+            started = true;
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                started = true;
+            }
+            '\\' => escape = true,
+            ' ' | '\t' | '\r' | '\n' | '(' | ')' => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            '<' | '>' => {
+                if started && word.chars().all(|c| c.is_ascii_digit()) {
+                    word.clear();
+                } else if started {
+                    words.push(std::mem::take(&mut word));
+                }
+                started = false;
+                break;
+            }
+            _ => {
+                word.push(ch);
+                started = true;
+            }
+        }
     }
     if quote.is_some() || escape {
         return None;
     }
-    if !word.is_empty() {
-        result.push(word);
+    if started {
+        words.push(word);
     }
-    Some(result)
+    Some(words)
+}
+
+fn assignment(token: &str) -> Option<(&str, &str)> {
+    let (name, value) = token.split_once('=')?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some((name, value))
+}
+
+fn native_app_action(words: &[String]) -> Option<String> {
+    let words: Vec<&String> = words
+        .iter()
+        .skip_while(|word| matches!(word.as_str(), "do" | "then" | "else" | "{" | "!"))
+        .take_while(|word| !matches!(word.as_str(), "}" | "fi" | "done" | "else" | "elif"))
+        .collect();
+    if words.len() < 3
+        || base_name(words[0]).trim_end_matches(".exe") != "native-code"
+        || words[1] != "app"
+        || words[2].is_empty()
+    {
+        return None;
+    }
+    for flags in words[3..].chunks(2) {
+        if flags.len() != 2 || !["--json", "--input", "--request-id"].contains(&flags[0].as_str()) {
+            return None;
+        }
+    }
+    Some(words[2].clone())
+}
+
+fn shell_actions(
+    script: &str,
+    vars: &mut HashMap<String, String>,
+    actions: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    for segment in shell_segments(script) {
+        let Some(raw) = segment_words(&segment) else {
+            continue;
+        };
+        let mut index = 0;
+        while index < raw.len() {
+            let Some((name, value)) = assignment(&raw[index]) else {
+                break;
+            };
+            let value = expand_variables(value, vars);
+            vars.insert(name.to_owned(), value);
+            index += 1;
+        }
+        let words: Vec<String> = raw[index..]
+            .iter()
+            .map(|word| expand_variables(word, vars))
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        if words.len() == 3
+            && words[1].starts_with('-')
+            && words[1].contains('c')
+            && matches!(base_name(&words[0]), "sh" | "bash" | "zsh")
+        {
+            shell_actions(&words[2], vars, actions, depth + 1);
+            continue;
+        }
+        if let Some(action) = native_app_action(&words) {
+            actions.push(action);
+        }
+    }
 }
 fn action(block: &Value) -> Option<String> {
     if block["role"] != "tool"
@@ -224,33 +445,18 @@ pub fn app_session_receipts(call: &crate::tool::ToolCall) -> Vec<(String, Value)
         .collect()
 }
 
-/// Recognize the app CLI itself, including the desktop shell wrapper.
+/// Recognize the app CLI itself, including the desktop shell wrapper and
+/// compound scripts that prepare a payload before calling it.
 pub fn command_action(command: &str) -> Option<String> {
-    let mut parts = words(command.trim())?;
-    if parts.len() == 3
-        && parts[1].starts_with('-')
-        && parts[1].contains('c')
-        && parts[0]
-            .rsplit('/')
-            .next()
-            .is_some_and(|s| ["sh", "bash", "zsh"].contains(&s))
-    {
-        parts = words(&parts[2])?;
-    }
-    let executable = parts
-        .first()?
-        .rsplit(['/', '\\'])
-        .next()?
-        .trim_end_matches(".exe");
-    if !matches!(executable, "native-code") || parts.get(1)? != "app" {
-        return None;
-    }
-    for flags in parts[3.min(parts.len())..].chunks(2) {
-        if flags.len() != 2 || !["--json", "--input", "--request-id"].contains(&flags[0].as_str()) {
-            return None;
-        }
-    }
-    parts.get(2).cloned()
+    let mut vars = HashMap::new();
+    let mut actions = Vec::new();
+    shell_actions(command.trim(), &mut vars, &mut actions, 0);
+    actions
+        .iter()
+        .rev()
+        .find(|action| matches!(action.as_str(), "sessions.start" | "sessions.send"))
+        .or_else(|| actions.last())
+        .cloned()
 }
 
 /// One receipt list per source block. Listings supply details for accepted sends
@@ -449,6 +655,11 @@ mod tests {
             r#"'/Applications/Native Code.app/Contents/MacOS/native-code' app sessions.start --json '{}'"#,
             r#"/bin/zsh -lc 'native-code app sessions.start --json "{}"'"#,
             "C:/Bot/native-code.exe app sessions.start --json '{}'",
+            "native-code app sessions.start && echo done",
+            "cd /repo && ./crates/native-code-gpui/target/native-dev/native-code.exe app sessions.start --input '/tmp/payload.json' 2>&1 | head -c 3000",
+            "cd /tmp && jq -n --rawfile prompt p.md '{prompt:$prompt}' > payload.json && 'C:/Bot/native-code.exe' app sessions.start --input 'C:/tmp/payload.json'",
+            "APP=\"C:/Bot/native-code.exe\"; for k in A B; do echo \"=== $k ===\"; \"$APP\" app sessions.start --input \"C:/tmp/$k.json\"; done",
+            "cat <<'JSON' | 'C:/Bot/native-code.exe' app sessions.start --input - 2>&1 | head -c 3000\n{\"prompt\":\"don't stop\"}\nJSON",
         ] {
             assert_eq!(
                 command_action(command).as_deref(),
@@ -458,11 +669,31 @@ mod tests {
         }
         for command in [
             "echo native-code app sessions.start",
+            "echo \"native-code app sessions.start\"",
             "other-app app sessions.start",
-            "native-code app sessions.start && echo done",
+            "printf '%s' 'native-code app sessions.start'",
+            "# native-code app sessions.start",
+            "echo ok # native-code app sessions.start",
         ] {
             assert_eq!(command_action(command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn app_session_receipts_recognize_compound_shell_launch_commands() {
+        let call = crate::tool::ToolCall {
+            id: "t".into(),
+            name: "bash".into(),
+            input: json!({"command":"cd /repo && ./crates/native-code-gpui/target/native-dev/native-code.exe app sessions.start --input payload.json 2>&1 | head -c 3000"}).to_string(),
+            output: json!({"ok":true,"result":{"sessionId":42,"accepted":true,"cwd":"/repo","title":"Review","harness":"omp","model":"m"}}).to_string(),
+            state: crate::tool::ToolState::Completed,
+            panel: None,
+            display: None,
+        };
+        let receipts = app_session_receipts(&call);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].0, "sessions.start");
+        assert_eq!(receipts[0].1["sessionId"], 42);
     }
 
     fn details(id: &str) -> Value {
