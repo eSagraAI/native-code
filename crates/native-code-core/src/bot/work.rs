@@ -82,6 +82,13 @@ fn base_name(token: &str) -> &str {
     token.rsplit(['/', '\\']).next().unwrap_or(token)
 }
 
+fn valid_variable_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn expand_variables(word: &str, vars: &HashMap<String, String>) -> String {
     let mut out = String::with_capacity(word.len());
     let mut chars = word.chars().peekable();
@@ -90,44 +97,40 @@ fn expand_variables(word: &str, vars: &HashMap<String, String>) -> String {
             out.push(ch);
             continue;
         }
-        let name = if chars.peek() == Some(&'{') {
-            chars.next();
+        if chars.peek() == Some(&'{') {
+            // Only plain identifier expansions are resolved; any command
+            // substitution or parameter expression stays literal.
+            let mut look = chars.clone();
+            look.next();
             let mut name = String::new();
             let mut closed = false;
-            for c in chars.by_ref() {
+            for c in look.by_ref() {
                 if c == '}' {
                     closed = true;
                     break;
                 }
                 name.push(c);
             }
-            if !closed {
-                out.push_str("${");
-                out.push_str(&name);
-                continue;
-            }
-            name
-        } else {
-            let mut name = String::new();
-            while let Some(&c) = chars.peek() {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    name.push(c);
-                    chars.next();
-                } else {
-                    break;
+            if closed && valid_variable_name(&name) {
+                chars = look;
+                if let Some(value) = vars.get(&name) {
+                    out.push_str(value);
                 }
-            }
-            if name.is_empty() {
-                out.push('$');
                 continue;
             }
-            name
-        };
-        if name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        {
+            out.push('$');
+            continue;
+        }
+        let mut name = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                name.push(c);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if valid_variable_name(&name) {
             if let Some(value) = vars.get(&name) {
                 out.push_str(value);
             }
@@ -754,6 +757,7 @@ mod tests {
             "cd /repo && ./crates/native-code-gpui/target/native-dev/native-code.exe app sessions.start --input '/tmp/payload.json' 2>&1 | head -c 3000",
             "cd /tmp && jq -n --rawfile prompt p.md '{prompt:$prompt}' > payload.json && 'C:/Bot/native-code.exe' app sessions.start --input 'C:/tmp/payload.json'",
             "APP=\"C:/Bot/native-code.exe\"; for k in A B; do echo \"=== $k ===\"; \"$APP\" app sessions.start --input \"C:/tmp/$k.json\"; done",
+            "EXE=\"C:/Bot/native-code.exe\"; for k in A B; do \"${EXE}\" app sessions.start --input \"C:/tmp/$k.json\"; done",
             "cat <<'JSON' | 'C:/Bot/native-code.exe' app sessions.start --input - 2>&1 | head -c 3000\n{\"prompt\":\"don't stop\"}\nJSON",
             "2>/dev/null native-code app sessions.start --json '{}'",
             ">/tmp/log native-code app sessions.start --json '{}'",
@@ -775,6 +779,9 @@ mod tests {
             "echo ok # native-code app sessions.start",
             "echo hi > out.txt",
             "echo native-code app sessions.start > /tmp/out",
+            "APP=$(echo native-code); \"$APP\" app sessions.start --json '{}'",
+            "APP=`echo native-code`; \"$APP\" app sessions.start --json '{}'",
+            "\"${APP$(echo native-code)}\" app sessions.start --json '{}'",
         ] {
             assert_eq!(command_action(command), None, "{command}");
         }
