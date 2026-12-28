@@ -25,30 +25,48 @@ use std::{
 /// El handler de herramientas que cada bridge ejecuta por llamada.
 pub(crate) type Handler = Arc<dyn Fn(&str, &Value) -> Result<String, String> + Send + Sync>;
 
+/// Hook que cada bridge ejecuta al terminar el turno dueño de la generación
+/// activa (por ejemplo, revocar handles del Vault o cerrar el desktop).
+pub(crate) type EndHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Credenciales y estado de turno de una sesión en el hub.
-pub(crate) struct SessionCapability {
+pub(crate) struct SessionCapability<H = Handler> {
     /// Secreto estable de la sesión: se genera una vez y no rota por turno.
     secret: String,
     generation: u64,
     active: bool,
-    handler: Handler,
+    handler: H,
+    /// Datos por turno que el handler necesita sin capturarlos en el closure
+    /// del bridge (p. ej. `default_cwd` de vault o el sandbox por defecto).
+    meta: HashMap<String, String>,
+    /// Se ejecuta una sola vez al desadjuntar la generación dueña del turno.
+    on_end: Option<EndHook>,
 }
 
-pub(crate) struct TurnHub {
+pub(crate) struct Authorized<H = Handler> {
+    pub(crate) handler: H,
+    pub(crate) active: bool,
+    pub(crate) meta: HashMap<String, String>,
+}
+
+/// Hub de proceso específico de un bridge. El tipo del handler se parametriza
+/// porque `computer_bridge` devuelve `ToolOutput` (con imágenes) y el resto
+/// devuelve texto.
+pub(crate) struct TurnHub<H = Handler> {
     endpoint: String,
-    sessions: Mutex<HashMap<i64, SessionCapability>>,
+    sessions: Mutex<HashMap<i64, SessionCapability<H>>>,
     max_connections: usize,
 }
 
-impl TurnHub {
+impl<H: Clone + Send + Sync + 'static> TurnHub<H> {
     /// Obtiene (o crea una vez) el hub del bridge. `slot` es la static del
     /// bridge; `on_connection` despacha cada conexión aceptada.
     pub(crate) fn get(
-        slot: &'static OnceLock<Mutex<Option<Arc<TurnHub>>>>,
+        slot: &'static OnceLock<Mutex<Option<Arc<TurnHub<H>>>>>,
         name: &str,
         max_connections: usize,
-        on_connection: fn(TcpStream, &Arc<TurnHub>),
-    ) -> Result<Arc<TurnHub>, String> {
+        on_connection: fn(TcpStream, &Arc<TurnHub<H>>),
+    ) -> Result<Arc<TurnHub<H>>, String> {
         let mut guard = slot
             .get_or_init(Default::default)
             .lock()
@@ -97,9 +115,21 @@ impl TurnHub {
         &self.endpoint
     }
 
+    /// Adjunta un turno simple (sin metadatos ni hook de cierre).
+    pub(crate) fn attach(&self, session: i64, handler: H) -> Result<u64, String> {
+        self.attach_with(session, handler, HashMap::new(), None)
+    }
+
     /// Adjunta un turno a la sesión y devuelve su generación. El último start
-    /// manda: una generación anterior que haga drop no desactiva el turno nuevo.
-    pub(crate) fn attach(&self, session: i64, handler: Handler) -> Result<u64, String> {
+    /// manda: una generación anterior que haga drop no desactiva el turno nuevo
+    /// ni ejecuta su hook de cierre.
+    pub(crate) fn attach_with(
+        &self,
+        session: i64,
+        handler: H,
+        meta: HashMap<String, String>,
+        on_end: Option<EndHook>,
+    ) -> Result<u64, String> {
         let mut sessions = self
             .sessions
             .lock()
@@ -111,8 +141,12 @@ impl TurnHub {
                 generation: 0,
                 active: false,
                 handler: handler.clone(),
+                meta: HashMap::new(),
+                on_end: None,
             });
         capability.handler = handler;
+        capability.meta = meta;
+        capability.on_end = on_end;
         capability.generation = capability.generation.wrapping_add(1);
         capability.active = true;
         Ok(capability.generation)
@@ -120,12 +154,22 @@ impl TurnHub {
 
     /// Desadjunta el turno solo si la generación sigue siendo la suya.
     pub(crate) fn detach(&self, session: i64, generation: u64) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            if let Some(capability) = sessions.get_mut(&session) {
-                if capability.generation == generation {
-                    capability.active = false;
-                }
+        let hook = {
+            let Ok(mut sessions) = self.sessions.lock() else {
+                return;
+            };
+            let Some(capability) = sessions.get_mut(&session) else {
+                return;
+            };
+            if capability.generation != generation {
+                return;
             }
+            capability.active = false;
+            capability.on_end.take()
+        };
+        // Fuera del lock: el hook puede ser lento o volver a tocar el bridge.
+        if let Some(hook) = hook {
+            hook();
         }
     }
 
@@ -136,16 +180,28 @@ impl TurnHub {
         Some(token(&capability.secret, session))
     }
 
-    /// Autentica una llamada y devuelve (handler, turno_activo). None cuando el
-    /// token no corresponde a la sesión (comparación en tiempo constante).
-    pub(crate) fn authorize(&self, session: i64, presented: &str) -> Option<(Handler, bool)> {
+    /// Autentica una llamada y devuelve el handler, el turno activo y los
+    /// metadatos del turno. None cuando el token no corresponde a la sesión
+    /// (comparación en tiempo constante).
+    pub(crate) fn authorize_with(&self, session: i64, presented: &str) -> Option<Authorized<H>> {
         let sessions = self.sessions.lock().ok()?;
         let capability = sessions.get(&session)?;
         let expected = token(&capability.secret, session);
         if !constant_time_eq(presented, &expected) {
             return None;
         }
-        Some((capability.handler.clone(), capability.active))
+        Some(Authorized {
+            handler: capability.handler.clone(),
+            active: capability.active,
+            meta: capability.meta.clone(),
+        })
+    }
+
+    /// Autentica una llamada y devuelve (handler, turno_activo). None cuando el
+    /// token no corresponde a la sesión (comparación en tiempo constante).
+    pub(crate) fn authorize(&self, session: i64, presented: &str) -> Option<(H, bool)> {
+        self.authorize_with(session, presented)
+            .map(|authorized| (authorized.handler, authorized.active))
     }
 }
 
@@ -229,5 +285,34 @@ mod tests {
         assert!(!constant_time_eq("abc", "abcd"));
         assert!(!constant_time_eq("", "x"));
         assert!(constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn end_hooks_run_once_for_the_generation_that_owns_the_turn() {
+        static SLOT: OnceLock<Mutex<Option<Arc<TurnHub>>>> = OnceLock::new();
+        let hub = TurnHub::get(&SLOT, "test-end", 4, |_stream, _hub| {}).unwrap();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let ended = ended.clone();
+            Arc::new(move || {
+                ended.fetch_add(1, Ordering::SeqCst);
+            }) as EndHook
+        };
+        let handler: Handler = Arc::new(|_, _| Ok("ok".into()));
+        let first = hub
+            .attach_with(21, handler.clone(), HashMap::new(), Some(hook.clone()))
+            .unwrap();
+        let second = hub
+            .attach_with(21, handler, HashMap::new(), Some(hook))
+            .unwrap();
+        // Dropping a superseded generation neither deactivates nor runs its hook.
+        hub.detach(21, first);
+        assert_eq!(ended.load(Ordering::SeqCst), 0);
+        assert!(hub.authorize(21, &hub.token(21).unwrap()).unwrap().1);
+        hub.detach(21, second);
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+        assert!(!hub.authorize(21, &hub.token(21).unwrap()).unwrap().1);
+        hub.detach(21, second);
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "hook is once per turn");
     }
 }

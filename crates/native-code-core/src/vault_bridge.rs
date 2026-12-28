@@ -5,20 +5,15 @@
 //! never return secret values: `vault_request` waits for the user's answer in
 //! a native form and returns a handle, and `vault_exec` injects the secret into
 //! a command while redacting it from the output.
-use crate::vault::{self, VaultService};
+use crate::vault;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpStream},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
-    thread,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -75,22 +70,23 @@ struct Reply {
 }
 
 pub struct Server {
-    endpoint: String,
-    secret: Arc<String>,
+    hub: Arc<crate::turn_hub::TurnHub>,
     session: i64,
-    stop: Arc<AtomicBool>,
-    service: Option<Arc<VaultService>>,
+    generation: u64,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(&self.endpoint);
-        // Handles granted to this turn die with the turn.
-        if let Some(service) = &self.service {
-            service.revoke_session_handles(self.session);
-        }
+        // Handles granted to this turn die with the turn (only when this
+        // generation owns the turn; a stale turn never revokes the new one).
+        self.hub.detach(self.session, self.generation);
     }
+}
+
+static HUB: OnceLock<Mutex<Option<Arc<crate::turn_hub::TurnHub>>>> = OnceLock::new();
+
+fn serve_connection(stream: TcpStream, hub: &Arc<crate::turn_hub::TurnHub>) {
+    let _ = serve(stream, hub);
 }
 
 impl Server {
@@ -109,94 +105,54 @@ impl Server {
         }
         let default_cwd = cwd.map(|cwd| cwd.to_string_lossy().into_owned());
         let handler_service = service.clone();
-        let mut server = Self::listen(
+        let mut meta = HashMap::new();
+        if let Some(cwd) = &default_cwd {
+            meta.insert("default_cwd".into(), cwd.clone());
+        }
+        let revoke_service = service.clone();
+        Self::listen(
             session,
             Arc::new(move |tool: &str, arguments: &Value| {
                 vault::execute_tool(tool, arguments, &handler_service, session)
             }),
-            "127.0.0.1:0".parse().unwrap(),
-            default_cwd,
-        )?;
-        server.service = Some(service);
-        Ok(server)
+            meta,
+            Some(Arc::new(move || {
+                revoke_service.revoke_session_handles(session);
+            })),
+        )
     }
 
     pub fn start_with(session: i64, handler: Handler) -> Result<Self, String> {
-        Self::listen(session, handler, "127.0.0.1:0".parse().unwrap(), None)
+        Self::listen(session, handler, HashMap::new(), None)
     }
 
     fn listen(
         session: i64,
         handler: Handler,
-        address: SocketAddr,
-        default_cwd: Option<String>,
+        meta: HashMap<String, String>,
+        on_end: Option<crate::turn_hub::EndHook>,
     ) -> Result<Self, String> {
-        let listener = TcpListener::bind(address).map_err(|e| e.to_string())?;
-        let endpoint = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .to_string();
-        let secret = Arc::new(format!(
-            "{:032x}{}",
-            rand::random::<u128>(),
-            crate::bot::new_id()
-        ));
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(AtomicUsize::new(0));
-        let owner = stop.clone();
-        let key = secret.clone();
-        thread::Builder::new()
-            .name("nc-vault-bridge".into())
-            .spawn(move || {
-                while !owner.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(_) if owner.load(Ordering::Acquire) => break,
-                        Ok((stream, _)) => {
-                            if connections.fetch_add(1, Ordering::Relaxed) >= 16 {
-                                connections.fetch_sub(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            let key = key.clone();
-                            let handler = handler.clone();
-                            let connections = connections.clone();
-                            let default_cwd = default_cwd.clone();
-                            let _ = thread::Builder::new().name("nc-vault-call".into()).spawn(
-                                move || {
-                                    let _ = serve(
-                                        stream,
-                                        session,
-                                        &key,
-                                        &handler,
-                                        default_cwd.as_deref(),
-                                    );
-                                    connections.fetch_sub(1, Ordering::Relaxed);
-                                },
-                            );
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| format!("Cannot start the vault bridge: {e}"))?;
+        let hub = crate::turn_hub::TurnHub::get(&HUB, "vault", 16, serve_connection)?;
+        let generation = hub.attach_with(session, handler, meta, on_end)?;
         Ok(Self {
-            endpoint,
-            secret,
+            hub,
             session,
-            stop,
-            service: None,
+            generation,
         })
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        self.hub.endpoint()
     }
 
     /// Environment inherited by the provider child for this turn.
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
         HashMap::from([
-            (ENV_ENDPOINT.into(), self.endpoint.clone()),
-            (ENV_TOKEN.into(), token(&self.secret, self.session)),
+            (ENV_ENDPOINT.into(), self.hub.endpoint().to_owned()),
+            (
+                ENV_TOKEN.into(),
+                self.hub.token(self.session).unwrap_or_default(),
+            ),
             (ENV_SESSION.into(), self.session.to_string()),
             (
                 ENV_EXECUTABLE.into(),
@@ -224,28 +180,7 @@ fn with_default_cwd(tool: &str, mut arguments: Value, default_cwd: Option<&str>)
     arguments
 }
 
-fn token(secret: &str, session: i64) -> String {
-    Sha256::digest(format!("{secret}:{session}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
-
-fn serve(
-    mut stream: TcpStream,
-    session: i64,
-    secret: &str,
-    handler: &Handler,
-    default_cwd: Option<&str>,
-) -> Result<(), String> {
+fn serve(mut stream: TcpStream, hub: &Arc<crate::turn_hub::TurnHub>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(REQUEST_WRITE_TIMEOUT));
     let mut line = String::new();
@@ -256,11 +191,16 @@ fn serve(
         return Err("Invalid vault request".into());
     }
     let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid vault request")?;
-    let expected = token(secret, session);
-    if wire.session != session
-        || wire.request_id.is_empty()
+    let Some(authorized) = hub.authorize_with(wire.session, &wire.token) else {
+        return Err("Invalid vault capability".into());
+    };
+    if !authorized.active {
+        return Err("Vault capability requires an active session turn".into());
+    }
+    let handler = authorized.handler;
+    let default_cwd = authorized.meta.get("default_cwd").cloned();
+    if wire.request_id.is_empty()
         || wire.request_id.len() > 128
-        || !constant_time_eq(&wire.token, &expected)
         || wire.tool.is_empty()
         || wire.tool.len() > 80
     {
@@ -281,7 +221,7 @@ fn serve(
         return writeln!(stream, "{}", serde_json::to_string(&reply).unwrap())
             .map_err(|e| e.to_string());
     }
-    let arguments = with_default_cwd(&wire.tool, arguments, default_cwd);
+    let arguments = with_default_cwd(&wire.tool, arguments, default_cwd.as_deref());
     let reply = match handler(&wire.tool, &arguments) {
         Ok(text) => Reply {
             ok: true,
@@ -640,9 +580,9 @@ pub fn configure_codex(command: &mut std::process::Command, environment: &HashMa
 #[cfg(test)]
 pub fn call_for_test(server: &Server, tool: &str, arguments: Value) -> Result<String, String> {
     call_endpoint(
-        &server.endpoint,
+        server.hub.endpoint(),
         server.session,
-        &token(&server.secret, server.session),
+        &server.hub.token(server.session).unwrap_or_default(),
         tool,
         arguments,
         Duration::from_secs(60),
@@ -710,13 +650,9 @@ mod tests {
                 .push((tool.to_owned(), arguments.clone()));
             Ok("ok".into())
         });
-        let server = Server::listen(
-            11,
-            handler,
-            "127.0.0.1:0".parse().unwrap(),
-            Some("C:/project".into()),
-        )
-        .unwrap();
+        let mut meta = HashMap::new();
+        meta.insert("default_cwd".to_string(), "C:/project".to_string());
+        let server = Server::listen(11, handler, meta, None).unwrap();
         let environment = env(&server);
         let call = |tool: &str, arguments: Value| {
             call_endpoint(
@@ -828,5 +764,26 @@ mod tests {
         assert!(!text.contains("NATIVE_CODE_VAULT_TOKEN"));
         let unknown = client(&["bogus".into()]).unwrap_err();
         assert!(unknown.contains("vault docs"));
+    }
+
+    #[test]
+    fn credentials_stay_stable_between_turns_and_die_with_the_turn() {
+        let session = 910_002;
+        let first = Server::start_with(session, Arc::new(|_, _| Ok("ok".into()))).unwrap();
+        let before = env(&first);
+        drop(first);
+        assert!(call_endpoint(
+            &before[ENV_ENDPOINT],
+            session,
+            &before[ENV_TOKEN],
+            "vault_list",
+            json!({}),
+            Duration::from_secs(3),
+        )
+        .is_err());
+        let second = Server::start_with(session, Arc::new(|_, _| Ok("ok".into()))).unwrap();
+        let after = env(&second);
+        assert_eq!(before[ENV_ENDPOINT], after[ENV_ENDPOINT]);
+        assert_eq!(before[ENV_TOKEN], after[ENV_TOKEN]);
     }
 }

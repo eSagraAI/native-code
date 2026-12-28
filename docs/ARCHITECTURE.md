@@ -491,7 +491,9 @@
   adaptativo con un único frame en memoria.
 - `crates/native-code-core/src/computer_bridge.rs` expone por turno el servidor
   MCP stdio `computer-mcp` y el CLI `native-code computer …`, que reenvían al
-  proceso de la app por un socket loopback con capability efímera e incluyen
+  proceso de la app por el socket loopback estable del proceso (`TurnHub`,
+  token por sesión y puerta de turno activo; el hook de fin de turno cierra el
+  router/sesión solo si esa generación sigue siendo la dueña) e incluyen
   capturas como bloques `image`.
 - `crates/native-code-core/src/capabilities.rs` define el modelo único de
   capacidades con override: Browser, Sandbox, Vault, Email y Connectors
@@ -850,26 +852,53 @@
   literales se rechazan; la importación los mueve al Vault o omite el servidor.
 - `crates/native-code-core/src/control.rs`: prepara `TurnControl` en cada turno
   (`runtime::run_turn` → `Settings.control`, `#[serde(skip)]`): servidores MCP
-  efectivos, skills efectivas (biblioteca + proyecto/usuario/harness,
-  deduplicadas, con `disabled_skills` del Bot), catálogo compacto e
-  instrucciones compuestas (global Settings + proyecto `AGENTS.md`/`CLAUDE.md`/
-  `.cursorrules` deduplicadas + reglas del Bot). Los payloads y el staging
-  content-addressed viven en `<datos>/control/` (nunca en el repo ni en configs
-  de CLIs) y los valores resueltos viajan por variables de entorno efímeras.
+  efectivos (con `toolLoading` lazy/eager y el toggle global `lazyTools`),
+  skills efectivas (biblioteca + proyecto/usuario/harness, deduplicadas, con
+  `disabled_skills` del Bot), catálogo compacto con presupuesto total de
+  16 KiB e instrucciones compuestas (global Settings + proyecto
+  `AGENTS.md`/`CLAUDE.md`/`.cursorrules` deduplicadas + reglas del Bot). Los
+  payloads y el staging content-addressed viven en `<datos>/control/` (nunca en
+  el repo ni en configs de CLIs) y los valores resueltos viajan por variables
+  de entorno efímeras.
+- `crates/native-code-core/src/mcp_gateway.rs`: gateway MCP compacto
+  (`native-code mcp-gateway --config <datos>/control/mcp/gateway-<hash>/config.json`)
+  para harnesses sin carga nativa de tools (Pi, omp, ACP no custom, OpenCode
+  v1). Sustituye los servidores lazy por `native_code_mcp` con dos meta-tools
+  (`find_tools` / `call_tool`) y un catálogo upstream cacheado; la config solo
+  guarda nombres de variables de binding, nunca secretos. Claude y Codex usan
+  su ToolSearch/tool_search nativo; OpenCode v2 usa Code Mode (`codemode`
+  explícito por servidor). `mcp_gateway::deliver` hace
+  fallback a inyección directa si falta ejecutable, `data_dir` o falla el
+  staging. Detalle en [`MCP.md`](MCP.md).
 - Inyección por harness: Claude (`--strict-mcp-config` + `--mcp-config` +
   `--append-system-prompt`), Codex (`-c mcp_servers.*` + `developerInstructions`),
-  ACP (`mcpServers` en `session/new|load|resume` y bloque de control antepuesto
-  al prompt), OpenCode (`OPENCODE_CONFIG_CONTENT` inline con MCP, skills
-  materializadas e instructions; `serve` propio por hilo cuando hay control),
-  Pi (`pi.registerMcpServer` por extensión `-e`, `--no-skills` + `--skill`,
+  ACP (`mcpServers` en `session/new|load|resume`; el bloque de control viaja una
+  vez por sesión: en `systemPrompt {mode:"append"}` si el agente lo anuncia o
+  antepuesto al primer prompt y solo se reenvía si cambia o tras compactar),
+  OpenCode (`OPENCODE_CONFIG_CONTENT` inline con MCP, skills materializadas e
+  instructions; `serve` propio por hilo cuando hay control), Pi
+  (`pi.registerMcpServer` por extensión `-e`, `--no-skills` + `--skill`,
   `--no-context-files` + `--append-system-prompt`) y omp (plugin temporal con
   `.mcp.json`, `--no-skills` + `--skill`, `--no-rules --no-context-files`).
+- `crates/native-code-core/src/context_audit.rs` + `native-code context audit`:
+  auditoría headless de la composición de un turno (instrucciones, catálogo,
+  MCP lazy/eager, modo de entrega, memoria/alma/diario de Bot y, con `probe`,
+  esquemas MCP reales frente al coste del gateway) y del estimador
+  `context::estimate_tokens` (ASCII ~4 chars/token, con recargo por Unicode y
+  código denso).
+- Los bridges internos por turno (`interact`, `browser`, `computer`, `sandbox`,
+  `vault`, `email`, `image`, `connectors`) comparten `turn_hub::TurnHub`: un
+  listener loopback por proceso y secreto/token estables por sesión con puerta
+  de turno activo y hooks de cierre por generación. Así el entorno del turno es
+  estable entre turnos de la misma sesión (la clave del pool `parked` deja de
+  cambiar solo por puertos/tokens efímeros) sin servir llamadas sin turno.
 - Turnos `text_only` no reciben tools ni control. La documentación de detalle,
   precedencia y limitaciones está en [`MCP.md`](MCP.md) y [`SKILLS.md`](SKILLS.md).
 - `crates/native-code-gpui/src/settings/pages/mcp.rs` y
-  `pages/instructions.rs`: Settings → MCP (registro, health, formulario y
-  descubiertos compactos) y Settings → Agent instructions (global, toggle de
-  proyecto y vista previa).
+  `pages/instructions.rs`: Settings → MCP (registro, health, formulario,
+  descubiertos compactos, toggle global «Load tools on demand» y selector por
+  servidor «Tools: On demand / Always loaded») y Settings → Agent instructions
+  (global, toggle de proyecto y vista previa).
 
 ## Settings
 

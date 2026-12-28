@@ -382,11 +382,11 @@ pub fn configure_codex(
 pub fn tool_definitions() -> Vec<Value> {
     vec![json!({
         "name": "app",
-        "description": format!("Run a Native Code app action: sessions, worktrees, folders, to-dos, artifacts, legacy notes, soul, memory (including history/diff/revert), diary, habits, automations, progress notes, chat cards and (from a Bot) other Bots via bots.*. Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}"),
+        "description": "Run a Native Code app action: sessions, worktrees, folders, todos, inbox, artifacts, soul, memory (including history/diff/revert), diary, habits, automations, chat notes/cards, skills, MCP servers and (from a Bot) other Bots via bots.*. Pass the action name and its JSON input. Start with action \"help\" (or run `native-code app help`) to load the full action catalog and input fields on demand. Retry an uncertain mutation with the same requestId and identical input.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "For example memory.add or sessions.start"},
+                "action": {"type": "string", "description": "An action such as memory.add or sessions.start; use \"help\" for the full catalog"},
                 "input": {"type": "object", "description": "The action's input object"},
                 "requestId": {"type": "string", "maxLength": 128, "description": "Reuse when retrying an uncertain mutation"}
             },
@@ -412,15 +412,21 @@ fn mcp_response(request: Value) -> Option<Value> {
             let result = if request["params"]["name"].as_str() != Some("app") {
                 Err("Unknown Native Code app tool".to_string())
             } else if let Some(action) = arguments["action"].as_str() {
-                let input = match &arguments["input"] {
-                    Value::Null => json!({}),
-                    input => input.clone(),
-                };
-                let request_id = arguments["requestId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .map_or_else(super::new_id, str::to_owned);
-                call(action.to_owned(), input, request_id)
+                if action.eq_ignore_ascii_case("help") {
+                    // Served locally: reading the catalog never depends on app
+                    // reachability and keeps the tool schema compact.
+                    Ok(json!({"ok": true, "result": {"help": HELP}}))
+                } else {
+                    let input = match &arguments["input"] {
+                        Value::Null => json!({}),
+                        input => input.clone(),
+                    };
+                    let request_id = arguments["requestId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map_or_else(super::new_id, str::to_owned);
+                    call(action.to_owned(), input, request_id)
+                }
             } else {
                 Err("action is required".to_string())
             };
@@ -528,6 +534,20 @@ mod capability_tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], "app");
+        let description = tools[0]["description"].as_str().unwrap();
+        assert!(
+            description.len() < 1_200,
+            "app tool schema must stay compact"
+        );
+        assert!(description.contains("action \"help\""));
+        let help = mcp_response(json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"app","arguments":{"action":"help"}}})).unwrap();
+        assert_eq!(help["result"]["isError"], false);
+        let payload: Value =
+            serde_json::from_str(help["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(payload["result"]["help"]
+            .as_str()
+            .unwrap()
+            .contains("sessions.start"));
         let unknown = mcp_response(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"other","arguments":{}}})).unwrap();
         assert_eq!(unknown["result"]["isError"], true);
         let missing = mcp_response(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app","arguments":{}}})).unwrap();

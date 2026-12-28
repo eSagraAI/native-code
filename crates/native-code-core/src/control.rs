@@ -9,7 +9,7 @@
 //!   .cursorrules + Bot rules as before), deduplicated per harness.
 //!
 //! Nothing here writes to a CLI's user configuration or to the project.
-use crate::mcp_registry::{self, McpServerDef, ResolvedTransport};
+use crate::mcp_registry::{self, McpServerDef, ResolvedTransport, ToolLoading};
 use crate::provider::Kind;
 use crate::skills::{self, library, DiscoveredSkill};
 use sha2::{Digest, Sha256};
@@ -23,6 +23,11 @@ const MAX_INSTRUCTIONS_TOTAL: usize = 192 * 1024;
 const MAX_GLOBAL_INSTRUCTIONS: usize = 32 * 1024;
 const MAX_CATALOG_SKILLS: usize = 64;
 const MAX_CATALOG_DESCRIPTION: usize = 240;
+/// Total character budget for the skills catalog in a system prompt. If the
+/// listed skills would exceed it, descriptions shrink and then the tail is
+/// replaced by a count so the catalog cannot crowd out instructions.
+const MAX_CATALOG_CHARS: usize = 16 * 1024;
+const MIN_CATALOG_DESCRIPTION: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlPrefs {
@@ -109,6 +114,8 @@ pub struct ControlMcpServer {
     pub description: Option<String>,
     pub transport: ResolvedTransport,
     pub timeout_ms: u64,
+    /// Per-server loading preference from Settings → MCP.
+    pub tool_loading: ToolLoading,
 }
 
 impl ControlMcpServer {
@@ -118,6 +125,7 @@ impl ControlMcpServer {
             description: def.description.clone(),
             transport,
             timeout_ms: def.timeout_ms.unwrap_or(mcp_registry::DEFAULT_TIMEOUT_MS),
+            tool_loading: def.tool_loading,
         }
     }
 }
@@ -133,11 +141,19 @@ pub struct TurnControl {
     pub instructions: String,
     pub warnings: Vec<String>,
     pub data_dir: Option<PathBuf>,
+    /// Global lazy loading switch from Settings → MCP (default on). When off,
+    /// every harness receives registry servers directly, as before.
+    pub lazy_mcp: bool,
 }
 
 impl TurnControl {
     pub fn is_empty(&self) -> bool {
         self.mcp.is_empty() && self.skills.is_empty() && self.instructions.trim().is_empty()
+    }
+
+    /// Whether any active registry server wants deferred tool loading.
+    pub fn has_lazy_mcp(&self) -> bool {
+        self.lazy_mcp && self.mcp.iter().any(|server| server.tool_loading.is_lazy())
     }
 }
 
@@ -282,25 +298,53 @@ pub fn skills_catalog(skills: &[ControlSkill]) -> String {
     if skills.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
-        "## Native Code skills\nWhen a task matches one of these skills, read its SKILL.md file before acting; load only the skills you need.\n",
-    );
-    for skill in skills.iter().take(MAX_CATALOG_SKILLS) {
-        let description: String = skill
-            .description
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = limit_chars(&description, MAX_CATALOG_DESCRIPTION);
-        out.push_str(&format!(
-            "- **{}**: {} — `{}`\n",
-            skill.name, description, skill.path
-        ));
+    let header = "## Native Code skills\nWhen a task matches one of these skills, read its SKILL.md file before acting; load only the skills you need.\n";
+    let listed = skills.len().min(MAX_CATALOG_SKILLS);
+    let rows: Vec<(String, String, String)> = skills[..listed]
+        .iter()
+        .map(|skill| {
+            (
+                skill.name.clone(),
+                skill
+                    .description
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                skill.path.clone(),
+            )
+        })
+        .collect();
+    // Per-description cap chosen so all listed entries fit the total budget
+    // whenever possible; the tail is dropped with an explicit count if even a
+    // minimal description does not leave room.
+    let fixed = header.chars().count()
+        + rows
+            .iter()
+            .map(|(name, _, path)| name.chars().count() + path.chars().count() + 10)
+            .sum::<usize>();
+    let available = MAX_CATALOG_CHARS.saturating_sub(fixed);
+    let description_cap = if rows.is_empty() {
+        MAX_CATALOG_DESCRIPTION
+    } else {
+        (available / rows.len()).clamp(MIN_CATALOG_DESCRIPTION, MAX_CATALOG_DESCRIPTION)
+    };
+    let mut out = String::from(header);
+    let mut used = fixed;
+    let mut shown = 0usize;
+    for (index, (name, description, path)) in rows.iter().enumerate() {
+        let description = limit_chars(description, description_cap);
+        let line = format!("- **{name}**: {description} — `{path}`\n");
+        if used + line.chars().count() > MAX_CATALOG_CHARS && index > 0 {
+            break;
+        }
+        used += line.chars().count();
+        out.push_str(&line);
+        shown += 1;
     }
-    if skills.len() > MAX_CATALOG_SKILLS {
+    let remaining = skills.len().saturating_sub(shown);
+    if remaining > 0 {
         out.push_str(&format!(
-            "\n({} more skills exist; use / to search in Native Code.)\n",
-            skills.len() - MAX_CATALOG_SKILLS
+            "\n({remaining} more skills exist; use / to search in Native Code.)\n"
         ));
     }
     out
@@ -375,23 +419,27 @@ pub fn effective_skills(
         .collect())
 }
 
-fn active_mcp(registry_path: Option<&Path>, warnings: &mut Vec<String>) -> Vec<ControlMcpServer> {
+fn active_mcp(
+    registry_path: Option<&Path>,
+    warnings: &mut Vec<String>,
+) -> (Vec<ControlMcpServer>, bool) {
     let registry = match registry_path {
         Some(path) => match mcp_registry::load_at(path) {
             Ok(registry) => registry,
             Err(error) => {
                 warnings.push(error);
-                return Vec::new();
+                return (Vec::new(), true);
             }
         },
         None => match mcp_registry::load(None) {
             Ok(registry) => registry,
             Err(error) => {
                 warnings.push(error);
-                return Vec::new();
+                return (Vec::new(), true);
             }
         },
     };
+    let lazy_mcp = registry.lazy_tools;
     let mut servers = Vec::new();
     for def in registry.active_servers() {
         match mcp_registry::resolve_transport(&def.transport) {
@@ -401,7 +449,7 @@ fn active_mcp(registry_path: Option<&Path>, warnings: &mut Vec<String>) -> Vec<C
             Err(error) => warnings.push(format!("MCP server {} skipped: {error}", def.name)),
         }
     }
-    servers
+    (servers, lazy_mcp)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -424,7 +472,7 @@ pub fn prepare_turn_with(
         return TurnControl::default();
     }
     let mut warnings = Vec::new();
-    let mcp = active_mcp(roots.registry, &mut warnings);
+    let (mcp, lazy_mcp) = active_mcp(roots.registry, &mut warnings);
     let skills = match effective_skills(cwd, prefs, disabled_skills, roots.library) {
         Ok(skills) => skills,
         Err(error) => {
@@ -445,6 +493,7 @@ pub fn prepare_turn_with(
         instructions,
         warnings,
         data_dir: roots.data_dir.map(Path::to_path_buf),
+        lazy_mcp,
     }
 }
 
@@ -485,7 +534,7 @@ pub struct ServerBindings {
     pub headers: Vec<(String, String)>,
 }
 
-fn env_slug(name: &str) -> String {
+pub(crate) fn env_slug(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -714,7 +763,7 @@ pub fn opencode_config(
     let mut map = serde_json::Map::new();
     for server in &control.mcp {
         let bindings = bindings(server);
-        let entry = match &server.transport {
+        let mut entry = match &server.transport {
             ResolvedTransport::Stdio {
                 command,
                 args,
@@ -768,6 +817,13 @@ pub fn opencode_config(
                 entry
             }
         };
+        if v2 {
+            // OpenCode v2 Code Mode is the native deferred-tool mechanism.
+            // Make the choice explicit per server so eager servers and the
+            // global "load on demand" switch behave as configured.
+            let lazy = control.lazy_mcp && server.tool_loading.is_lazy();
+            entry["codemode"] = serde_json::Value::Bool(lazy);
+        }
         map.insert(server.name.clone(), entry);
     }
     let mut config = serde_json::Map::new();
@@ -925,7 +981,7 @@ fn control_root(data_dir: &Path) -> PathBuf {
     data_dir.join("control")
 }
 
-fn write_restricted(path: &Path, content: &[u8]) -> Result<(), String> {
+pub(crate) fn write_restricted(path: &Path, content: &[u8]) -> Result<(), String> {
     if path.exists() {
         return Ok(());
     }
@@ -1136,6 +1192,7 @@ mod tests {
                 cwd: None,
             },
             timeout_ms: mcp_registry::DEFAULT_TIMEOUT_MS,
+            tool_loading: ToolLoading::Lazy,
         }
     }
 
@@ -1148,6 +1205,7 @@ mod tests {
                 headers: vec![("Authorization".into(), "Bearer secret-literal".into())],
             },
             timeout_ms: mcp_registry::DEFAULT_TIMEOUT_MS,
+            tool_loading: ToolLoading::Lazy,
         }
     }
 
@@ -1222,6 +1280,7 @@ mod tests {
             instructions: "do the thing".into(),
             warnings: Vec::new(),
             data_dir: None,
+            lazy_mcp: false,
         };
         let acp = acp_server(&control.mcp[0]);
         assert_eq!(acp["name"], "crawl4ai");
@@ -1421,6 +1480,97 @@ mod tests {
             stage_instructions(data.path(), "pi", "hello world").unwrap(),
             text
         );
+    }
+
+    #[test]
+    fn skills_catalog_stays_within_the_total_budget() {
+        let skills: Vec<ControlSkill> = (0..80)
+            .map(|index| {
+                skill(
+                    &format!("skill-{index:02}"),
+                    &"Detailed workflow description ".repeat(20),
+                    &format!("/very/long/library/path/to/skills/skill-{index:02}/SKILL.md"),
+                )
+            })
+            .collect();
+        let catalog = skills_catalog(&skills);
+        assert!(
+            catalog.chars().count() <= MAX_CATALOG_CHARS + 200,
+            "catalog exceeded its budget: {} chars",
+            catalog.chars().count()
+        );
+        assert!(catalog.contains("more skills exist"), "{catalog}");
+        assert!(catalog.contains("skill-00"));
+        // Small catalogs keep the exact, untruncated format.
+        let small = skills_catalog(&[skill("review", "Review code", "/skills/review/SKILL.md")]);
+        assert!(small.contains("- **review**: Review code — `/skills/review/SKILL.md`"));
+    }
+
+    #[test]
+    fn opencode_v2_makes_codemode_explicit_and_respects_eager_servers() {
+        let mut lazy = server("lazy-server");
+        lazy.tool_loading = ToolLoading::Lazy;
+        let mut eager = server("eager-server");
+        eager.tool_loading = ToolLoading::Eager;
+        let mut control = TurnControl {
+            mcp: vec![lazy, eager],
+            skills: Vec::new(),
+            instructions: String::new(),
+            warnings: Vec::new(),
+            data_dir: None,
+            lazy_mcp: true,
+        };
+        let v2 = opencode_config(&control, true, None, None);
+        assert_eq!(v2["mcp"]["servers"]["lazy-server"]["codemode"], true);
+        assert_eq!(v2["mcp"]["servers"]["eager-server"]["codemode"], false);
+        // Global lazy loading off restores eager injection everywhere.
+        control.lazy_mcp = false;
+        let eager_only = opencode_config(&control, true, None, None);
+        assert_eq!(
+            eager_only["mcp"]["servers"]["lazy-server"]["codemode"],
+            false
+        );
+        // v1 never receives the v2-only codemode field.
+        let v1 = opencode_config(&control, false, None, None);
+        assert!(v1["mcp"]["lazy-server"].get("codemode").is_none());
+    }
+
+    #[test]
+    fn prepare_turn_sets_lazy_mcp_from_the_registry_switch() {
+        let data = tempfile::tempdir().unwrap();
+        let path = mcp_registry::path_for_data(data.path());
+        std::fs::write(
+            &path,
+            serde_json::to_string(&serde_json::json!({
+                "version": 1,
+                "enabled": true,
+                "lazyTools": false,
+                "servers": [{
+                    "name": "local",
+                    "enabled": true,
+                    "toolLoading": "lazy",
+                    "transport": {"type": "stdio", "command": "docker", "args": ["run"]}
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let control = prepare_turn_with(
+            Kind::Pi,
+            &data.path().to_string_lossy(),
+            &[],
+            &ControlPrefs::default(),
+            ControlRoots {
+                registry: Some(&path),
+                library: None,
+                data_dir: Some(data.path()),
+            },
+            false,
+        );
+        assert!(!control.lazy_mcp);
+        assert_eq!(control.mcp.len(), 1);
+        assert!(control.mcp[0].tool_loading.is_lazy());
+        assert!(!control.has_lazy_mcp());
     }
 
     #[test]

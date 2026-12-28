@@ -56,6 +56,29 @@ impl McpTransport {
     }
 }
 
+/// How a registry server's tools reach harnesses without native tool search:
+/// lazily through the Native Code MCP gateway (default) or eagerly injected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolLoading {
+    #[default]
+    Lazy,
+    Eager,
+}
+
+impl ToolLoading {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Lazy => "lazy",
+            Self::Eager => "eager",
+        }
+    }
+
+    pub fn is_lazy(&self) -> bool {
+        matches!(self, Self::Lazy)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct McpServerDef {
@@ -66,6 +89,9 @@ pub struct McpServerDef {
     pub transport: McpTransport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Per-server override for harnesses without native ToolSearch.
+    #[serde(skip_serializing_if = "ToolLoading::is_lazy")]
+    pub tool_loading: ToolLoading,
 }
 
 impl Default for McpServerDef {
@@ -81,6 +107,7 @@ impl Default for McpServerDef {
                 cwd: None,
             },
             timeout_ms: None,
+            tool_loading: ToolLoading::Lazy,
         }
     }
 }
@@ -321,6 +348,10 @@ fn validate_transport(transport: McpTransport) -> Result<McpTransport, String> {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct McpRegistry {
@@ -328,6 +359,10 @@ pub struct McpRegistry {
     pub version: u32,
     /// Global switch shown at the top of Settings -> MCP.
     pub enabled: bool,
+    /// Defer lazy registry servers behind the compact gateway on harnesses
+    /// without native ToolSearch. Turning it off restores eager injection.
+    #[serde(default = "default_true")]
+    pub lazy_tools: bool,
     pub servers: Vec<McpServerDef>,
 }
 
@@ -337,6 +372,7 @@ impl Default for McpRegistry {
             format: FORMAT.into(),
             version: VERSION,
             enabled: true,
+            lazy_tools: true,
             servers: Vec::new(),
         }
     }
@@ -820,6 +856,7 @@ pub fn from_raw(raw: &McpRawServer) -> Result<McpServerDef, String> {
                     headers,
                 },
                 timeout_ms: None,
+                tool_loading: ToolLoading::Lazy,
             }
             .normalize();
         }
@@ -859,6 +896,7 @@ pub fn from_raw(raw: &McpRawServer) -> Result<McpServerDef, String> {
                     cwd,
                 },
                 timeout_ms: None,
+                tool_loading: ToolLoading::Lazy,
             }
             .normalize();
         }
@@ -878,6 +916,7 @@ pub fn from_raw(raw: &McpRawServer) -> Result<McpServerDef, String> {
                 headers,
             },
             timeout_ms: None,
+            tool_loading: ToolLoading::Lazy,
         }
         .normalize();
     }
@@ -896,6 +935,7 @@ pub fn from_raw(raw: &McpRawServer) -> Result<McpServerDef, String> {
                 cwd,
             },
             timeout_ms: None,
+            tool_loading: ToolLoading::Lazy,
         }
         .normalize();
     }
@@ -1009,14 +1049,59 @@ fn initialize_params() -> Value {
 
 fn handshake(transport: &ResolvedTransport, timeout: Duration) -> Result<usize, String> {
     let timeout = timeout.min(Duration::from_secs(30));
+    fetch_tools(transport, timeout).map(|tools| tools.len())
+}
+
+/// Fetches one MCP server's full `tools/list` definitions (bounded session).
+pub fn fetch_tools(transport: &ResolvedTransport, timeout: Duration) -> Result<Vec<Value>, String> {
+    let timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(600));
+    let result = rpc(transport, timeout, Rpc::ListTools)?;
+    result["tools"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "tools/list reply has no tools array".into())
+}
+
+/// Calls one MCP tool over a bounded session and returns its `result` object
+/// (`content`, `isError`, ...). Transport or JSON-RPC errors are `Err`.
+pub fn call_tool(
+    transport: &ResolvedTransport,
+    tool: &str,
+    arguments: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(600));
+    rpc(transport, timeout, Rpc::CallTool { tool, arguments })
+}
+
+enum Rpc<'a> {
+    ListTools,
+    CallTool { tool: &'a str, arguments: &'a Value },
+}
+
+impl Rpc<'_> {
+    fn frame(&self) -> Value {
+        match self {
+            Self::ListTools => json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+            Self::CallTool { tool, arguments } => json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "method":"tools/call",
+                "params":{"name": tool, "arguments": arguments}
+            }),
+        }
+    }
+}
+
+fn rpc(transport: &ResolvedTransport, timeout: Duration, call: Rpc<'_>) -> Result<Value, String> {
     match transport {
         ResolvedTransport::Stdio {
             command,
             args,
             env,
             cwd,
-        } => handshake_stdio(command, args, env, cwd.as_deref(), timeout),
-        ResolvedTransport::Http { url, headers } => handshake_http(url, headers, timeout),
+        } => rpc_stdio(command, args, env, cwd.as_deref(), timeout, &call),
+        ResolvedTransport::Http { url, headers } => rpc_http(url, headers, timeout, &call),
     }
 }
 
@@ -1029,23 +1114,14 @@ fn error_text(response: &Value) -> String {
     }
 }
 
-fn tools_count(response: &Value) -> Result<usize, String> {
-    if !response["error"].is_null() {
-        return Err(error_text(response));
-    }
-    response["result"]["tools"]
-        .as_array()
-        .map(Vec::len)
-        .ok_or_else(|| "tools/list reply has no tools array".into())
-}
-
-fn handshake_stdio(
+fn rpc_stdio(
     command: &str,
     args: &[String],
     env: &[(String, String)],
     cwd: Option<&str>,
     timeout: Duration,
-) -> Result<usize, String> {
+    call: &Rpc<'_>,
+) -> Result<Value, String> {
     use std::sync::mpsc;
     let mut child = Command::new(command);
     child
@@ -1090,7 +1166,7 @@ fn handshake_stdio(
         });
     }
     let deadline = Instant::now() + timeout;
-    let result = (|| -> Result<usize, String> {
+    let result = (|| -> Result<Value, String> {
         let mut stdin = stdin;
         let mut send = |value: Value| -> Result<(), String> {
             let mut line = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
@@ -1100,13 +1176,12 @@ fn handshake_stdio(
                 .and_then(|()| stdin.flush())
                 .map_err(|e| format!("MCP server closed stdin: {e}"))
         };
-        let mut next_id = 1u64;
         let wait =
             |id: u64, receive: &mpsc::Receiver<Result<Value, String>>| -> Result<Value, String> {
                 loop {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
-                        return Err("MCP handshake timed out".into());
+                        return Err("MCP request timed out".into());
                     }
                     match receive.recv_timeout(remaining) {
                         Ok(Ok(value)) => {
@@ -1116,7 +1191,7 @@ fn handshake_stdio(
                         }
                         Ok(Err(error)) => return Err(error),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            return Err("MCP handshake timed out".into());
+                            return Err("MCP request timed out".into());
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
                             return Err("MCP server exited before replying".into());
@@ -1124,18 +1199,21 @@ fn handshake_stdio(
                     }
                 }
             };
-        send(
-            json!({"jsonrpc":"2.0","id":next_id,"method":"initialize","params":initialize_params()}),
-        )?;
-        let init = wait(next_id, &receive)?;
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":initialize_params()}))?;
+        let init = wait(1, &receive)?;
         if !init["error"].is_null() {
             return Err(error_text(&init));
         }
         send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        next_id += 1;
-        send(json!({"jsonrpc":"2.0","id":next_id,"method":"tools/list","params":{}}))?;
-        let tools = wait(next_id, &receive)?;
-        tools_count(&tools)
+        send(call.frame())?;
+        let response = wait(2, &receive)?;
+        if !response["error"].is_null() {
+            return Err(error_text(&response));
+        }
+        if response["result"].is_null() {
+            return Err("MCP request returned no result".into());
+        }
+        Ok(response["result"].clone())
     })();
     let _ = child.kill();
     let _ = child.wait();
@@ -1235,11 +1313,12 @@ fn http_request(
     Ok((value, session))
 }
 
-fn handshake_http(
+fn rpc_http(
     url: &str,
     headers: &[(String, String)],
     timeout: Duration,
-) -> Result<usize, String> {
+    call: &Rpc<'_>,
+) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(timeout.min(Duration::from_secs(10)))
         .build();
@@ -1272,15 +1351,21 @@ fn handshake_http(
             return Err(error);
         }
     }
-    let (tools, _) = http_request(
+    let (response, _) = http_request(
         &agent,
         url,
         headers,
         session.as_deref(),
-        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        &call.frame(),
         timeout,
     )?;
-    tools_count(&tools)
+    if !response["error"].is_null() {
+        return Err(error_text(&response));
+    }
+    if response["result"].is_null() {
+        return Err("MCP HTTP request returned no result".into());
+    }
+    Ok(response["result"].clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,6 +1399,7 @@ pub fn public_json(def: &McpServerDef) -> Value {
         "description": def.description,
         "transport": def.transport.id(),
         "timeoutMs": def.timeout_ms,
+        "toolLoading": def.tool_loading.id(),
         "vaultRefs": def.vault_references(),
         "envKeys": env_keys,
         "headerKeys": header_keys,
@@ -1333,6 +1419,8 @@ pub fn public_json(def: &McpServerDef) -> Value {
 pub fn registry_json(registry: &McpRegistry) -> Value {
     json!({
         "enabled": registry.enabled,
+        "version": registry.version,
+        "lazyTools": registry.lazy_tools,
         "servers": registry.servers.iter().map(public_json).collect::<Vec<_>>(),
     })
 }
@@ -1515,6 +1603,7 @@ mod tests {
                 cwd: None,
             },
             timeout_ms: Some(5_000),
+            tool_loading: ToolLoading::Lazy,
         }
     }
 
@@ -1808,6 +1897,7 @@ mod tests {
                 cwd: None,
             },
             timeout_ms: Some(10_000),
+            tool_loading: ToolLoading::Lazy,
         }
         .normalize()
         .unwrap();
@@ -1885,9 +1975,61 @@ mod tests {
                 headers: BTreeMap::from([("Authorization".into(), "Bearer test-token".into())]),
             },
             timeout_ms: Some(5_000),
+            tool_loading: ToolLoading::Lazy,
         };
         let health = test_server(&def);
         assert!(health.ok, "handshake failed: {:?}", health.error);
         assert_eq!(health.tools, 2);
+    }
+
+    #[test]
+    fn tool_loading_and_lazy_switch_keep_version_one_files_backward_compatible() {
+        let legacy: McpRegistry = serde_json::from_value(json!({
+            "version": 1,
+            "enabled": true,
+            "servers": [{
+                "name": "old",
+                "enabled": true,
+                "transport": {"type": "http", "url": "http://127.0.0.1:1/mcp"}
+            }]
+        }))
+        .unwrap();
+        assert!(legacy.lazy_tools, "missing lazyTools defaults to on");
+        assert_eq!(legacy.servers[0].tool_loading, ToolLoading::Lazy);
+        let validated = legacy.validate().unwrap();
+        assert_eq!(validated.version, VERSION);
+        assert_eq!(public_json(&validated.servers[0])["toolLoading"], "lazy");
+        assert_eq!(registry_json(&validated)["lazyTools"], true);
+        // Future registry versions are still rejected.
+        let future: McpRegistry =
+            serde_json::from_value(json!({"version": VERSION + 1, "servers": []})).unwrap();
+        assert!(future.validate().is_err());
+        // Eager override and global off round-trip without bumping VERSION.
+        let mut registry = McpRegistry {
+            lazy_tools: false,
+            ..Default::default()
+        };
+        let mut eager = stdio("eager", "docker");
+        eager.tool_loading = ToolLoading::Eager;
+        registry.add(eager).unwrap();
+        let encoded = serde_json::to_string(&registry).unwrap();
+        assert!(encoded.contains("\"toolLoading\":\"eager\""));
+        assert!(encoded.contains("\"lazyTools\":false"));
+        let decoded: McpRegistry = serde_json::from_str(&encoded).unwrap();
+        assert!(!decoded.lazy_tools);
+        assert_eq!(decoded.servers[0].tool_loading, ToolLoading::Eager);
+        let parsed = parse_server_input(
+            &json!({
+                "server": {
+                    "name": "eager-http",
+                    "enabled": true,
+                    "toolLoading": "eager",
+                    "transport": {"type": "http", "url": "http://127.0.0.1:1/mcp"}
+                }
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(parsed.tool_loading, ToolLoading::Eager);
     }
 }

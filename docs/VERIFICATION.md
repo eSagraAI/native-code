@@ -14,7 +14,95 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-27**.
+Última actualización: **2026-12-28**.
+
+## Contexto, memoria y tokens: gateway MCP perezoso, ACP sin repetición, memoria y bridges (2026-12-28)
+
+Rama `nc/context-memory-token-savings-20261227` sobre `dev` (`29437a9`),
+Windows 11 x64. Todo el trabajo Rust se compiló con target temporal
+(`%TEMP%\nc-check-target`) para no bloquear ni reconstruir `native-dev` ni tocar
+la app abierta. No se llamó a proveedores reales ni se publicó release.
+
+### Baseline medido (datos reales de `%LOCALAPPDATA%\Native Code Development`)
+
+- **Registro MCP**: 8 servidores activos. `initialize` + `tools/list` reales
+  (script Node local, sin claves en logs) sobre 7 servidores (xstar-drive omitido
+  por referencia `vault:`): **270 tools, 214 447 chars ≈ 53 612 tokens** con el
+  estimador anterior `chars/4`. xstar-drive añade ~19 tools según la caché de
+  salud, sin chars medidos (límite declarado).
+- **Bridges internos** (10 bridges, `tools/list` real del binario existente):
+  **93 tools, 81 526 chars ≈ 20 382 tokens**; `app-mcp` por sí solo:
+  14 322 chars ≈ 3 581 tokens, casi todo `HELP` dentro de la descripción.
+- **Instrucciones ACP**: el bloque `<native_code_control>` (12 714 chars en este
+  repo para Cursor, sin gateway) se anteponía a **cada** `session/prompt`.
+- **Memoria real de Bot** (`9c972c70…`): `MEMORY.md` 13 053 chars / 26 entradas,
+  con una pareja duplicada exacta de 253 chars y 1 línea tachada; `fc483576…`:
+  6 344 chars, similitud máxima 0,701 (< 0,85). `SOUL.md` reales: 80 chars.
+  `DIARY.md` `fc483576…`: 1 582 chars en contexto.
+- **Prompt de Operator**: 1 159 chars de plantilla aprox. (medido con el mismo
+  CLI de ejemplo), antepuesto a **cada** mensaje de usuario.
+
+### Después (misma metodología sobre el binario debug construido en target temporal)
+
+`native-code.exe context audit` + `mcp-gateway --config <vacío>` +
+`app-mcp tools/list` reales (sin proveedores ni servidores MCP remotos):
+
+| Componente | Antes | Después | Diferencia |
+| --- | --- | --- | --- |
+| Registro MCP en Pi/omp/ACP/OpenCode v1 (7 servidores medidos) | 214 447 chars / 53 612 tok (`chars/4`) | Gateway: 2 meta-tools, **1 172 chars** (~293 tok) + nota 506 chars (~127 tok) [+ 163 chars init ~41 tok] | **−212 606 chars / ~−53 150 tok por turno** (~99,1 % del esquema medido); xstar-drive no medido |
+| Claude / Codex / OpenCode v2 | inyección directa | igual (ToolSearch/tool_search/Code Mode nativos) | sin cambio de mecanismo; sin regresión |
+| Tool MCP `app` (Bots/Operator) | 14 322 chars (~3 581 tok) | **935 chars** (~234 tok `chars/4`, 238 est. nuevo) | **−13 387 chars / ~−3 347 tok** (~93,5 %) |
+| Bloque de control ACP | 12 714 chars (~3 179 tok) en cada prompt | 1 vez por sesión (o `systemPrompt`); se reenvía solo si cambia o tras compactar | **~3 179 tok por prompt posterior** (estimación `chars/4`); en 10 turnos ≈ 28,6k tok menos en historial |
+| `MEMORY.md` Bot `9c972c70…` | 13 053 chars / 3 312 tok | 12 799 chars / 3 247 tok | −254 chars / −65 tok por turno (−2,0 %) |
+| `MEMORY.md` Bot `fc483576…` | 6 344 chars / 1 618 tok | igual | 0 (sin duplicados ≥ 0,85) |
+| Alma real | 80 chars | 80 chars | 0 (tope 12 000 chars solo actúa en almas grandes; test sintético) |
+| Catálogo de skills real | 22 skills / 6 647 chars | igual (presupuesto 16 KiB; test sintético con 80 skills queda ≤ 16 KiB + aviso) | 0 en el caso real; acota el peor caso |
+| Prompt Operator | 1 159 chars aprox. en cada mensaje | 728 chars aprox. en capa de control (system prompt/instrucciones preparadas) | −431 chars por plantilla y deja de repetirse en el historial de mensajes |
+| Bridges (`interact`, `sandbox`, `vault`, `email`, `image`, `connectors`, `computer`) | puerto/token efímeros por turno | `TurnHub`: listener por proceso + token estable por sesión + puerta de turno + hook por generación | tests de token estable y rechazo tras drop en los 7; el entorno deja de invalidar `parked::key` por puerto/token |
+
+Mediciones crudas del script temporal (no versionado) disponibles en la sesión;
+el estimador nuevo es `context::estimate_tokens` (ASCII = 4 chars/token, con
+recargo para Unicode y código denso; no sustituye al tokenizer del proveedor).
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `cargo check --locked --all-targets --profile native-dev` (target temporal) | **OK** |
+| Tests dirigidos core (`--lib -- --test-threads=1`: context_audit, mcp_gateway, mcp_registry, control, bot memoria/rotación/bridge, turn_hub, los 7 bridges, provider acp/pi/opencode/control) | **OK — 135 passed, 0 failed** |
+| `cargo test -p native-code-core --lib -- --test-threads=1` (suite core completa, ejecutada antes de los últimos retoques menores) | **1 420 passed, 2 failed, 6 ignored** — los 2 fallos son `computer::integration_tests::real_driver_*` por el driver Cua real (`tool 'hover' has no reviewed risk classification`), ajenos a estos cambios |
+| Tests dirigidos GPUI (`mcp_page_shows_registry_health_form_and_compact_cli_discovery`, `legacy_thread_notes_never_reach_the_turn_prompt_and_stay_in_storage`) | **2 passed, 0 failed** |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones de higiene** |
+| `npm run check:fast` | **OK — 23 passed, 2 skipped (25)** |
+| Smoke real con binario debug en target temporal | `context audit` contra registro real y 2 Bots reales; `mcp-gateway tools/list` (2 meta-tools, 1 172 chars); `app-mcp tools/list` (1 tool, 935 chars) |
+
+### Límites y riesgos declarados
+
+- No se ejecutaron turnos reales de Claude/Codex/ACP/OpenCode/Pi/omp contra
+  proveedores: los ahorros son de composición/registro/auditoría, no de factura
+  del proveedor. La deferral nativa de Claude/Codex/OpenCode v2 depende de la
+  versión del harness y del modelo; no se añadió gateway ahí.
+- `mcp_gateway` se validó extremo a extremo con servidores MCP falsos por stdio
+  (búsqueda, esquema, invocación, ambigüedad, `isError`, credenciales) y el
+  transporte subyacente con fakes HTTP/stdio; no se ejercitaron los 8 servidores
+  reales del usuario a través del gateway en esta sesión. Cada `call_tool` stdio
+  abre una sesión MCP nueva (sin pool de procesos upstream); el catálogo de
+  `find_tools` se cachea 5 min (éxitos) / 30 s (errores) por proceso gateway.
+- `context audit --probe` no puede resolver referencias `vault:` fuera de la app
+  (las lista en `unresolvedServers` y, sin `probe`, las contabiliza con
+  transporte placeholder). El estimador de tokens es heurístico.
+- ACP sin `sessionCapabilities.systemPrompt`: el bloque se envía en el primer
+  prompt de cada proceso/sesión y cuando cambia; si un agente compacta su
+  historial internamente sin señal ACP de compactación, podría perder el bloque
+  hasta el siguiente proceso (Grok sí resetea al compactar).
+- `TurnHub` conserva el secreto estable de cada sesión en memoria del proceso
+  (necesario para no romper la caché/pool); el mapa de sesiones crece con los
+  ids de sesión usados, igual que el hub del navegador.
+- Los dos fallos de la suite core completa corresponden al entorno del driver
+  Cua real (`hover` sin clasificación de riesgo en el manifiesto), no a este
+  cambio; no se tocaron.
 
 ## Marketplace unificado: Apps, Skills y Plantillas (2026-12-27)
 

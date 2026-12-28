@@ -123,7 +123,7 @@ ComputerService (crates/native-code-core/src/computer/)
   │  estado, doctor, instalación gestionada, screenshots, stream de preview
   ├── McpClient stdio ──► cua-driver mcp --direct  (runtime privado, stdio)
   │                         UIA · PostMessage · overlay · capturas · manifests
-  └── computer_bridge (loopback + token efímero por turno)
+  └── computer_bridge (loopback del proceso + token estable por sesión, puerta de turno activo)
         ├── MCP stdio `native-code computer-mcp` (Claude/Codex/ACP)
         └── CLI `native-code computer …` (OMP/Pi/OpenCode/resumed ACP)
 ```
@@ -370,7 +370,10 @@ muere al terminar el turno (`computer_bridge.rs`).
   driver, `deliveryMode:"foreground"`, `foregroundFallback`, `scope:"desktop"`,
   `computer_move_cursor scope=desktop` y `computer_focus`. Desactivarlo habilita
   explícitamente el fallback foreground, bring-to-front y el input de escritorio.
-- El puente por turno usa token derivado de sesión y socket loopback; las tools
+- El puente usa `TurnHub` (un listener loopback por proceso, token estable
+  derivado de sesión y puerta de turno activo; el hook de cierre de cada
+  generación llama a `session_ended`/`router.end` solo si sigue siendo dueña
+  del turno). Las tools
   de un hilo no pueden actuar sobre la sesión de otro. `run_script` está
   deshabilitado en el driver y no se expone ninguna tool de portapapeles,
   configuración, historial o grabación.
