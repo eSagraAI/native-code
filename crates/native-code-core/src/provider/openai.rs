@@ -759,6 +759,19 @@ mod tests {
     }
 
     #[test]
+    fn history_is_kept_when_the_base_prompt_uses_more_than_half_the_limit() {
+        let system = json!({"role": "system", "content": "s".repeat(300_000)});
+        let user = json!({"role": "user", "content": "now"});
+        let recent = json!({"role": "assistant", "content": "recent"});
+        let body = build_body("Mock", "mock-model", system, user, &[recent]).unwrap();
+        assert!(body.len() <= REQUEST_BODY_LIMIT);
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["content"], "recent");
+    }
+
+    #[test]
     fn tool_call_responses_fail_with_a_clear_error_and_cancel_stops_the_turn() {
         let body =
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\"}]}}]}\n\n";

@@ -334,6 +334,7 @@ fn clean_header_value(name: &str, value: &str) -> Result<(), String> {
 /// JSON `headers` map. Validation still runs through [`Engine::validate`].
 pub fn parse_header_pairs(raw: &str) -> Result<BTreeMap<String, String>, String> {
     let mut headers = BTreeMap::new();
+    let mut seen = HashSet::new();
     for entry in raw.split(';') {
         let entry = entry.trim();
         if entry.is_empty() {
@@ -342,7 +343,11 @@ pub fn parse_header_pairs(raw: &str) -> Result<BTreeMap<String, String>, String>
         let (name, value) = entry
             .split_once('=')
             .ok_or("Header entries must be Name=value pairs separated by ';'.")?;
-        headers.insert(name.trim().to_owned(), value.trim().to_owned());
+        let name = name.trim();
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!("Duplicate HTTP header {name}."));
+        }
+        headers.insert(name.to_owned(), value.trim().to_owned());
     }
     Ok(headers)
 }
@@ -1298,6 +1303,10 @@ mod tests {
             "X-CE-Free-Only=true; X-CE-Pin-Offer=offer-42; X-Key=vault:secret"
         );
         assert!(parse_header_pairs("missing-separator").is_err());
+        assert!(parse_header_pairs("X-Trace=one; X-Trace=two")
+            .unwrap_err()
+            .contains("Duplicate HTTP header X-Trace"));
+        assert!(parse_header_pairs("X-Trace=one; x-trace=two").is_err());
 
         // Files written before headers existed keep loading without the field.
         let old: Engine = serde_json::from_str(
