@@ -338,18 +338,19 @@ pub fn filter_skills(
 
 fn sort_catalog_refs(skills: &mut [&CatalogSkill], sort: SkillSort) {
     match sort {
-        SkillSort::Default => skills.sort_by(|a, b| {
-            collection_rank(&a.collection)
-                .cmp(&collection_rank(&b.collection))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
+        SkillSort::Default => skills.sort_by_cached_key(|skill| {
+            (
+                collection_rank(&skill.collection),
+                skill.name.to_lowercase(),
+                skill.id.clone(),
+            )
         }),
-        SkillSort::Name => skills.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| collection_rank(&a.collection).cmp(&collection_rank(&b.collection)))
-                .then_with(|| a.id.cmp(&b.id))
+        SkillSort::Name => skills.sort_by_cached_key(|skill| {
+            (
+                skill.name.to_lowercase(),
+                collection_rank(&skill.collection),
+                skill.id.clone(),
+            )
         }),
     }
 }
