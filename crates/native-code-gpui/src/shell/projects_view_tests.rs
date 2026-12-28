@@ -5,6 +5,7 @@ use gpui::{TestAppContext, VisualTestContext};
 
 fn bind(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        cx.set_reduce_motion(true);
         crate::shell::bind_keys(cx);
         crate::input::bind(cx);
         crate::popover::bind(cx);
@@ -168,9 +169,18 @@ fn projects_view_filters_search_empty_state_menu_and_new_thread(cx: &mut TestApp
     assert!(visual.debug_bounds("project-thread-1").is_some());
     assert!(visual.debug_bounds("project-thread-2").is_none());
 
-    let all = visual.debug_bounds("projects-filter-all").unwrap();
-    visual.simulate_click(all.center(), Default::default());
-    visual.run_until_parked();
+    // Escape undoes the filter first, and only then leaves the page.
+    press_key(visual, "escape");
+    assert!(visual.debug_bounds("project-thread-1").is_none());
+    assert!(visual.debug_bounds("project-thread-2").is_some());
+    window
+        .read_with(visual, |shell, _| {
+            assert_eq!(
+                shell.active_app_view,
+                Some(crate::workspace::AppView::Projects)
+            );
+        })
+        .unwrap();
 
     // Search narrows by branch/model/snippet; no match shows an empty state.
     window
@@ -248,7 +258,7 @@ fn projects_view_filters_search_empty_state_menu_and_new_thread(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn projects_view_collapses_projects_and_uses_one_column_when_narrow(cx: &mut TestAppContext) {
+fn projects_view_collapses_projects_and_keeps_one_column(cx: &mut TestAppContext) {
     bind(cx);
     let (window, _, b) = window(cx);
     window
@@ -262,8 +272,7 @@ fn projects_view_collapses_projects_and_uses_one_column_when_narrow(cx: &mut Tes
 
     // Narrow window: project cards stack in one column.
     visual.simulate_resize(gpui::size(px(900.), px(700.)));
-    visual.run_until_parked();
-    visual.refresh().unwrap();
+    settle(visual);
     let first = visual
         .debug_bounds("project-card-/work/native-code")
         .unwrap();
@@ -273,17 +282,18 @@ fn projects_view_collapses_projects_and_uses_one_column_when_narrow(cx: &mut Tes
     assert!((first.left() - second.left()).abs() <= px(1.));
     assert!(first.bottom() <= second.top() || second.bottom() <= first.top());
 
-    // Wide window: cards share the horizontal row.
+    // A wide window keeps one reading column: projects with threads never
+    // sit side by side with different heights.
     visual.simulate_resize(gpui::size(px(1500.), px(900.)));
-    visual.run_until_parked();
-    visual.refresh().unwrap();
+    settle(visual);
     let first = visual
         .debug_bounds("project-card-/work/native-code")
         .unwrap();
     let second = visual
         .debug_bounds("project-card-/work/another-project")
         .unwrap();
-    assert!((first.left() - second.left()).abs() > px(50.));
+    assert_eq!(first.left(), second.left());
+    assert_eq!(first.right(), second.right());
 
     // Collapsing a project hides its threads and persists the choice.
     let toggle = visual
@@ -319,6 +329,9 @@ fn projects_view_collapses_projects_and_uses_one_column_when_narrow(cx: &mut Tes
 }
 
 fn settle(visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| window.simulate_next_frame(cx));
     visual.run_until_parked();
     visual.refresh().unwrap();
 }
