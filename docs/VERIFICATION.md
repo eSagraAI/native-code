@@ -16,6 +16,74 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-28**.
 
+## Projects & threads rediseñado (2026-12-28)
+
+Rama `nc/native-6289630738730968-1798457037247` sobre `dev` (`6754a57`), Windows 11 x64.
+Compilado con un target temporal, sin reconstruir `native-dev` ni tocar la app
+abierta. La app real se ejecutó en una instancia aislada (datos, perfil y
+escritorio Win32 propios) con proyectos e hilos de prueba, antes y después del
+cambio, con los mismos datos, tamaños y pasos.
+
+### Cambios verificados
+
+- Una columna de proyectos, proyectos sin hilos activos agrupados aparte y
+  archivados tras un botón; comprobado en oscuro y claro a 860, 1400 y 1700 px,
+  con la barra lateral abierta y cerrada.
+- Teclado en la app real: flechas desde la búsqueda, anillo de foco, acciones
+  de la fila enfocada y `Esc`. Antes, `Esc` con texto en la búsqueda cerraba la
+  página (reproducido en el binario base); ahora la limpia.
+- Un hilo que espera aprobación aparece como `Needs input`; antes, `Running`.
+- Los tests nuevos cubren alineación y tamaños a 520, 860, 1200 y 1700 px,
+  plegar y desplegar, filas construidas, búsqueda dentro de proyectos plegados,
+  teclado entre proyectos, `/` con Mayús y archivar/restaurar desde la fila.
+
+### Rendimiento
+
+40 proyectos y unos 2000 hilos, binario `native-dev` sin optimizar, media de
+dos pasadas alternadas. CPU del proceso, memoria privada:
+
+| Paso | Antes | Después |
+| --- | --- | --- |
+| Abrir la página (2,5 s) | 3 547 ms | 2 625 ms |
+| 5 s quieta, con la animación de prueba activa | 5 711 ms | 3 156 ms |
+| 120 pasos de rueda abajo y 120 arriba | 10 016 ms | 8 227 ms |
+| Cuatro cambios de ancho | 8 664 ms | 1 453 ms |
+| Memoria con la página abierta | 537 MB | 223 MB |
+
+Parte de la mejora viene de enseñar 6 hilos por proyecto y no todos de entrada;
+con un proyecto desplegado, las filas lejanas tampoco se construyen (test con
+600 hilos).
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| Tests dirigidos `projects_threads::tests` (14) y `shell::projects_view_tests` (10), `--test-threads=1` | **OK — 24 passed, 0 failed** |
+| Suite GPUI completa en 6 procesos, `--test-threads=1` | **1 363 passed, 7 failed** (ver abajo) |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** |
+| `npm run check:fast` | **OK — 23 passed, 2 skipped (25)** |
+
+De los 7 fallos, `the_environment_menu_binds_a_sandbox_to_the_thread` pasa al
+repetirlo a solas. Los otros 6 fallan igual, en la misma línea, en `dev`
+(`6754a57`) compilado aparte sin estos cambios, y no se han tocado:
+`bot_chat_turns_send_their_images_as_native_blocks`,
+`settings_replace_native_rail_and_tabs_and_return_to_the_same_session`,
+`focused_new_button_starts_a_blank_thread_in_the_current_project`,
+`a_login_shell_runs_and_its_output_reaches_the_grid`,
+`a_failed_job_stands_out_once_and_routine_ones_join_the_phase` y
+`banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`.
+
+### Límites
+
+- El atajo `/` y el resto de combinaciones con modificadores se probaron en
+  tests, no con pulsaciones reales: la instancia aislada recibe mensajes de
+  ventana sin estado de modificadores.
+- `reduce_motion` se comprobó en tests y por código, no con la opción del
+  sistema activada.
+
 ## Motores OpenAI con cabeceras y multiturno; onboarding con custom y free tiers (2026-12-28)
 
 Rama `nc/native-2492092511783375-1798447409072` sobre `dev` (`93296ff`),

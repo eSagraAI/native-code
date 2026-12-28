@@ -108,6 +108,17 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Projects & threads rediseñado** ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
+  una sola columna de proyectos en lugar de dos tarjetas de alturas distintas
+  con huecos. La cabecera dice en una frase qué está pasando, los filtros pasan
+  a un control segmentado con contadores y la búsqueda resalta lo encontrado.
+  Cada hilo es una fila con título, última respuesta, modelo, rama y hora;
+  al pasar el ratón o enfocarla aparecen archivar/restaurar y el menú. Los
+  proyectos sin hilos activos se agrupan aparte y los archivados se abren desde
+  un botón, sin avisos repetidos. Los proyectos largos enseñan los primeros
+  hilos y `Show N more`. Teclado: `/` o `Ctrl+F` para buscar, flechas, Inicio y
+  Fin entre hilos, `Esc` limpia la búsqueda y el filtro. Solo se construyen las
+  filas cercanas a la pantalla.
 - **Memoria y contexto de Bots** ([`docs/BOTS.md`](docs/BOTS.md)):
   `memory::within_budget` colapsa duplicados cercanos vivos (Jaccard ≥ 0,85;
   gana una copia fijada frente a una sin fijar y, entre iguales, la más
@@ -132,6 +143,9 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Projects & threads**: un hilo que espera una aprobación aparece como
+  `Needs input` y no como `Running`, y `Esc` en la búsqueda la limpia en vez de
+  cerrar la página.
 - Los puertos y tokens de `interact`, `computer`, `sandbox`, `vault`, `email`,
   `image` y `connectors` ya no cambian en cada turno, evitando invalidar la
   clave del pool `parked` y la caché de prompt de procesos reutilizados.

@@ -363,27 +363,39 @@
 - **Destino Projects & threads** (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/app_views.rs::open_projects`, `shell/icon_rail.rs`,
   `shell/project_rail.rs`, `shell/projects_view_tests.rs`):
-  `AppView::Projects` es una página completa con búsqueda local en píldora y
-  filtros **All / Running / With changes / Archived** con contadores, botones
-  `Open project` (fantasma) y `New thread` (primario), tarjetas por proyecto
-  (`unified_project_order`) con tile de icono/logo de 28 px, ruta monoespaciada truncada
-  con tooltip (sin prefijo verbatim de Windows), contador, chips de resumen
-  (`running`/`changed`/`archived`) y rejilla responsive (dos columnas con
-  reparto equilibrado en ancho, apilada en estrecho). Cada hilo muestra mark de
-  estado (spinner en running salvo `reduce_motion`), título 14,5 px semibold,
-  chips de estado (`Running`, `Needs input`, `Error`, `Idle`),
-  `Changed`/`Archived`, chip-enlace de PR/issue, rama con tooltip, snippet,
-  meta compacta con modelo/effort/hora relativa, separadores finos, acciones
-  `…` al hover y anillo de foco interior (`view_focus_ring`, para no teñir
-  superficies translúcidas). Los estados vacíos tienen icono y CTA real (sin
-  proyectos, sin hilos, proyecto solo con archivados, sin resultados, sin
-  archivados, nada corriendo, sin cambios) y el primer frame sin snapshot
-  muestra un skeleton.
+  `AppView::Projects` es una página completa con una sola columna de lectura.
+  La cabecera lleva el título, una frase con lo que está pasando (`headline`:
+  hilos esperando, en marcha y total), `Open project` y `New thread`, un
+  control segmentado **All / Running / Changes / Archived** con contadores (se
+  ocultan a cero) y la búsqueda. Cada proyecto con hilos es una sección
+  (`section`): logo de 40 px, nombre, número de hilos, ruta como rastro corto
+  (`project_trail`, `~ › Workspace › Apps`; la ruta completa va en el tooltip),
+  resumen en texto (`waiting`/`running`/`changed`), un botón de archivados,
+  hilo nuevo y menú, sobre un degradado suave del color del proyecto. Cada hilo
+  es una fila de 58 px: estado, título, última respuesta, modelo/effort, rama y
+  hora; al pasar el ratón o enfocarla con el teclado, la hora deja sitio a
+  archivar/restaurar (`Event::ThreadAction`) y al menú. Un proyecto largo enseña
+  6 hilos más los activos, fijados o abiertos (`preview`) y `Show N more`. Los
+  proyectos sin hilos activos no abren tarjeta: van en `quiet_projects`, un
+  lateral en páginas anchas y una rejilla de fichas iguales en el resto.
+  `Fit::of` decide márgenes, columnas de la fila (`Full`/`Compact`/`Minimal`) y
+  lateral según el ancho medido de la página. La búsqueda resalta lo encontrado
+  en títulos y respuestas y mira dentro de proyectos plegados.
+  **Rendimiento**: la página filtrada (`Page`) solo se recalcula en `turn_page`
+  cuando cambian el snapshot, el filtro, la búsqueda o las respuestas leídas;
+  como las alturas son fijas, `near_viewport` construye únicamente las filas
+  cercanas a la pantalla. **Teclado**: `/` o `Ctrl+F` buscan, `↑ ↓ Inicio Fin`
+  recorren todos los hilos, `← →` cambian de filtro y `Esc` limpia búsqueda y
+  filtro antes de salir de la página. Las transiciones (placa del filtro,
+  plegado, cambio de página) respetan `reduce_motion`. Los estados vacíos
+  tienen icono y acción real y el primer frame sin snapshot muestra un skeleton.
   Shell empuja el snapshot (`Shell::refresh_projects_view`/`projects_snapshot`,
   ahora con `effort`, `location`, `work_item` y `loaded`) con cada invalidación
   y `ProjectsThreads` emite eventos `OpenThread`, `NewThread`, `ProjectMenu`,
-  `ThreadMenu`, `ProjectCollapsed`, `OpenProject`, `RenameThread` y
-  `DeleteThread`. El menú contextual de hilo (`MenuTarget::ProjectThread`,
+  `ThreadMenu`, `ThreadAction`, `ProjectCollapsed`, `OpenProject`,
+  `RenameThread` y `DeleteThread`. El snapshot mira la aprobación pendiente
+  antes que `busy`: un hilo que espera al usuario sale como `Needs input`.
+  El menú contextual de hilo (`MenuTarget::ProjectThread`,
   `project_thread_menu_items`/`run_project_thread_menu`) ofrece Abrir, Abrir
   en ventana (`open_thread_popup`), Renombrar… (edición inline en la vista con
   `begin_rename`/`finish_rename` y `Shell::rename_session`), Parar
