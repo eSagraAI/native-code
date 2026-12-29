@@ -201,6 +201,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   en release, peor 1881 → 39 ms, CPU del hilo principal 69 % → 17 %, CPU total
   del proceso 57,8 → 6,9 s y scroll/hover de Apps ~12 ms. Ver
   [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+- **Marketplace virtualizado y sin rejillas CSS de Taffy**
+  (`crates/native-code-gpui/src/marketplace/`,
+  `crates/native-code-gpui/src/primitives.rs`,
+  `crates/native-code-gpui/src/bots/`, `onboarding.rs`,
+  `settings/widgets.rs`, `usage_dashboard.rs`, `visuals.rs`,
+  `scripts/perf/marketplace-run.ps1`): la página de Marketplace pasa a una
+  lista virtualizada por filas (`ListState` + `list()`): solo se construyen y
+  miden las filas cercanas al viewport, incluidas filas de tarjetas de Apps,
+  Skills y Templates, cabeceras de sección, avisos, toolbar y pie; cambiar
+  consulta/categoría/orden/pestaña/columnas reconstruye el modelo barato de
+  filas y reinicia la lista. Las rejillas CSS `.grid()`/`.grid_cols()`
+  restantes de la app (Bots machine/workplace, onboarding, Settings
+  segmentado, usage dashboard y visuals `Node::Grid`) se sustituyen por filas
+  flex equivalentes mediante `primitives::grid_row/grid_rows`. El arnés de
+  perfilado admite filtrar temas y anchos del tour por separado y el tour de
+  `skill-detail` elige la skill ya cargada. Medido con
+  `scripts/perf/marketplace-run.ps1` en `native-dev` aislado: el peor frame
+  de tecleo de búsqueda en Apps baja de 24,62 a 6,66 ms (media 18,38 → 3,91
+  ms), hover/scroll de Apps ~2,5–4 ms, el `AVERAGE` de `draw` de 7,00 a
+  2,70 ms y la CPU total del proceso de 7,41 a 4,41 s. Ver
+  [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 - **Sin GitHub Actions; paquetes del host locales en la release**
   ([`docs/RELEASES.md`](docs/RELEASES.md),
   [ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)): se elimina

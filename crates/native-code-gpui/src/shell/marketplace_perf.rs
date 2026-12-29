@@ -592,19 +592,29 @@ async fn tour(
     folder: &std::path::Path,
 ) -> Option<()> {
     let look = std::env::var("NATIVE_CODE_MARKETPLACE_TOUR_LOOK").unwrap_or_default();
-    let wants = |name: &str| {
-        look.is_empty()
-            || look
-                .split(',')
-                .any(|item| item.trim().eq_ignore_ascii_case(name))
-    };
+    let tokens: Vec<&str> = look
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect();
+    let wants = |name: &str| tokens.iter().any(|item| item.eq_ignore_ascii_case(name));
+    // A list that only names themes still photographs every width (and vice
+    // versa); listing both dimensions narrows each one.
+    let has_themes = tokens.iter().any(|item| {
+        ["dark", "light"]
+            .iter()
+            .any(|theme| item.eq_ignore_ascii_case(theme))
+    });
+    let has_widths = tokens
+        .iter()
+        .any(|item| ["1600", "860"].iter().any(|w| item.eq_ignore_ascii_case(w)));
     let themes: Vec<&str> = ["dark", "light"]
         .into_iter()
-        .filter(|name| wants(name))
+        .filter(|name| !has_themes || wants(name))
         .collect();
     let widths: Vec<(&str, f32)> = [("1600", 1600.), ("860", 860.)]
         .into_iter()
-        .filter(|(name, _)| wants(name))
+        .filter(|(name, _)| !has_widths || wants(name))
         .collect();
 
     for theme in &themes {
@@ -624,12 +634,6 @@ async fn tour(
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;
-            let skill_id = shell
-                .update(cx, |shell, cx| {
-                    let view = shell.marketplace.as_ref()?.read(cx);
-                    view.skills.items.first().map(|skill| skill.id.clone())
-                })
-                .ok()?;
             for page in [
                 "apps",
                 "app-detail",
@@ -652,7 +656,9 @@ async fn tour(
                                     view.select_tab(MarketplaceTab::Skills, cx);
                                 }
                                 "skill-detail" => {
-                                    if let Some(id) = skill_id.clone() {
+                                    if let Some(id) =
+                                        view.skills.items.first().map(|s| s.id.clone())
+                                    {
                                         view.start_skill_detail(id, cx);
                                     }
                                 }

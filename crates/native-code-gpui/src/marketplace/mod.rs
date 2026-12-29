@@ -15,8 +15,8 @@ use crate::settings::widgets::{
 use crate::theme::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task,
-    Window, div, prelude::*, px, relative, rgb,
+    Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, Render, Role, SharedString, Stateful,
+    Subscription, Task, Window, div, list, prelude::*, px, relative, rgb,
 };
 use native_code_core::automations::templates::{
     self as automation_templates, AutomationTemplate, TemplateSort,
@@ -121,7 +121,13 @@ pub(crate) struct Marketplace {
     pub(crate) connectors: ConnectorsState,
     fields: HashMap<String, Entity<Input>>,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    /// Virtualized page: only rows near the viewport are built and laid out.
+    list: ListState,
+    /// Row model backing `list`; rebuilt when content or columns change.
+    rows: Vec<MarketRow>,
+    /// Cards built since the last reset (virtualization regressions).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) cards_built: u64,
     /// Header action disclosure with Composio key + direct MCP detection.
     connection_settings_open: bool,
     pub(crate) tab: MarketplaceTab,
@@ -134,7 +140,7 @@ pub(crate) struct Marketplace {
     pub(crate) template_category: String,
     pub(crate) template_sort: TemplateSort,
     pub(crate) skill_doc: Option<(String, Entity<SkillDocument>)>,
-    /// Measured content width for the Skills/Templates grids.
+    /// Measured page viewport for the responsive grids and padding.
     surface_anchor: AnchorSlot,
     /// Last viewport width seen by `render`, for first-frame grid estimates.
     viewport_width: f32,
@@ -157,6 +163,52 @@ pub(crate) struct Marketplace {
     /// Cards shown per page in a long Skills collection ("Show more").
     pub(crate) skills_page: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+/// One row of the virtualized Marketplace page. Rows are cheap identifiers:
+/// only the ones near the viewport are built into elements and laid out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MarketRow {
+    Header,
+    AppsTop,
+    AppsPreamble,
+    AppsBody,
+    AppsSectionHeader {
+        section: usize,
+    },
+    AppsCards {
+        section: usize,
+        row: usize,
+        cols: usize,
+        revision: u64,
+    },
+    AppsDetail,
+    SkillsTop,
+    SkillsBody,
+    SkillsSectionHeader {
+        section: usize,
+    },
+    SkillsCards {
+        section: usize,
+        row: usize,
+        cols: usize,
+        revision: u64,
+    },
+    SkillsMore,
+    SkillsDetail,
+    TemplatesTop,
+    TemplatesBody,
+    TemplatesSectionHeader {
+        section: usize,
+    },
+    TemplatesCards {
+        section: usize,
+        row: usize,
+        cols: usize,
+        revision: u64,
+    },
+    TemplatesDetail,
+    Footer,
 }
 
 /// Lowercased search index over the current Apps snapshot.
@@ -199,8 +251,6 @@ pub(crate) struct ConnectorsState {
     /// App id whose connection-actions popover is open, if any.
     pub open_menu: Option<String>,
     pub menu_anchors: HashMap<String, AnchorSlot>,
-    /// Measured catalog width, for the two-column → one-column breakpoint.
-    pub catalog_anchor: AnchorSlot,
     /// Last successful "Test key" answer (e.g. "… (2582 toolkits available).").
     pub composio_validated: Option<String>,
     pub generation: u64,
@@ -258,6 +308,16 @@ fn grid_columns_for_width(width: f32) -> u16 {
     }
 }
 
+/// Padded content width inside the centered, 1120 px-capped page.
+fn content_width_for(container: f32) -> f32 {
+    if container > 0. {
+        let padding = if container < 560. { 40. } else { 64. };
+        (container.min(1120.) - padding).max(0.)
+    } else {
+        0.
+    }
+}
+
 /// Sorts the already-filtered apps according to the toolbar order.
 pub(crate) fn sort_apps<T: std::borrow::Borrow<AppView>>(apps: &mut [T], sort: AppSort) {
     match sort {
@@ -282,28 +342,11 @@ fn category_position(category: &str) -> Option<usize> {
 /// Taffy re-measures every card subtree several times; equal-width flex rows
 /// look the same and lay out once.
 fn card_rows(cards: Vec<AnyElement>, cols: usize) -> Vec<AnyElement> {
-    let cols = cols.max(1);
-    let mut rows = Vec::with_capacity(cards.len().div_ceil(cols));
-    let mut cards = cards.into_iter();
-    loop {
-        let mut row = div().flex().items_stretch().gap_3().w_full();
-        let mut count = 0;
-        for card in cards.by_ref().take(cols) {
-            row = row.child(div().flex_1().min_w_0().child(card));
-            count += 1;
-        }
-        if count == 0 {
-            break;
-        }
-        for _ in count..cols {
-            row = row.child(div().flex_1().min_w_0());
-        }
-        rows.push(row.into_any_element());
-        if count < cols {
-            break;
-        }
-    }
-    rows
+    crate::primitives::grid_rows(cards, cols, px(12.))
+}
+
+fn card_row(cards: Vec<AnyElement>, cols: usize) -> AnyElement {
+    crate::primitives::grid_row(cards, cols, px(12.))
 }
 
 /// AA-friendly green ink for connected/validated labels in both themes.
@@ -739,7 +782,9 @@ impl Marketplace {
             connectors: ConnectorsState::default(),
             fields: HashMap::new(),
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(240.)),
+            rows: Vec::new(),
+            cards_built: 0,
             connection_settings_open: false,
             tab: MarketplaceTab::Apps,
             detail: None,
@@ -818,7 +863,7 @@ impl Marketplace {
         self.tab = tab;
         self.detail = None;
         self.connectors.open_menu = None;
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
         if tab == MarketplaceTab::Skills && !self.skills.loaded && !self.skills.loading {
             self.refresh_skills(cx);
         }
@@ -833,7 +878,7 @@ impl Marketplace {
         self.skill_doc = None;
         self.skills.confirm_uninstall = None;
         self.connectors.open_menu = None;
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
         cx.notify();
     }
 
@@ -888,43 +933,116 @@ impl Marketplace {
         row.into_any_element()
     }
 
-    /// Columns for the Skills/Templates grids from the measured content width.
-    pub(crate) fn grid_columns(&self) -> u16 {
-        let width = self
-            .surface_anchor
+    /// Width of the page viewport (the list area) from the last measurement.
+    fn container_width(&self) -> f32 {
+        self.surface_anchor
             .get()
             .map(|bounds| bounds.size.width.as_f32())
             .filter(|width| *width > 0.)
-            .unwrap_or_else(|| self.estimated_content_width());
-        grid_columns_for_width(width)
+            .unwrap_or(self.viewport_width)
     }
 
-    /// First-frame estimate of the padded content width inside the page.
+    /// Whether the page uses the narrow padding and type scale.
+    fn is_narrow(&self) -> bool {
+        let width = self.container_width();
+        width > 0. && width < 560.
+    }
+
+    /// Padded content width inside the centered, 1120 px-capped page.
     fn estimated_content_width(&self) -> f32 {
-        let viewport = self.viewport_width;
-        if viewport > 0. {
-            let padding = if viewport < 560. { 40. } else { 64. };
-            (viewport.min(1120.) - padding).max(0.)
-        } else {
-            (self.scroll.bounds().size.width.as_f32() - 64.).max(0.)
+        content_width_for(self.container_width())
+    }
+
+    /// Columns for the Skills/Templates grids from the measured width.
+    pub(crate) fn grid_columns(&self) -> u16 {
+        grid_columns_for_width(self.estimated_content_width())
+    }
+
+    /// Catalog columns (2 above 720 px, 1 below), so the first paint already
+    /// picks the right one from the viewport estimate.
+    fn catalog_columns(&self) -> u16 {
+        let width = self.estimated_content_width();
+        if width <= 0. || width >= 720. { 2 } else { 1 }
+    }
+
+    fn scroll_to_top(&self) {
+        self.list.scroll_to(ListOffset::default());
+    }
+
+    fn sync_rows(&mut self) {
+        let rows = self.build_rows();
+        if rows != self.rows {
+            self.rows = rows;
+            self.list.reset(self.rows.len());
         }
     }
 
-    /// Catalog columns (2 above 720 px, 1 below) from the measured width or
-    /// the first-frame estimate, so the first paint already picks the right one.
-    fn catalog_columns(&self) -> u16 {
-        match self.connectors.catalog_anchor.get() {
-            Some(bounds) if bounds.size.width > px(0.) => {
-                if bounds.size.width < px(720.) {
-                    1
-                } else {
-                    2
-                }
-            }
-            _ if self.estimated_content_width() >= 720. => 2,
-            _ if self.viewport_width > 0. => 1,
-            _ => 2,
+    fn build_rows(&mut self) -> Vec<MarketRow> {
+        let mut rows = vec![MarketRow::Header];
+        match self.tab {
+            MarketplaceTab::Apps => self.push_apps_rows(&mut rows),
+            MarketplaceTab::Skills => self.push_skills_rows(&mut rows),
+            MarketplaceTab::Templates => self.push_templates_rows(&mut rows),
         }
+        rows.push(MarketRow::Footer);
+        rows
+    }
+
+    /// Builds one virtualized row inside the centered, padded page.
+    fn marketplace_row(&mut self, row: MarketRow, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.is_narrow();
+        if matches!(row, MarketRow::Footer) {
+            return div()
+                .w_full()
+                .h(px(if narrow { 48. } else { 56. }))
+                .into_any_element();
+        }
+        let (top, bottom) = match &row {
+            MarketRow::Header => (if narrow { 20. } else { 28. }, 0.),
+            MarketRow::AppsPreamble => (0., 16.),
+            MarketRow::AppsSectionHeader { section } => (if *section > 0 { 28. } else { 0. }, 0.),
+            MarketRow::AppsCards { .. } => (12., 0.),
+            MarketRow::SkillsTop => (0., 12.),
+            MarketRow::SkillsSectionHeader { section } => (if *section > 0 { 28. } else { 0. }, 0.),
+            MarketRow::SkillsCards { .. } => (12., 0.),
+            MarketRow::SkillsMore => (12., 0.),
+            MarketRow::TemplatesSectionHeader { section } => {
+                (if *section > 0 { 28. } else { 0. }, 0.)
+            }
+            MarketRow::TemplatesCards { .. } => (12., 0.),
+            _ => (0., 0.),
+        };
+        let content = match &row {
+            MarketRow::Header => self.page_header(cx),
+            MarketRow::AppsTop
+            | MarketRow::AppsPreamble
+            | MarketRow::AppsBody
+            | MarketRow::AppsSectionHeader { .. }
+            | MarketRow::AppsCards { .. }
+            | MarketRow::AppsDetail => self.apps_row(&row, cx),
+            MarketRow::SkillsTop
+            | MarketRow::SkillsBody
+            | MarketRow::SkillsSectionHeader { .. }
+            | MarketRow::SkillsCards { .. }
+            | MarketRow::SkillsMore
+            | MarketRow::SkillsDetail => self.skills_row(&row, cx),
+            MarketRow::TemplatesTop
+            | MarketRow::TemplatesBody
+            | MarketRow::TemplatesSectionHeader { .. }
+            | MarketRow::TemplatesCards { .. }
+            | MarketRow::TemplatesDetail => self.templates_row(&row, cx),
+            MarketRow::Footer => div().into_any_element(),
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .mx_auto()
+            .max_w(px(1120.))
+            .map(|d| if narrow { d.px_5() } else { d.px_8() })
+            .pt(px(top))
+            .pb(px(bottom))
+            .child(content)
+            .into_any_element()
     }
 
     /// Lowercased search index over the current snapshot, built lazily the
@@ -3016,7 +3134,192 @@ impl Marketplace {
             .into_any_element()
     }
 
-    fn connectors_catalog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn push_apps_rows(&mut self, rows: &mut Vec<MarketRow>) {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let detail = matches!(
+            &self.detail,
+            Some(MarketplaceDetail::App(id)) if snapshot.apps.iter().any(|app| &app.id == id)
+        );
+        if detail {
+            rows.push(MarketRow::AppsDetail);
+            return;
+        }
+        rows.push(MarketRow::AppsTop);
+        rows.push(MarketRow::AppsPreamble);
+        let initial_loading = self.connectors.loading && self.connectors.snapshot.is_none();
+        let derived = self.apps_derived(&snapshot);
+        if initial_loading || derived.sections.is_empty() {
+            rows.push(MarketRow::AppsBody);
+            return;
+        }
+        let revision = self.apps_builds;
+        let cols = self.catalog_columns() as usize;
+        for (section, group) in derived.sections.iter().enumerate() {
+            rows.push(MarketRow::AppsSectionHeader { section });
+            let grid_cols = if group.apps.len() == 1 { 1 } else { cols };
+            let count = group.apps.len().div_ceil(grid_cols.max(1)).max(1);
+            for row in 0..count {
+                rows.push(MarketRow::AppsCards {
+                    section,
+                    row,
+                    cols: grid_cols,
+                    revision,
+                });
+            }
+        }
+    }
+
+    fn apps_row(&mut self, row: &MarketRow, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            MarketRow::AppsTop => self.apps_top(cx),
+            MarketRow::AppsPreamble => self.connectors_preamble(cx),
+            MarketRow::AppsBody => self.connectors_body(cx),
+            MarketRow::AppsSectionHeader { section } => {
+                self.connectors_section_header(*section, cx)
+            }
+            MarketRow::AppsCards {
+                section, row, cols, ..
+            } => self.connectors_section_cards(*section, *row, *cols, cx),
+            MarketRow::AppsDetail => self.apps_detail_section(cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn apps_header(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let total = snapshot.apps.len();
+        let connected = snapshot.apps.iter().filter(|app| app.connected).count();
+        let summary = format!("{connected} connected · {total} apps");
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .pb_4()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.78))
+                            .child("Apps"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "marketplace-apps-count".into())
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(content(0.64))
+                            .child(summary),
+                    ),
+            )
+            .when(self.detail.is_none(), |d| {
+                d.child(self.connection_settings_button(cx))
+                    .child(self.connectors_add_custom_button(cx))
+            })
+            .into_any_element()
+    }
+
+    fn apps_banners(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut banners = Vec::new();
+        if let Some(banner) = self.connectors_notice_banner() {
+            banners.push(banner);
+        }
+        if let Some(banner) = self.connectors_busy_banner() {
+            banners.push(banner);
+        }
+        if let Some(error) = self.connectors.error.clone() {
+            banners.push(self.connectors_snapshot_error(&error, cx));
+        }
+        if let Some(banner) = self.connectors_oauth_banner() {
+            banners.push(banner);
+        }
+        banners
+    }
+
+    fn apps_top(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let header = self.apps_header(&snapshot, cx);
+        let banners = self.apps_banners(cx);
+        div()
+            .debug_selector(|| "marketplace-apps-section".into())
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(banners)
+            .when(self.connection_settings_open, |d| {
+                d.child(self.connection_settings_panel(cx))
+            })
+            .into_any_element()
+    }
+
+    fn apps_detail_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let busy = self.connectors.busy.is_some();
+        let detail_app = match &self.detail {
+            Some(MarketplaceDetail::App(id)) => {
+                snapshot.apps.iter().find(|app| &app.id == id).cloned()
+            }
+            _ => None,
+        };
+        let Some(app) = detail_app else {
+            return div().into_any_element();
+        };
+        let related: Vec<AppView> = snapshot
+            .apps
+            .iter()
+            .filter(|other| other.category == app.category && other.id != app.id)
+            .take(4)
+            .cloned()
+            .collect();
+        let header = self.apps_header(&snapshot, cx);
+        let banners = self.apps_banners(cx);
+        let detail = self.app_detail(&app, &related, busy, cx);
+        div()
+            .debug_selector(|| "marketplace-apps-section".into())
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(banners)
+            .child(detail)
+            .into_any_element()
+    }
+
+    fn connectors_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "marketplace-connectors-toolbar".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(self.connectors_search_bar(cx))
+            .child(self.connectors_sort_button(cx))
+            .into_any_element()
+    }
+
+    /// Everything in the catalog above the card sections: toolbar, notices,
+    /// hint, category chips and the visible-results summary.
+    fn connectors_preamble(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let initial_loading = self.connectors.loading && self.connectors.snapshot.is_none();
         let snapshot = self
             .connectors
@@ -3031,41 +3334,9 @@ impl Marketplace {
         let curated_total = derived.curated_total;
         let filtered_count = derived.filtered_count;
         let visible_filtered_count = derived.visible_filtered_count;
-        let cols = self.catalog_columns();
-        let rendered_two = cols == 2;
-        let anchor = self.connectors.catalog_anchor.clone();
-        let weak = cx.weak_entity();
-        let width_probe = gpui::canvas(
-            move |bounds, window, _| {
-                let two_cols = bounds.size.width >= px(720.);
-                anchor.set(Some(bounds));
-                if two_cols != rendered_two {
-                    let weak = weak.clone();
-                    window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        let toolbar = div()
-            .debug_selector(|| "marketplace-connectors-toolbar".into())
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .child(self.connectors_search_bar(cx))
-            .child(self.connectors_sort_button(cx))
-            .into_any_element();
+        let toolbar = self.connectors_toolbar(cx);
         let mut body: Vec<AnyElement> = Vec::new();
-        if initial_loading {
-            body.push(self.connectors_loading_skeleton(cols));
-        } else {
+        if !initial_loading {
             if self.connectors.loading && self.connectors.snapshot.is_some() {
                 body.push(
                     div()
@@ -3264,147 +3535,157 @@ impl Marketplace {
                         .into_any_element(),
                 );
             }
-            if derived.sections.is_empty() {
-                body.push(self.connectors_empty_state(cx));
-            } else {
-                let mut section_els: Vec<AnyElement> = Vec::new();
-                for section in &derived.sections {
-                    let total_in_section = section.total;
-                    let section_id = section.id.clone();
-                    let is_active = active_category == section_id;
-                    let see_all = if has_query {
-                        None
-                    } else {
-                        let see_all_label = if is_active {
-                            "‹ All apps"
-                        } else {
-                            "See all ›"
-                        };
-                        let see_all_selector_id = section_id.clone();
-                        let see_all = div()
-                            .id(SharedString::from(format!(
-                                "connectors-see-all-{section_id}"
-                            )))
-                            .debug_selector(move || {
-                                format!("marketplace-connectors-see-all-{see_all_selector_id}")
-                            })
-                            .role(gpui::Role::Button)
-                            .aria_label(if is_active {
-                                format!("Show all categories instead of {}", section.label)
-                            } else {
-                                format!("Show all {} apps", section.label)
-                            })
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .px_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(content(0.0))
-                            .text_size(px(11.5))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.74))
-                            .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                            .child(see_all_label);
-                        let next_category = if is_active {
-                            "all".to_owned()
-                        } else {
-                            section_id.clone()
-                        };
-                        Some(activate_on_key(see_all, cx, move |this, cx| {
-                            this.connectors.category = next_category.clone();
-                            cx.notify();
-                        }))
-                    };
-                    let header = div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(0.95))
-                                        .child(section.label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let section_id = section_id.clone();
-                                            move || {
-                                                format!("marketplace-connectors-count-{section_id}")
-                                            }
-                                        })
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(content(0.64))
-                                        .child(total_in_section.to_string()),
-                                ),
-                        )
-                        .when_some(see_all, |d, see_all| d.child(see_all));
-                    let grid_cols = if section.apps.len() == 1 {
-                        1usize
-                    } else {
-                        cols as usize
-                    };
-                    let cards: Vec<AnyElement> = section
-                        .apps
-                        .iter()
-                        .map(|app| self.connectors_app_card(app, busy, cx))
-                        .collect();
-                    let rows = card_rows(cards, grid_cols);
-                    let grid_selector_id = section_id.clone();
-                    let section_selector_id = section_id;
-                    section_els.push(
-                        div()
-                            .debug_selector(move || {
-                                format!("marketplace-connectors-section-{section_selector_id}")
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(header)
-                            .child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("marketplace-connectors-grid-{grid_selector_id}")
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .children(rows),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                body.push(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_7()
-                        .children(section_els)
-                        .into_any_element(),
-                );
-            }
         }
         div()
-            .relative()
             .pt_6()
-            .child(width_probe)
             .flex()
             .flex_col()
             .gap_4()
             .child(toolbar)
             .children(body)
+            .into_any_element()
+    }
+
+    fn connectors_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let initial_loading = self.connectors.loading && self.connectors.snapshot.is_none();
+        if initial_loading {
+            let cols = self.catalog_columns();
+            return self.connectors_loading_skeleton(cols);
+        }
+        self.connectors_empty_state(cx)
+    }
+
+    fn connectors_section_header(&mut self, section: usize, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let derived = self.apps_derived(&snapshot);
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let total_in_section = group.total;
+        let active_category = derived.active_category.clone();
+        let has_query = derived.has_query;
+        let section_id = group.id.clone();
+        let is_active = active_category == section_id;
+        let see_all = if has_query {
+            None
+        } else {
+            let see_all_label = if is_active {
+                "‹ All apps"
+            } else {
+                "See all ›"
+            };
+            let see_all_selector_id = section_id.clone();
+            let see_all = div()
+                .id(SharedString::from(format!(
+                    "connectors-see-all-{section_id}"
+                )))
+                .debug_selector(move || {
+                    format!("marketplace-connectors-see-all-{see_all_selector_id}")
+                })
+                .role(gpui::Role::Button)
+                .aria_label(if is_active {
+                    format!("Show all categories instead of {}", group.label)
+                } else {
+                    format!("Show all {} apps", group.label)
+                })
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.0))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.74))
+                .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                .child(see_all_label);
+            let next_category = if is_active {
+                "all".to_owned()
+            } else {
+                section_id.clone()
+            };
+            Some(activate_on_key(see_all, cx, move |this, cx| {
+                this.connectors.category = next_category.clone();
+                cx.notify();
+            }))
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
+                            .child(group.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let section_id = section_id.clone();
+                                move || format!("marketplace-connectors-count-{section_id}")
+                            })
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(0.64))
+                            .child(total_in_section.to_string()),
+                    ),
+            )
+            .when_some(see_all, |d, see_all| d.child(see_all));
+        div()
+            .debug_selector(move || format!("marketplace-connectors-section-{section_id}"))
+            .child(header)
+            .into_any_element()
+    }
+
+    fn connectors_section_cards(
+        &mut self,
+        section: usize,
+        row: usize,
+        cols: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let derived = self.apps_derived(&snapshot);
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let busy = self.connectors.busy.is_some();
+        let cols = cols.max(1);
+        let start = row.saturating_mul(cols);
+        let end = (start + cols).min(group.apps.len());
+        if start >= end {
+            return div().into_any_element();
+        }
+        let mut cards = Vec::with_capacity(end - start);
+        for app in &group.apps[start..end] {
+            self.cards_built += 1;
+            cards.push(self.connectors_app_card(app, busy, cx));
+        }
+        let grid_id = group.id.clone();
+        div()
+            .debug_selector(move || format!("marketplace-connectors-grid-{grid_id}"))
+            .w_full()
+            .child(card_row(cards, cols))
             .into_any_element()
     }
 
@@ -3579,98 +3860,6 @@ impl Marketplace {
             .into_any_element()
     }
 
-    fn apps_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let snapshot = self
-            .connectors
-            .snapshot
-            .clone()
-            .unwrap_or_else(fallback_snapshot);
-        let total = snapshot.apps.len();
-        let connected = snapshot.apps.iter().filter(|app| app.connected).count();
-        let summary = format!("{connected} connected · {total} apps");
-        let busy = self.connectors.busy.is_some();
-        let mut section: Vec<AnyElement> = Vec::new();
-        if let Some(banner) = self.connectors_notice_banner() {
-            section.push(banner);
-        }
-        if let Some(busy_banner) = self.connectors_busy_banner() {
-            section.push(busy_banner);
-        }
-        if let Some(error) = self.connectors.error.clone() {
-            section.push(self.connectors_snapshot_error(&error, cx));
-        }
-        if let Some(banner) = self.connectors_oauth_banner() {
-            section.push(banner);
-        }
-        let detail_app = match &self.detail {
-            Some(MarketplaceDetail::App(id)) => {
-                snapshot.apps.iter().find(|app| &app.id == id).cloned()
-            }
-            _ => None,
-        };
-        let body = if let Some(app) = detail_app {
-            let related: Vec<AppView> = snapshot
-                .apps
-                .iter()
-                .filter(|other| other.category == app.category && other.id != app.id)
-                .take(4)
-                .cloned()
-                .collect();
-            self.app_detail(&app, &related, busy, cx)
-        } else {
-            let mut parts: Vec<AnyElement> = Vec::new();
-            if self.connection_settings_open {
-                parts.push(self.connection_settings_panel(cx));
-            }
-            parts.push(self.connectors_catalog(cx));
-            div().flex().flex_col().children(parts).into_any_element()
-        };
-        div()
-            .debug_selector(|| "marketplace-apps-section".into())
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .pb_4()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_wrap()
-                            .items_baseline()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(content(0.78))
-                                    .child("Apps"),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "marketplace-apps-count".into())
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.))
-                                    .text_color(content(0.64))
-                                    .child(summary),
-                            ),
-                    )
-                    .when(self.detail.is_none(), |d| {
-                        d.child(self.connection_settings_button(cx))
-                            .child(self.connectors_add_custom_button(cx))
-                    }),
-            )
-            .children(section)
-            .child(body)
-            .into_any_element()
-    }
-
     fn tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let apps_count = self
             .connectors
@@ -3800,27 +3989,29 @@ impl Render for Marketplace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         gpui::frame_stats::count("render:marketplace");
         self.viewport_width = window.viewport_size().width.as_f32();
-        let width = self.scroll.bounds().size.width.as_f32();
-        let width = if width > 0. {
-            width
-        } else {
-            self.viewport_width
-        };
-        let narrow = width > 0. && width < 560.;
-        let header = self.page_header(cx);
-        let rendered_cols = self.grid_columns();
-        let body = match self.tab {
-            MarketplaceTab::Apps => self.apps_section(cx),
-            MarketplaceTab::Skills => self.skills_section(cx),
-            MarketplaceTab::Templates => self.templates_section(cx),
-        };
+        self.sync_rows();
+        let rendered = (
+            self.is_narrow(),
+            self.catalog_columns(),
+            self.grid_columns(),
+        );
         let anchor = self.surface_anchor.clone();
         let weak = cx.weak_entity();
         let width_probe = gpui::canvas(
             move |bounds, window, _| {
-                let cols = grid_columns_for_width(bounds.size.width.as_f32());
+                let container = bounds.size.width.as_f32();
+                let content = content_width_for(container);
+                let signature = (
+                    container > 0. && container < 560.,
+                    if content <= 0. || content >= 720. {
+                        2
+                    } else {
+                        1
+                    },
+                    grid_columns_for_width(content),
+                );
                 anchor.set(Some(bounds));
-                if cols != rendered_cols {
+                if signature != rendered {
                     let weak = weak.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = weak.update(cx, |_, cx| cx.notify());
@@ -3832,6 +4023,14 @@ impl Render for Marketplace {
         .absolute()
         .top_0()
         .left_0()
+        .size_full();
+        let entity = cx.entity();
+        let list = list(self.list.clone(), move |ix, _window, cx| {
+            entity.update(cx, |this, cx| {
+                let row = this.rows.get(ix).cloned().unwrap_or(MarketRow::Footer);
+                this.marketplace_row(row, cx)
+            })
+        })
         .size_full();
         div()
             .id("marketplace")
@@ -3848,27 +4047,12 @@ impl Render for Marketplace {
             .child(
                 div()
                     .id("marketplace-scroll")
+                    .relative()
+                    .min_w_0()
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(
-                        div()
-                            .relative()
-                            .mx_auto()
-                            .w_full()
-                            .max_w(px(1120.))
-                            .map(|d| {
-                                if narrow {
-                                    d.px_5().pt_5().pb(px(48.))
-                                } else {
-                                    d.px_8().pt_7().pb(px(56.))
-                                }
-                            })
-                            .child(width_probe)
-                            .child(header)
-                            .child(body),
-                    ),
+                    .child(width_probe)
+                    .child(list),
             )
     }
 }
