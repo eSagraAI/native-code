@@ -28,6 +28,7 @@ use native_code_core::connectors::{
 use native_code_core::skills::catalog::{SkillScope, collection_label};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -135,7 +136,49 @@ pub(crate) struct Marketplace {
     pub(crate) skill_doc: Option<(String, Entity<SkillDocument>)>,
     /// Measured content width for the Skills/Templates grids.
     surface_anchor: AnchorSlot,
+    /// Last viewport width seen by `render`, for first-frame grid estimates.
+    viewport_width: f32,
+    /// Derived Apps catalog for the last (snapshot, query, category, sort).
+    apps_derived: Option<Rc<AppsDerived>>,
+    /// Lowercased search index for the current snapshot, built on first search.
+    apps_index: Option<Rc<AppsIndex>>,
+    /// How many times the Apps derivation was rebuilt (cache tests).
+    pub(crate) apps_builds: u64,
+    /// Derived Skills catalog for the last (items, query, collection, sort, page).
+    skills_derived: Option<Rc<skills::SkillsDerived>>,
+    /// Lowercased search index for the current Skills items.
+    skills_index: Option<Rc<skills::SkillsIndex>>,
+    /// How many times the Skills derivation was rebuilt (cache tests).
+    pub(crate) skills_builds: u64,
+    /// Derived Templates catalog for the last (query, category, sort).
+    templates_derived: Option<Rc<templates::TemplatesDerived>>,
+    /// How many times the Templates derivation was rebuilt (cache tests).
+    pub(crate) templates_builds: u64,
+    /// Cards shown per page in a long Skills collection ("Show more").
+    pub(crate) skills_page: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Lowercased search index over the current Apps snapshot.
+struct AppsIndex {
+    snapshot: Arc<Snapshot>,
+    haystacks: Vec<String>,
+}
+
+/// Everything the Apps catalog derives from its inputs. Rebuilt only when the
+/// snapshot, the normalized query, the active category or the sort changes.
+struct AppsDerived {
+    snapshot: Arc<Snapshot>,
+    query: String,
+    category: String,
+    sort: AppSort,
+    counts: Vec<(&'static str, &'static str, usize)>,
+    curated_total: usize,
+    filtered_count: usize,
+    visible_filtered_count: usize,
+    sections: Vec<CatalogSection>,
+    has_query: bool,
+    active_category: String,
 }
 
 #[derive(Default)]
@@ -219,15 +262,48 @@ fn grid_columns_for_width(width: f32) -> u16 {
 pub(crate) fn sort_apps<T: std::borrow::Borrow<AppView>>(apps: &mut [T], sort: AppSort) {
     match sort {
         AppSort::Curated => {}
-        AppSort::Name => apps.sort_by(|a, b| {
-            let (a, b) = (a.borrow(), b.borrow());
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
+        AppSort::Name => apps.sort_by_cached_key(|app| {
+            let app = app.borrow();
+            (app.name.to_lowercase(), app.id.clone())
         }),
         AppSort::Connected => apps.sort_by_key(|app| !app.borrow().connected),
     }
+}
+
+fn normalize_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+
+fn category_position(category: &str) -> Option<usize> {
+    CATEGORIES.iter().position(|(id, _)| *id == category)
+}
+
+/// The rows of a fixed-column card grid built from flex rows. CSS grid in
+/// Taffy re-measures every card subtree several times; equal-width flex rows
+/// look the same and lay out once.
+fn card_rows(cards: Vec<AnyElement>, cols: usize) -> Vec<AnyElement> {
+    let cols = cols.max(1);
+    let mut rows = Vec::with_capacity(cards.len().div_ceil(cols));
+    let mut cards = cards.into_iter();
+    loop {
+        let mut row = div().flex().items_stretch().gap_3().w_full();
+        let mut count = 0;
+        for card in cards.by_ref().take(cols) {
+            row = row.child(div().flex_1().min_w_0().child(card));
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        for _ in count..cols {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        rows.push(row.into_any_element());
+        if count < cols {
+            break;
+        }
+    }
+    rows
 }
 
 /// AA-friendly green ink for connected/validated labels in both themes.
@@ -412,6 +488,7 @@ pub(crate) struct CatalogSection {
     pub apps: Vec<AppView>,
 }
 
+#[cfg(test)]
 pub(crate) fn matches_query(app: &AppView, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -439,6 +516,7 @@ pub(crate) fn normalize_category(category: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn filter_catalog<'a>(
     apps: &'a [AppView],
     query: &str,
@@ -527,6 +605,7 @@ pub(crate) fn group_sections_refs(apps: &[&AppView], limit: Option<usize>) -> Ve
 }
 
 /// Chip counts: "All" plus one entry per known category for the apps in scope.
+#[cfg(test)]
 pub(crate) fn category_counts<T: std::borrow::Borrow<AppView>>(
     apps: &[T],
 ) -> Vec<(&'static str, &'static str, usize)> {
@@ -673,6 +752,16 @@ impl Marketplace {
             template_sort: TemplateSort::Featured,
             skill_doc: None,
             surface_anchor: AnchorSlot::default(),
+            viewport_width: 0.,
+            apps_derived: None,
+            apps_index: None,
+            apps_builds: 0,
+            skills_derived: None,
+            skills_index: None,
+            skills_builds: 0,
+            templates_derived: None,
+            templates_builds: 0,
+            skills_page: SEARCH_RESULT_LIMIT,
             _subscriptions: Vec::new(),
         };
         this.refresh_connectors(cx);
@@ -688,24 +777,36 @@ impl Marketplace {
         cx: &mut Context<Self>,
     ) {
         let scope = SkillScope::for_project(cwd, library_root, disabled_paths);
-        self.set_skill_scope(scope, cx);
+        self.apply_skill_scope(scope, cx);
     }
 
     /// Sets an explicit Skills scope (tests inject temporary folders here).
+    #[cfg(test)]
     pub(crate) fn set_skill_scope(&mut self, scope: SkillScope, cx: &mut Context<Self>) {
-        let changed = self.skill_scope != scope;
+        self.apply_skill_scope(scope, cx);
+    }
+
+    fn apply_skill_scope(&mut self, scope: SkillScope, cx: &mut Context<Self>) {
+        if self.skill_scope == scope {
+            if self.skills.disabled_paths != scope.disabled_paths {
+                self.skills.disabled_paths = scope.disabled_paths.clone();
+            }
+            return;
+        }
         self.skill_scope = scope;
         self.skills.disabled_paths = self.skill_scope.disabled_paths.clone();
-        if changed {
-            self.skills.loaded = false;
-            self.skills.items.clear();
-            self.skills.detail_text = None;
-            self.skill_doc = None;
-            if matches!(self.detail, Some(MarketplaceDetail::Skill(_))) {
-                self.detail = None;
-            }
+        self.skills.generation = self.skills.generation.wrapping_add(1);
+        self.skills.loading = false;
+        self.skills.loaded = false;
+        self.skills.revision = self.skills.revision.wrapping_add(1);
+        self.skills.items.clear();
+        self.skills.detail_text = None;
+        self.skill_doc = None;
+        self.skills_page = SEARCH_RESULT_LIMIT;
+        if matches!(self.detail, Some(MarketplaceDetail::Skill(_))) {
+            self.detail = None;
         }
-        if self.tab == MarketplaceTab::Skills && !self.skills.loading {
+        if self.tab == MarketplaceTab::Skills {
             self.refresh_skills(cx);
         }
     }
@@ -794,19 +895,186 @@ impl Marketplace {
             .get()
             .map(|bounds| bounds.size.width.as_f32())
             .filter(|width| *width > 0.)
-            .unwrap_or_else(|| (self.scroll.bounds().size.width.as_f32() - 64.).max(0.));
+            .unwrap_or_else(|| self.estimated_content_width());
         grid_columns_for_width(width)
     }
 
-    /// Re-reads apps, Composio status and direct-MCP detection, plus skills
-    /// when that tab is active or was already loaded.
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refresh_connectors(cx);
-        if self.tab == MarketplaceTab::Skills {
-            if !self.skills.loading {
-                self.refresh_skills(cx);
+    /// First-frame estimate of the padded content width inside the page.
+    fn estimated_content_width(&self) -> f32 {
+        let viewport = self.viewport_width;
+        if viewport > 0. {
+            let padding = if viewport < 560. { 40. } else { 64. };
+            (viewport.min(1120.) - padding).max(0.)
+        } else {
+            (self.scroll.bounds().size.width.as_f32() - 64.).max(0.)
+        }
+    }
+
+    /// Catalog columns (2 above 720 px, 1 below) from the measured width or
+    /// the first-frame estimate, so the first paint already picks the right one.
+    fn catalog_columns(&self) -> u16 {
+        match self.connectors.catalog_anchor.get() {
+            Some(bounds) if bounds.size.width > px(0.) => {
+                if bounds.size.width < px(720.) {
+                    1
+                } else {
+                    2
+                }
             }
-        } else if self.skills.loaded {
+            _ if self.estimated_content_width() >= 720. => 2,
+            _ if self.viewport_width > 0. => 1,
+            _ => 2,
+        }
+    }
+
+    /// Lowercased search index over the current snapshot, built lazily the
+    /// first time a query is non-empty and reused until the snapshot changes.
+    fn apps_index(&mut self, snapshot: &Arc<Snapshot>) -> Rc<AppsIndex> {
+        if let Some(index) = &self.apps_index
+            && Arc::ptr_eq(&index.snapshot, snapshot)
+        {
+            return index.clone();
+        }
+        let haystacks = snapshot
+            .apps
+            .iter()
+            .map(|app| {
+                let mut text = String::with_capacity(
+                    app.id.len()
+                        + app.name.len()
+                        + app.description.len()
+                        + app.category.len()
+                        + app.category_label.len()
+                        + app.composio_slug.len(),
+                );
+                for field in [
+                    app.id.as_str(),
+                    app.name.as_str(),
+                    app.description.as_str(),
+                    app.category.as_str(),
+                    app.category_label.as_str(),
+                    app.composio_slug.as_str(),
+                ] {
+                    text.push_str(&field.to_lowercase());
+                    text.push('\0');
+                }
+                text
+            })
+            .collect();
+        let index = Rc::new(AppsIndex {
+            snapshot: snapshot.clone(),
+            haystacks,
+        });
+        self.apps_index = Some(index.clone());
+        index
+    }
+
+    /// Apps catalog derivations shared by every render with the same inputs.
+    fn apps_derived(&mut self, snapshot: &Arc<Snapshot>) -> Rc<AppsDerived> {
+        let query = normalize_query(&self.connectors.query);
+        let category = normalize_category(&self.connectors.category);
+        let sort = self.app_sort;
+        if let Some(cached) = &self.apps_derived
+            && Arc::ptr_eq(&cached.snapshot, snapshot)
+            && cached.query == query
+            && cached.category == category
+            && cached.sort == sort
+        {
+            return cached.clone();
+        }
+        let has_query = !query.is_empty();
+        let index = has_query.then(|| self.apps_index(snapshot));
+        let mut tally = vec![0usize; CATEGORIES.len()];
+        let mut scope: Vec<&AppView> = Vec::new();
+        if let Some(index) = &index {
+            for (ix, app) in snapshot.apps.iter().enumerate() {
+                if !index.haystacks[ix].contains(&query) {
+                    continue;
+                }
+                scope.push(app);
+                if let Some(pos) = category_position(&app.category)
+                    && pos > 0
+                {
+                    tally[pos] += 1;
+                }
+            }
+        } else {
+            for app in &snapshot.apps {
+                if !app.featured {
+                    continue;
+                }
+                scope.push(app);
+                if let Some(pos) = category_position(&app.category)
+                    && pos > 0
+                {
+                    tally[pos] += 1;
+                }
+            }
+        }
+        tally[0] = scope.len();
+        let counts = CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(ix, (id, label))| (*id, *label, tally[ix]))
+            .collect();
+        let curated_total = snapshot.apps.iter().filter(|app| app.featured).count();
+        let mut filtered: Vec<&AppView> = scope
+            .into_iter()
+            .filter(|app| category == "all" || app.category == category)
+            .collect();
+        if has_query {
+            filtered.sort_by_key(|app| !app.featured);
+        }
+        sort_apps(&mut filtered, sort);
+        let filtered_count = filtered.len();
+        let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
+        let sections = if has_query {
+            if filtered.is_empty() {
+                Vec::new()
+            } else {
+                let apps: Vec<AppView> = filtered
+                    .iter()
+                    .take(SEARCH_RESULT_LIMIT)
+                    .map(|app| (*app).clone())
+                    .collect();
+                let total = apps.len();
+                vec![CatalogSection {
+                    id: "search".into(),
+                    label: "Results".into(),
+                    total,
+                    apps,
+                }]
+            }
+        } else {
+            let capped = category == "all";
+            group_sections_refs(&filtered, capped.then_some(SECTION_PREVIEW_LIMIT))
+        };
+        self.apps_builds += 1;
+        let derived = Rc::new(AppsDerived {
+            snapshot: snapshot.clone(),
+            query,
+            category,
+            sort,
+            counts,
+            curated_total,
+            filtered_count,
+            visible_filtered_count,
+            sections,
+            has_query,
+            active_category: normalize_category(&self.connectors.category),
+        });
+        self.apps_derived = Some(derived.clone());
+        derived
+    }
+
+    /// Re-reads apps, Composio status and direct-MCP detection only when the
+    /// snapshot has not loaded yet, and Skills only when that tab needs them.
+    /// Reopening Marketplace with the same context starts no background work.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.connectors.loaded && !self.connectors.loading {
+            self.refresh_connectors(cx);
+        }
+        if self.tab == MarketplaceTab::Skills && !self.skills.loaded && !self.skills.loading {
             self.refresh_skills(cx);
         }
     }
@@ -1964,7 +2232,13 @@ impl Marketplace {
                     .text_color(content(0.68))
                     .child("Checking apps and connections…"),
             )
-            .child(div().grid().grid_cols(cols).gap_3().children(cards))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(card_rows(cards, usize::from(cols))),
+            )
             .into_any_element()
     }
 
@@ -2417,8 +2691,6 @@ impl Marketplace {
             .entry(app.id.clone())
             .or_default()
             .clone();
-        let status_selector = format!("marketplace-connectors-status-{}", app.id);
-        let card_selector = format!("marketplace-connectors-app-{}", app.id);
         let status_area = if app.connected {
             let pill = div()
                 .id(SharedString::from(format!(
@@ -2480,9 +2752,10 @@ impl Marketplace {
                     cx.notify();
                 })
             };
+            let status_id = app_id.clone();
             div()
                 .relative()
-                .debug_selector(move || status_selector.clone())
+                .debug_selector(move || format!("marketplace-connectors-status-{status_id}"))
                 .flex()
                 .items_center()
                 .child(pill)
@@ -2572,9 +2845,10 @@ impl Marketplace {
                     cx.notify();
                 })
             };
+            let status_id = app_id.clone();
             div()
                 .relative()
-                .debug_selector(move || status_selector.clone())
+                .debug_selector(move || format!("marketplace-connectors-status-{status_id}"))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -2632,11 +2906,13 @@ impl Marketplace {
                     ),
             )
             .child(right);
-        let details_selector = format!("marketplace-connectors-details-{}", app.id);
         let details_name = app.name.clone();
         let details = div()
             .id(SharedString::from(format!("connectors-details-{}", app.id)))
-            .debug_selector(move || details_selector.clone())
+            .debug_selector({
+                let id = app.id.clone();
+                move || format!("marketplace-connectors-details-{id}")
+            })
             .role(Role::Button)
             .aria_label(format!("View details for {details_name}"))
             .flex()
@@ -2698,7 +2974,10 @@ impl Marketplace {
             .child(details);
         div()
             .id(SharedString::from(format!("connectors-app-{}", app.id)))
-            .debug_selector(move || card_selector.clone())
+            .debug_selector({
+                let id = app.id.clone();
+                move || format!("marketplace-connectors-app-{id}")
+            })
             .relative()
             .w_full()
             .min_w_0()
@@ -2745,57 +3024,22 @@ impl Marketplace {
             .clone()
             .unwrap_or_else(fallback_snapshot);
         let busy = self.connectors.busy.is_some();
-        let has_query = !self.connectors.query.trim().is_empty();
-        let active_category = normalize_category(&self.connectors.category);
-        let curated_scope: Vec<&AppView>;
-        let query_scope: Vec<&AppView>;
-        let counts_scope: &[&AppView] = if has_query {
-            query_scope = filter_catalog(&snapshot.apps, &self.connectors.query, "all");
-            &query_scope
-        } else {
-            curated_scope = snapshot.apps.iter().filter(|app| app.featured).collect();
-            &curated_scope
-        };
-        let counts = category_counts(counts_scope);
-        let curated_total = snapshot.apps.iter().filter(|app| app.featured).count();
-        let mut filtered = filter_catalog(&snapshot.apps, &self.connectors.query, &active_category);
-        sort_apps(&mut filtered, self.app_sort);
-        let filtered_count = filtered.len();
-        let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
-        let capped = active_category == "all" && !has_query;
-        let sections = if has_query {
-            if filtered.is_empty() {
-                Vec::new()
-            } else {
-                let apps: Vec<AppView> = filtered
-                    .iter()
-                    .take(SEARCH_RESULT_LIMIT)
-                    .map(|app| (*app).clone())
-                    .collect();
-                vec![CatalogSection {
-                    id: "search".into(),
-                    label: "Results".into(),
-                    total: apps.len(),
-                    apps,
-                }]
-            }
-        } else {
-            group_sections_refs(&filtered, capped.then_some(SECTION_PREVIEW_LIMIT))
-        };
-        let cols: u16 = match self.connectors.catalog_anchor.get() {
-            Some(bounds) if bounds.size.width < px(720.) => 1,
-            _ => 2,
-        };
+        let derived = self.apps_derived(&snapshot);
+        let has_query = derived.has_query;
+        let active_category = derived.active_category.clone();
+        let counts = &derived.counts;
+        let curated_total = derived.curated_total;
+        let filtered_count = derived.filtered_count;
+        let visible_filtered_count = derived.visible_filtered_count;
+        let cols = self.catalog_columns();
+        let rendered_two = cols == 2;
         let anchor = self.connectors.catalog_anchor.clone();
         let weak = cx.weak_entity();
         let width_probe = gpui::canvas(
             move |bounds, window, _| {
                 let two_cols = bounds.size.width >= px(720.);
-                let changed = anchor
-                    .get()
-                    .is_none_or(|old| (old.size.width >= px(720.)) != two_cols);
                 anchor.set(Some(bounds));
-                if changed {
+                if two_cols != rendered_two {
                     let weak = weak.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = weak.update(cx, |_, cx| cx.notify());
@@ -2917,15 +3161,14 @@ impl Marketplace {
             let show_chips = !has_query || matching_categories > 1;
             if show_chips {
                 let mut chips: Vec<AnyElement> = Vec::new();
-                for (id, label, count) in counts.clone() {
+                for &(id, label, count) in counts.iter() {
                     if count == 0 {
                         continue;
                     }
                     let selected = active_category == id;
-                    let selector = format!("marketplace-connectors-category-{id}");
                     let chip = div()
                         .id(SharedString::from(format!("connectors-chip-{id}")))
-                        .debug_selector(move || selector.clone())
+                        .debug_selector(move || format!("marketplace-connectors-category-{id}"))
                         .role(gpui::Role::Button)
                         .aria_label(format!("Filter by {label}: {count} apps"))
                         .aria_selected(selected)
@@ -3021,17 +3264,13 @@ impl Marketplace {
                         .into_any_element(),
                 );
             }
-            if sections.is_empty() {
+            if derived.sections.is_empty() {
                 body.push(self.connectors_empty_state(cx));
             } else {
-                let _ = capped;
                 let mut section_els: Vec<AnyElement> = Vec::new();
-                for section in sections {
+                for section in &derived.sections {
                     let total_in_section = section.total;
-                    let visible: Vec<&AppView> = section.apps.iter().collect();
                     let section_id = section.id.clone();
-                    let count_selector = format!("marketplace-connectors-count-{section_id}");
-                    let see_all_selector = format!("marketplace-connectors-see-all-{section_id}");
                     let is_active = active_category == section_id;
                     let see_all = if has_query {
                         None
@@ -3041,11 +3280,14 @@ impl Marketplace {
                         } else {
                             "See all ›"
                         };
+                        let see_all_selector_id = section_id.clone();
                         let see_all = div()
                             .id(SharedString::from(format!(
                                 "connectors-see-all-{section_id}"
                             )))
-                            .debug_selector(move || see_all_selector.clone())
+                            .debug_selector(move || {
+                                format!("marketplace-connectors-see-all-{see_all_selector_id}")
+                            })
                             .role(gpui::Role::Button)
                             .aria_label(if is_active {
                                 format!("Show all categories instead of {}", section.label)
@@ -3096,7 +3338,12 @@ impl Marketplace {
                                 )
                                 .child(
                                     div()
-                                        .debug_selector(move || count_selector.clone())
+                                        .debug_selector({
+                                            let section_id = section_id.clone();
+                                            move || {
+                                                format!("marketplace-connectors-count-{section_id}")
+                                            }
+                                        })
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .text_color(content(0.64))
@@ -3104,27 +3351,37 @@ impl Marketplace {
                                 ),
                         )
                         .when_some(see_all, |d, see_all| d.child(see_all));
-                    let grid_cols = if visible.len() == 1 { 1 } else { cols };
-                    let cards: Vec<AnyElement> = visible
+                    let grid_cols = if section.apps.len() == 1 {
+                        1usize
+                    } else {
+                        cols as usize
+                    };
+                    let cards: Vec<AnyElement> = section
+                        .apps
                         .iter()
                         .map(|app| self.connectors_app_card(app, busy, cx))
                         .collect();
-                    let grid_selector = format!("marketplace-connectors-grid-{section_id}");
-                    let section_selector = format!("marketplace-connectors-section-{section_id}");
+                    let rows = card_rows(cards, grid_cols);
+                    let grid_selector_id = section_id.clone();
+                    let section_selector_id = section_id;
                     section_els.push(
                         div()
-                            .debug_selector(move || section_selector.clone())
+                            .debug_selector(move || {
+                                format!("marketplace-connectors-section-{section_selector_id}")
+                            })
                             .flex()
                             .flex_col()
                             .gap_3()
                             .child(header)
                             .child(
                                 div()
-                                    .debug_selector(move || grid_selector.clone())
-                                    .grid()
-                                    .grid_cols(grid_cols)
+                                    .debug_selector(move || {
+                                        format!("marketplace-connectors-grid-{grid_selector_id}")
+                                    })
+                                    .flex()
+                                    .flex_col()
                                     .gap_3()
-                                    .children(cards),
+                                    .children(rows),
                             )
                             .into_any_element(),
                     );
@@ -3540,10 +3797,18 @@ impl Marketplace {
 }
 
 impl Render for Marketplace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::frame_stats::count("render:marketplace");
+        self.viewport_width = window.viewport_size().width.as_f32();
         let width = self.scroll.bounds().size.width.as_f32();
+        let width = if width > 0. {
+            width
+        } else {
+            self.viewport_width
+        };
         let narrow = width > 0. && width < 560.;
         let header = self.page_header(cx);
+        let rendered_cols = self.grid_columns();
         let body = match self.tab {
             MarketplaceTab::Apps => self.apps_section(cx),
             MarketplaceTab::Skills => self.skills_section(cx),
@@ -3554,11 +3819,8 @@ impl Render for Marketplace {
         let width_probe = gpui::canvas(
             move |bounds, window, _| {
                 let cols = grid_columns_for_width(bounds.size.width.as_f32());
-                let changed = anchor
-                    .get()
-                    .is_none_or(|old| grid_columns_for_width(old.size.width.as_f32()) != cols);
                 anchor.set(Some(bounds));
-                if changed {
+                if cols != rendered_cols {
                     let weak = weak.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = weak.update(cx, |_, cx| cx.notify());
