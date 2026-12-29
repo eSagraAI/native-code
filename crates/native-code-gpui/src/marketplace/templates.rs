@@ -115,7 +115,7 @@ impl Marketplace {
         self.tab = MarketplaceTab::Templates;
         self.detail = Some(MarketplaceDetail::Template(id));
         self.connectors.open_menu = None;
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
         cx.notify();
     }
 
@@ -770,24 +770,61 @@ impl Marketplace {
             .into_any_element()
     }
 
-    pub(crate) fn templates_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn push_templates_rows(&mut self, rows: &mut Vec<MarketRow>) {
+        let detail = matches!(
+            &self.detail,
+            Some(MarketplaceDetail::Template(id))
+                if self.templates.iter().any(|template| &template.id == id)
+        );
+        if detail {
+            rows.push(MarketRow::TemplatesDetail);
+            return;
+        }
+        rows.push(MarketRow::TemplatesTop);
+        let derived = self.templates_derived();
+        if derived.sections.is_empty() {
+            rows.push(MarketRow::TemplatesBody);
+            return;
+        }
+        let revision = self.templates_builds;
+        let cols = self.grid_columns() as usize;
+        for (section, group) in derived.sections.iter().enumerate() {
+            rows.push(MarketRow::TemplatesSectionHeader { section });
+            let grid_cols = if group.templates.len() == 1 { 1 } else { cols };
+            let count = group.templates.len().div_ceil(grid_cols.max(1)).max(1);
+            for row in 0..count {
+                rows.push(MarketRow::TemplatesCards {
+                    section,
+                    row,
+                    cols: grid_cols,
+                    revision,
+                });
+            }
+        }
+    }
+
+    pub(super) fn templates_row(&mut self, row: &MarketRow, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            MarketRow::TemplatesTop => self.templates_top(cx),
+            MarketRow::TemplatesBody => self.template_empty_state(cx),
+            MarketRow::TemplatesSectionHeader { section } => {
+                self.templates_section_header(*section, cx)
+            }
+            MarketRow::TemplatesCards {
+                section, row, cols, ..
+            } => self.templates_section_cards(*section, *row, *cols, cx),
+            MarketRow::TemplatesDetail => self.templates_detail_section(cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn templates_top(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let derived = self.templates_derived();
         let total = derived.total;
         let active_category = derived.active_category.clone();
         let has_query = derived.has_query;
         let counts = &derived.counts;
         let filtered_count = derived.filtered_count;
-        let sections = &derived.sections;
-        let detail_template = match &self.detail {
-            Some(MarketplaceDetail::Template(id)) => self
-                .templates
-                .iter()
-                .find(|template| &template.id == id)
-                .cloned(),
-            _ => None,
-        };
-
-        let mut section: Vec<AnyElement> = Vec::new();
         let open = secondary_button_with_leading(
             "marketplace-templates-open",
             "Open Automations",
@@ -799,138 +836,138 @@ impl Marketplace {
         let open = activate_on_key(open, cx, |_, cx| {
             cx.emit(MarketplaceEvent::OpenAutomations);
         });
-        let show_detail = detail_template.is_some();
-        if let Some(template) = detail_template {
-            section.push(self.template_detail(template, cx));
+        let toolbar = div()
+            .debug_selector(|| "marketplace-templates-toolbar".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .pb_3()
+            .child(self.template_search_bar(cx))
+            .child(self.template_sort_button(cx))
+            .child(open)
+            .into_any_element();
+        let show_chips = !has_query
+            || counts
+                .iter()
+                .filter(|(id, _, count)| *id != "all" && *count > 0)
+                .count()
+                > 1;
+        let mut meta_row: Vec<AnyElement> = vec![
+            div()
+                .debug_selector(|| "marketplace-templates-count".into())
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(content(0.66))
+                .child(format!("{total} templates"))
+                .into_any_element(),
+        ];
+        if show_chips {
+            for &(id, label, count) in counts.iter() {
+                if count == 0 {
+                    continue;
+                }
+                let selected = active_category == id;
+                let chip = div()
+                    .id(SharedString::from(format!("templates-chip-{id}")))
+                    .debug_selector(move || format!("marketplace-templates-category-{id}"))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Filter templates by {label}: {count} templates"))
+                    .aria_selected(selected)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if selected {
+                        content(0.0)
+                    } else {
+                        content(0.09)
+                    })
+                    .when(selected, |d| {
+                        d.bg(content(0.92)).text_color(background_base())
+                    })
+                    .when(!selected, |d| {
+                        d.bg(content(0.02))
+                            .text_color(content(0.72))
+                            .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                    })
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(if selected {
+                                background_base().opacity(0.65)
+                            } else {
+                                content(0.62)
+                            })
+                            .child(count.to_string()),
+                    );
+                let id_owned = id.to_owned();
+                let chip = activate_on_key(chip, cx, move |this, cx| {
+                    this.template_category = id_owned.clone();
+                    cx.notify();
+                })
+                .when(selected, |d| {
+                    d.focus(|s| s.bg(content(0.82)).border_color(accent_color()))
+                });
+                meta_row.push(chip.into_any_element());
+            }
         }
-        if !show_detail {
-            let toolbar = div()
-                .debug_selector(|| "marketplace-templates-toolbar".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .pb_3()
-                .child(self.template_search_bar(cx))
-                .child(self.template_sort_button(cx))
-                .child(open)
-                .into_any_element();
-            section.push(toolbar);
-            let show_chips = !has_query
-                || counts
-                    .iter()
-                    .filter(|(id, _, count)| *id != "all" && *count > 0)
-                    .count()
-                    > 1;
-            let mut meta_row: Vec<AnyElement> = vec![
+        if has_query || active_category != "all" {
+            let clear_inline = secondary_button(
+                "marketplace-templates-clear-filters-inline",
+                "Clear filters",
+                false,
+                false,
+            )
+            .debug_selector(|| "marketplace-templates-clear-filters-inline".into());
+            let clear_inline =
+                activate_on_key(clear_inline, cx, |this, cx| this.clear_template_filters(cx));
+            let summary_text = if has_query {
+                format!(
+                    "Showing {} of {} matching templates",
+                    filtered_count.min(SEARCH_RESULT_LIMIT),
+                    filtered_count
+                )
+            } else {
+                format!(
+                    "Showing {} of {} templates in {}",
+                    filtered_count,
+                    total,
+                    category_label(&active_category)
+                )
+            };
+            meta_row.push(
                 div()
-                    .debug_selector(|| "marketplace-templates-count".into())
+                    .id("marketplace-templates-summary")
+                    .debug_selector(|| "marketplace-templates-summary".into())
+                    .role(gpui::Role::Status)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
                     .text_size(px(11.5))
                     .line_height(px(16.))
                     .text_color(content(0.66))
-                    .child(format!("{total} templates"))
+                    .child(summary_text)
+                    .child(clear_inline)
                     .into_any_element(),
-            ];
-            if show_chips {
-                for &(id, label, count) in counts.iter() {
-                    if count == 0 {
-                        continue;
-                    }
-                    let selected = active_category == id;
-                    let chip = div()
-                        .id(SharedString::from(format!("templates-chip-{id}")))
-                        .debug_selector(move || format!("marketplace-templates-category-{id}"))
-                        .role(gpui::Role::Button)
-                        .aria_label(format!("Filter templates by {label}: {count} templates"))
-                        .aria_selected(selected)
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if selected {
-                            content(0.0)
-                        } else {
-                            content(0.09)
-                        })
-                        .when(selected, |d| {
-                            d.bg(content(0.92)).text_color(background_base())
-                        })
-                        .when(!selected, |d| {
-                            d.bg(content(0.02))
-                                .text_color(content(0.72))
-                                .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
-                        })
-                        .text_size(px(11.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(label)
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(if selected {
-                                    background_base().opacity(0.65)
-                                } else {
-                                    content(0.62)
-                                })
-                                .child(count.to_string()),
-                        );
-                    let id_owned = id.to_owned();
-                    let chip = activate_on_key(chip, cx, move |this, cx| {
-                        this.template_category = id_owned.clone();
-                        cx.notify();
-                    })
-                    .when(selected, |d| {
-                        d.focus(|s| s.bg(content(0.82)).border_color(accent_color()))
-                    });
-                    meta_row.push(chip.into_any_element());
-                }
-            }
-            if has_query || active_category != "all" {
-                let clear_inline = secondary_button(
-                    "marketplace-templates-clear-filters-inline",
-                    "Clear filters",
-                    false,
-                    false,
-                )
-                .debug_selector(|| "marketplace-templates-clear-filters-inline".into());
-                let clear_inline =
-                    activate_on_key(clear_inline, cx, |this, cx| this.clear_template_filters(cx));
-                let summary_text = if has_query {
-                    format!(
-                        "Showing {} of {} matching templates",
-                        filtered_count.min(SEARCH_RESULT_LIMIT),
-                        filtered_count
-                    )
-                } else {
-                    format!(
-                        "Showing {} of {} templates in {}",
-                        filtered_count,
-                        total,
-                        category_label(&active_category)
-                    )
-                };
-                meta_row.push(
-                    div()
-                        .id("marketplace-templates-summary")
-                        .debug_selector(|| "marketplace-templates-summary".into())
-                        .role(gpui::Role::Status)
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .text_size(px(11.5))
-                        .line_height(px(16.))
-                        .text_color(content(0.66))
-                        .child(summary_text)
-                        .child(clear_inline)
-                        .into_any_element(),
-                );
-            }
-            section.push(
+            );
+        }
+        div()
+            .debug_selector(|| "marketplace-templates-section".into())
+            .flex()
+            .flex_col()
+            .pt_1()
+            .child(toolbar)
+            .child(
                 div()
                     .debug_selector(|| "marketplace-templates-chips".into())
                     .flex()
@@ -940,144 +977,151 @@ impl Marketplace {
                     .pb_1()
                     .children(meta_row)
                     .into_any_element(),
-            );
-            if sections.is_empty() {
-                section.push(self.template_empty_state(cx));
+            )
+            .into_any_element()
+    }
+
+    fn templates_section_header(&mut self, section: usize, cx: &mut Context<Self>) -> AnyElement {
+        let derived = self.templates_derived();
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let has_query = derived.has_query;
+        let active_category = derived.active_category.clone();
+        let section_id = group.id.clone();
+        let label = group.label.clone();
+        let total_in_section = group.total;
+        let is_active = active_category == section_id;
+        let see_all = if has_query {
+            None
+        } else {
+            let see_all_label = if is_active {
+                "‹ All templates"
             } else {
-                let cols = self.grid_columns();
-                let mut section_els: Vec<AnyElement> = Vec::new();
-                for template_section in sections {
-                    let section_id = template_section.id.clone();
-                    let label = template_section.label.clone();
-                    let visible = &template_section.templates;
-                    let total_in_section = template_section.total;
-                    let is_active = active_category == section_id;
-                    let see_all = if has_query {
-                        None
-                    } else {
-                        let see_all_label = if is_active {
-                            "‹ All templates"
-                        } else {
-                            "See all ›"
-                        };
-                        let see_all_id = section_id.clone();
-                        let see_all = div()
-                            .id(SharedString::from(format!(
-                                "templates-see-all-{section_id}"
-                            )))
-                            .debug_selector(move || {
-                                format!("marketplace-templates-see-all-{see_all_id}")
+                "See all ›"
+            };
+            let see_all_id = section_id.clone();
+            let see_all = div()
+                .id(SharedString::from(format!(
+                    "templates-see-all-{section_id}"
+                )))
+                .debug_selector(move || format!("marketplace-templates-see-all-{see_all_id}"))
+                .role(gpui::Role::Button)
+                .aria_label(if is_active {
+                    format!("Show every template category instead of {label}")
+                } else {
+                    format!("Show all {label} templates")
+                })
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.0))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.74))
+                .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                .child(see_all_label);
+            let next_category = if is_active {
+                "all".to_owned()
+            } else {
+                section_id.clone()
+            };
+            Some(activate_on_key(see_all, cx, move |this, cx| {
+                this.template_category = next_category.clone();
+                cx.notify();
+            }))
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let section_id = section_id.clone();
+                                move || format!("marketplace-templates-count-{section_id}")
                             })
-                            .role(gpui::Role::Button)
-                            .aria_label(if is_active {
-                                format!("Show every template category instead of {label}")
-                            } else {
-                                format!("Show all {label} templates")
-                            })
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .px_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(content(0.0))
-                            .text_size(px(11.5))
+                            .text_size(px(12.))
                             .line_height(px(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.74))
-                            .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                            .child(see_all_label);
-                        let next_category = if is_active {
-                            "all".to_owned()
-                        } else {
-                            section_id.clone()
-                        };
-                        Some(activate_on_key(see_all, cx, move |this, cx| {
-                            this.template_category = next_category.clone();
-                            cx.notify();
-                        }))
-                    };
-                    let header = div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(0.95))
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let section_id = section_id.clone();
-                                            move || {
-                                                format!("marketplace-templates-count-{section_id}")
-                                            }
-                                        })
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(content(0.64))
-                                        .child(total_in_section.to_string()),
-                                ),
-                        )
-                        .when_some(see_all, |d, see_all| d.child(see_all));
-                    let grid_cols = if visible.len() == 1 { 1 } else { cols };
-                    let cards: Vec<AnyElement> = visible
-                        .iter()
-                        .map(|template| self.template_card(template, cx))
-                        .collect();
-                    let rows = card_rows(cards, usize::from(grid_cols));
-                    let grid_id = section_id.clone();
-                    section_els.push(
-                        div()
-                            .debug_selector(move || {
-                                format!("marketplace-templates-section-{section_id}")
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(header)
-                            .child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("marketplace-templates-grid-{grid_id}")
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .children(rows),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if !section_els.is_empty() {
-                    section.push(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_7()
-                            .children(section_els)
-                            .into_any_element(),
-                    );
-                }
-            }
+                            .text_color(content(0.64))
+                            .child(total_in_section.to_string()),
+                    ),
+            )
+            .when_some(see_all, |d, see_all| d.child(see_all));
+        div()
+            .debug_selector(move || format!("marketplace-templates-section-{section_id}"))
+            .child(header)
+            .into_any_element()
+    }
+
+    fn templates_section_cards(
+        &mut self,
+        section: usize,
+        row: usize,
+        cols: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let derived = self.templates_derived();
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let cols = cols.max(1);
+        let start = row.saturating_mul(cols);
+        let end = (start + cols).min(group.templates.len());
+        if start >= end {
+            return div().into_any_element();
         }
+        let mut cards = Vec::with_capacity(end - start);
+        for template in &group.templates[start..end] {
+            self.cards_built += 1;
+            cards.push(self.template_card(template, cx));
+        }
+        let grid_id = group.id.clone();
+        div()
+            .debug_selector(move || format!("marketplace-templates-grid-{grid_id}"))
+            .w_full()
+            .child(card_row(cards, cols))
+            .into_any_element()
+    }
+
+    fn templates_detail_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let detail_template = match &self.detail {
+            Some(MarketplaceDetail::Template(id)) => self
+                .templates
+                .iter()
+                .find(|template| &template.id == id)
+                .cloned(),
+            _ => None,
+        };
+        let Some(template) = detail_template else {
+            return div().into_any_element();
+        };
+        let detail = self.template_detail(template, cx);
         div()
             .debug_selector(|| "marketplace-templates-section".into())
             .flex()
             .flex_col()
             .pt_1()
-            .children(section)
+            .child(detail)
             .into_any_element()
     }
 }

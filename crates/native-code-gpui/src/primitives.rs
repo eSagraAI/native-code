@@ -11,8 +11,8 @@ use crate::{
     tokens::{radius, space},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, Role, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use std::{f32::consts::TAU, time::Duration};
 
@@ -313,6 +313,53 @@ impl EmptyState {
     }
 }
 
+/// One equal-width row of a fixed-column grid built from flex children.
+///
+/// Taffy's CSS grid re-measures every child subtree several times per layout
+/// pass; equal-width flex rows with an empty slot for each missing trailing
+/// cell look the same, align with the rows above and lay out once.
+pub(crate) fn grid_row<T: IntoElement>(
+    cells: impl IntoIterator<Item = T>,
+    cols: usize,
+    gap: Pixels,
+) -> AnyElement {
+    let cols = cols.max(1);
+    let mut count = 0;
+    let mut row = div().flex().items_stretch().w_full().min_w_0().gap(gap);
+    for cell in cells.into_iter().take(cols) {
+        row = row.child(div().flex_1().min_w_0().flex().flex_col().child(cell));
+        count += 1;
+    }
+    for _ in count..cols {
+        row = row.child(div().flex_1().min_w_0());
+    }
+    row.into_any_element()
+}
+
+/// Splits `cells` into equal-width flex rows of at most `cols` columns.
+/// Pair with a `flex().flex_col().gap(gap)` container for the row spacing.
+pub(crate) fn grid_rows<T: IntoElement>(
+    cells: impl IntoIterator<Item = T>,
+    cols: usize,
+    gap: Pixels,
+) -> Vec<AnyElement> {
+    let cols = cols.max(1);
+    let mut cells = cells.into_iter();
+    let mut rows = Vec::new();
+    loop {
+        let row_cells: Vec<T> = cells.by_ref().take(cols).collect();
+        if row_cells.is_empty() {
+            break;
+        }
+        let short = row_cells.len() < cols;
+        rows.push(grid_row(row_cells, cols, gap));
+        if short {
+            break;
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +395,53 @@ mod tests {
         );
         assert_eq!(shadow.blur_radius, px(0.));
         assert!(shadow.spread_radius > px(0.));
+    }
+
+    #[gpui::test]
+    fn flex_grid_rows_keep_equal_columns_and_short_rows_aligned(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, Window};
+
+        struct GridFixture;
+        impl Render for GridFixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let cells = (0..5).map(|ix| {
+                    div()
+                        .debug_selector(move || format!("cell-{ix}"))
+                        .h(px(20.))
+                        .into_any_element()
+                });
+                div()
+                    .w(px(620.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(grid_rows(cells, 3, px(10.)))
+            }
+        }
+
+        let (_view, visual) = cx.add_window_view(|_, _| GridFixture);
+        visual.run_until_parked();
+        let c0 = visual.debug_bounds("cell-0").unwrap();
+        let c1 = visual.debug_bounds("cell-1").unwrap();
+        let c2 = visual.debug_bounds("cell-2").unwrap();
+        let c3 = visual.debug_bounds("cell-3").unwrap();
+        let c4 = visual.debug_bounds("cell-4").unwrap();
+        assert!(c0.size.width > px(100.), "cells take an equal column share");
+        assert_eq!(c0.top(), c1.top());
+        assert_eq!(c1.top(), c2.top());
+        assert!(c1.left() > c0.left());
+        assert!(c2.left() > c1.left());
+        for other in [c1, c2] {
+            assert!((c0.size.width - other.size.width).abs() < px(0.5));
+        }
+        // The short second row aligns to the columns above and leaves the
+        // third column empty instead of stretching its two cells.
+        assert!(c3.top() > c0.top());
+        assert_eq!(c3.left(), c0.left());
+        assert_eq!(c4.top(), c3.top());
+        assert_eq!(c4.left(), c1.left());
+        assert!((c3.size.width - c0.size.width).abs() < px(0.5));
+        assert!(visual.debug_bounds("cell-5").is_none());
     }
 
     #[test]

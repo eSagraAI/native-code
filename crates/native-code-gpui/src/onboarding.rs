@@ -1504,10 +1504,10 @@ impl Onboarding {
             ))
             .child(
                 div()
-                    .grid()
-                    .grid_cols(3)
+                    .flex()
+                    .flex_col()
                     .gap(px(6.))
-                    .children(providers),
+                    .children(crate::primitives::grid_rows(providers, 3, px(6.))),
             )
             .child(free_section)
             .child(selected_panel)

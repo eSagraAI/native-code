@@ -117,8 +117,13 @@ pwsh scripts/perf/marketplace-run.ps1 -Binary <native-code.exe> -Mode tour -Out 
   tape Marketplace; las credenciales locales de detección directa siguen siendo
   las de la máquina.
 - `-Mode tour` guarda `PNG` por página y aspecto (`<tema>-<ancho>-<página>`),
-  con un `*.ready` por captura que el script convierte y elimina.
+  con un `*.ready` por captura que el script convierte y elimina. `-Look`
+  filtra temas y anchos de forma independiente: `dark,light` hace todas las
+  anchuras, `860` todas las combinaciones de 860 px y `light,860` solo esa.
 - `-KeepTemp` conserva el perfil temporal; `-DataDir` reutiliza una carpeta.
+- Marketplace dibuja solo las filas cercanas al viewport (virtualización con
+  `ListState`); las fases de hover/scroll/tecleo miden ese coste real y no el
+  de reconstruir todas las tarjetas.
 
 El arranque deja hitos en el log de diagnósticos (`Workspace ready`, `First
 frame started/presented … ms after process start`) y, en builds de desarrollo,

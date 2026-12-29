@@ -408,10 +408,10 @@ impl Bots {
                     .id("bot-computers")
                     .role(Role::RadioGroup)
                     .aria_label(format!("The computer {} runs on", bot.label()))
-                    .grid()
-                    .grid_cols(4)
+                    .flex()
+                    .flex_col()
                     .gap_2()
-                    .children(tiles),
+                    .children(crate::primitives::grid_rows(tiles, 4, px(8.))),
             )
             .child(line(about));
         if let Some(problem) = self.machine_problem(bot, cx) {

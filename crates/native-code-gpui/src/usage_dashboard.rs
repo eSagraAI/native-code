@@ -697,8 +697,20 @@ impl UsageDashboard {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().grid().grid_cols(3).gap(px(10.)).children(primary))
-            .child(div().grid().grid_cols(3).gap(px(10.)).children(secondary))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(crate::primitives::grid_rows(primary, 3, px(10.))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(crate::primitives::grid_rows(secondary, 3, px(10.))),
+            )
             .into_any_element()
     }
 
@@ -1377,6 +1389,38 @@ mod tests {
             visual
                 .debug_bounds("usage-total-assistant-messages")
                 .is_some()
+        );
+        // The totals lay out in three equal flex columns, with the second
+        // group on its own row.
+        let first = visual.debug_bounds("usage-total-tokens").unwrap();
+        let second = visual.debug_bounds("usage-total-cache-hit").unwrap();
+        let third = visual.debug_bounds("usage-total-processed").unwrap();
+        assert_eq!(first.top(), second.top());
+        assert_eq!(second.top(), third.top());
+        assert!(second.left() > first.left());
+        assert!(third.left() > second.left());
+        assert!(
+            (first.size.width - second.size.width).abs() <= px(1.),
+            "first {} second {} third {}",
+            first.size.width,
+            second.size.width,
+            third.size.width
+        );
+        assert!(
+            (second.size.width - third.size.width).abs() <= px(1.),
+            "first {} second {} third {}",
+            first.size.width,
+            second.size.width,
+            third.size.width
+        );
+        let cache_read = visual.debug_bounds("usage-total-cache-read").unwrap();
+        assert!(cache_read.top() > first.top());
+        assert_eq!(cache_read.left(), first.left());
+        assert!(
+            (cache_read.size.width - first.size.width).abs() <= px(1.),
+            "first {} cache_read {}",
+            first.size.width,
+            cache_read.size.width
         );
         assert!(visual.debug_bounds("usage-sort-cost").is_some());
         assert!(visual.debug_bounds("usage-breakdown-row-0").is_some());

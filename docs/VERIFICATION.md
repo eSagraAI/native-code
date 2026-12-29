@@ -16,6 +16,153 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-29**.
 
+## Marketplace virtualizado y filas flex en toda la app (2026-12-29)
+
+Rama `nc/native-8786386217302397-1798552777869` sobre `dev` (`091d55e`),
+Windows 10.0.26300 x64, Rust 1.100.1. Todo se midió con datos aislados
+(`NATIVE_CODE_DATA_DIR`, `USERPROFILE`/`HOME` y proyecto temporales), 2500 apps
+remotas en `connectors/catalog-cache.json` y 300 skills descubiertas, usando
+`CARGO_TARGET_DIR=C:/nc-target-perf` para no tocar el `native-dev` ni la app
+abierta del usuario. Las capturas y perfiles quedaron en `C:/nc-target-perf`
+(no versionados).
+
+### Causas raíz encontradas
+
+- **Sin windowing de tarjetas en Marketplace**: cada frame reconstruía y
+  medía el árbol de todas las tarjetas visibles del catálogo (4 por categoría
+  en la vista curada y hasta 60 en resultados de búsqueda). Teclear reconstruía
+  las 60 tarjetas de Apps por carácter; el pico medía ~24,6 ms y la media
+  ~18,4 ms en esta máquina (≈40–54 fps), con `shape:chars` de miles de
+  caracteres y layout/pintura de las 60 tarjetas en cada frame.
+- **Rejilla CSS de Taffy en otras vistas**: además de Marketplace, quedaban
+  `.grid()`/`.grid_cols()` en Bots (`machine.rs`, `workplace.rs`), onboarding,
+  Settings (`widgets.rs`), usage dashboard y visuals. Taffy re-mide el subárbol
+  de cada celda varias veces por pase; en las migraciones se cambia por filas
+  flex equivalentes.
+- **Sondas de ancho duplicadas**: Marketplace tenía dos `canvas` de ancho
+  (`catalog_anchor` y `surface_anchor`) que podían disparar notificaciones
+  independientes al cambiar columnas.
+
+### Cambios
+
+- `marketplace/mod.rs`: `Marketplace` pasa de un `ScrollHandle` con scroll
+  libre a un `ListState` + `list()` que virtualiza la página entera en filas
+  (`MarketRow`: cabecera, bloque superior, preámbulo con toolbar/avisos/chips,
+  cabecera de sección, **fila de tarjetas** —como máximo `cols` tarjetas—,
+  cuerpo vacío/carga, detalle y pie). Solo se construyen y miden las filas
+  cerca del viewport (`overdraw` de 240 px); `sync_rows()` reconstruye el
+  modelo barato de filas solo cuando cambian la derivación (consulta, categoría,
+  orden, instantánea, revisión de skills/templates), las columnas responsivas,
+  la pestaña o el detalle, y hace `reset` del estado de la lista en ese caso.
+  La sonda de ancho es una sola (`surface_anchor` sobre el viewport de la
+  lista) y decide a la vez `narrow`, columnas de Apps y columnas de
+  Skills/Templates. Las vistas de detalle se mantienen como una única fila.
+  Se añade el contador de test `cards_built`.
+- `marketplace/skills.rs`, `marketplace/templates.rs`: mismas filas
+  virtualizadas para Skills (incluida la paginación con **Show N more**) y
+  Templates; los derivados cacheados siguen alimentando cabeceras, conteos y
+  tarjetas sin reconstruir el catálogo.
+- `primitives.rs`: helpers `grid_row` / `grid_rows` (filas flex con celdas
+  `flex_1().min_w_0()` en columna para estirar el hijo y un hueco por celda
+  faltante). Sustituyen todas las rejillas CSS de producto: `bots/machine.rs`
+  (4 columnas), `bots/workplace.rs` (4), `onboarding.rs` (3),
+  `settings/widgets.rs` (segmentado en una fila), `usage_dashboard.rs`
+  (tarjetas en 3 columnas) y `visuals.rs` (`Node::Grid` con columnas
+  responsivas). `marketplace::card_rows` delega en el helper.
+- `shell/marketplace_perf.rs`: el tour admite filtrar temas y anchos de forma
+  independiente (`-Look dark,light` ya hace todas las anchuras; `-Look
+  light,860` las cruza) y `skill-detail` elige la primera skill ya cargada en
+  lugar de capturarla antes de abrir la pestaña Skills.
+- Tests nuevos/actualizados: virtualización de resultados de Apps y de
+  colecciones de Skills (solo se construyen filas cercanas al viewport, el
+  scroll renderiza nuevas filas, la última tarjeta del límite de 60 no se
+  construye fuera de pantalla); geometría de `grid_row/grid_rows`; y
+  comprobaciones de columnas/anchuras iguales en usage dashboard, onboarding,
+  Bots machine/workplace, Settings segmentado y visuals `Node::Grid`.
+
+### Medidas antes/después (mismo arnés y script)
+
+Perfil `native-dev` real con `scripts/perf/marketplace-run.ps1`, datos
+aislados y mismas fases. El «Antes» es `dev` en `091d55e` (binario compilado en
+`C:/nc-target-perf`); el «Después» es este cambio en el mismo perfil. Las
+cifras son `Window::draw` medio/máximo por fase del informe del arnés.
+
+| Fase | Antes (`091d55e`) | Después |
+| --- | --- | --- |
+| `open:cold` | 10,76 / 20,33 ms | **2,93 / 5,62 ms** |
+| `close` | 6,84 / 16,66 ms | **1,52 / 4,33 ms** |
+| `tabs:load` | 7,84 / 19,02 ms | **2,98 / 5,46 ms** |
+| `tabs:switch` | 11,68 / 23,39 ms | **3,78 / 4,87 ms** |
+| `hover:apps` | 14,47 / 14,47 ms | **2,46 / 3,21 ms** |
+| `scroll:apps` | 14,16 / 18,42 ms | **2,70 / 4,11 ms** |
+| `search:apps` (tecleo, 60 resultados) | 18,38 / 24,62 ms | **3,91 / 6,66 ms** |
+| `category:apps` | 7,22 / 14,84 ms | **2,57 / 2,95 ms** |
+| `sort:apps` | 12,73 / 13,28 ms | **3,07 / 4,06 ms** |
+| `detail:apps` | 9,99 / 18,18 ms | **3,75 / 5,45 ms** |
+| `search:skills` | 13,84 / 26,67 ms | **2,33 / 3,34 ms** |
+| `category:skills` | 7,11 / 23,11 ms | **1,91 / 4,01 ms** |
+| `hover:templates` | 5,44 / 7,84 ms | **2,33 / 2,95 ms** |
+| `scroll:templates` | 7,13 / 7,56 ms | **2,64 / 4,47 ms** |
+| `resize` (1600/1400/1100/900/860/1200) | 6,51 / 6,66 ms | **2,62 / 3,39 ms** |
+| `AVERAGE` del frame log (`draw` medio / peor) | 7,00 / 40,78 ms | **2,70 / 25,53 ms** |
+| `busy` / `main` | 6,5 % / 10,9 % | **2,6 % / 7,8 %** |
+| CPU total del proceso | 7,41 s | **4,41 s** |
+| RSS pico | 129 MB | **121 MB** |
+
+Objetivo de tecleo: peor frame de `search:apps` **24,62 → 6,66 ms** (≈150 fps
+en el peor paso; media 3,91 ms ≈ 255 fps), por debajo del objetivo de ≤8–10 ms.
+El peor valor del `AVERAGE` (25,53 ms) sigue siendo el primer segundo de
+arranque de la app, no una fase de Marketplace. `idle3s:*` sigue en 0 frames.
+
+### Verificación visual real
+
+Tour completo regenerado con el binario final aislado y
+`NATIVE_CODE_MARKETPLACE_TOUR`: 24 capturas reales con `PrintWindow` en
+`C:/nc-target-perf/shots` (no versionadas): Apps, detalle de app, Skills,
+detalle de skill, Templates y detalle de plantilla en oscuro/claro y 1600/860
+px. Revisadas capturas de Apps (1600 oscuro), Skills (860 claro), detalle de
+skill (1600 oscuro) y Templates (claro/oscuro): sin solapes, sin desbordes
+horizontales, 2 columnas en Apps a 1600 y 1 a 860, tarjetas de ancho completo
+a 860 y detalle cabe; la barra de scroll y el espaciado conservan el diseño
+anterior. Las capturas muestran rutas temporales del perfil aislado y la
+detección local de GitHub directo (no se versionan).
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — solo aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui -p native-code-host --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores. |
+| Tests Marketplace (`-- marketplace --test-threads=1`) | **OK — 31 passed, 0 failed**: incluye las 2 pruebas nuevas de virtualización (Apps y Skills) y las de caché/invalidación previas. |
+| Tests `primitives::tests::flex_grid_rows_keep_equal_columns_and_short_rows_aligned` | **OK — 1 passed**. |
+| Tests usage dashboard / onboarding (`-- usage_dashboard`, `-- shell::onboarding`) | **OK — 3 / 6 passed**, con las nuevas comprobaciones de columnas iguales. |
+| Tests Bots (`-- bots::tests::machine::`, `-- bots::tests::workplace::`) | **OK** — incluye las comprobaciones de filas de 4 columnas en máquina y workplace. |
+| Tests visuals (`-- visuals:: --test-threads=1`) | **OK — 23 passed**: incluye el nuevo test de `Node::Grid` en 2 columnas. |
+| Tests Settings (`-- settings::layout_tests:: --test-threads=1`) | **OK — 26 passed**: incluye el segmentado de tema con columnas iguales y las páginas de Settings con filas flex. |
+| Tests de superficies clásicas (`shell::classic_surface_tests --test-threads=1`) | **OK — 18 passed**. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos, versión 0.8.3, sin workflows, 255 includes, 466 enlaces Markdown, secretos). |
+| `npm run check:fast` | **OK** — higiene, bundles, fork GPUI y Node (24 pass, 2 skip macOS). |
+| Perfil `native-dev` real, antes y después | **OK** — `scripts/perf/marketplace-run.ps1` con `C:/nc-target-perf/native-dev/native-code.exe`, procesos aislados. |
+| Tour visual real | **OK** — 24 PNG en `C:/nc-target-perf/shots` con `-Mode tour` (sin `-Look`, todas las combinaciones). |
+
+### Límites
+
+- Virtualización por filas: las filas fuera del viewport más el `overdraw` no
+  se construyen ni aparecen en el árbol de accesibilidad hasta que se hacen
+  visibles al hacer scroll (igual que las listas virtualizadas existentes de
+  transcript/diff). Los tests de superficie que consultan elementos lejanos
+  usan ventanas altas; los nuevos tests de virtualización usan 760 px y
+  comprueban explícitamente que la tarjeta 60 no existe.
+- El tamaño del scrollbar de una lista virtualizada se afina a medida que se
+  miden las filas visibles (modo `Visible` de `ListState`); el contenido de
+  detalle se sigue dibujando como una sola fila sin virtualizar (coste medido
+  ~3–5 ms).
+- No se recompiló el perfil `release` en esta pasada; todas las medidas son
+  `native-dev` con el mismo arnés que la pasada #200. No se ejecutó la suite
+  completa de `native-code-core`/`native-code-gpui`; la verificación fue
+  dirigida a las áreas tocadas, higiene y scripts.
+
 ## Inbox con Gitea (2026-12-29)
 
 Nuevo proveedor `gitea` en core, página Inbox y **Settings → Inbox → Services**

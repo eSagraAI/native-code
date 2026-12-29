@@ -1827,6 +1827,143 @@ fn marketplace_responsive_layout_and_themes_stay_within_bounds(cx: &mut TestAppC
     }
 }
 
+#[gpui::test]
+fn marketplace_virtualizes_long_result_lists_and_renders_more_on_scroll(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let mut snapshot = ConnectorsService::default_snapshot();
+    let base = snapshot.apps[0].clone();
+    for ix in 0..80 {
+        snapshot.apps.push(remote_app(
+            &base,
+            &format!("remote_virtual_{ix:02}"),
+            &format!("Remote Virtual {ix:02}"),
+            "Syncs calendars and engineering workflows across tools.",
+            "developer",
+            "Developer",
+            "RV",
+        ));
+    }
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.connectors.snapshot = Some(Arc::new(snapshot));
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            view.connectors.query = "remote virtual".into();
+            view.connectors.category = "all".into();
+            view.app_sort = AppSort::Curated;
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    visual.simulate_resize(size(px(1200.), px(760.)));
+    visual.run_until_parked();
+    settle(visual);
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-remote_virtual_00")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-remote_virtual_59")
+            .is_none()
+    );
+
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.cards_built = 0;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let built = harness
+        .window
+        .update(visual, |view, _, _| view.cards_built)
+        .unwrap();
+    assert!(built > 0, "visible cards must be built");
+    assert!(
+        built <= 30,
+        "only rows near the viewport should build, built {built} of 60 cards"
+    );
+
+    // Scrolling inside the list renders only the newly visible window.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.cards_built = 0;
+            view.list.scroll_by(px(900.));
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let (scrolled, top) = harness
+        .window
+        .update(visual, |view, _, _| {
+            (view.cards_built, view.list.logical_scroll_top().item_ix)
+        })
+        .unwrap();
+    assert!(top > 0, "the list must move when scrolled");
+    assert!(
+        scrolled > 0 && scrolled <= 30,
+        "built {scrolled} after scroll"
+    );
+}
+
+#[gpui::test]
+fn marketplace_virtualizes_long_skill_collections(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let items: Vec<native_code_core::skills::catalog::CatalogSkill> = (0..130)
+        .map(|ix| test_catalog_skill(ix, "personal"))
+        .collect();
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.skills.items = items;
+            view.skills.loaded = true;
+            view.skills.loading = false;
+            view.skills.revision = view.skills.revision.wrapping_add(1);
+            view.skills.query.clear();
+            view.skills.category = "all".into();
+            view.skills.sort = SkillSort::Default;
+            view.skills_page = SEARCH_RESULT_LIMIT;
+            view.select_tab(MarketplaceTab::Skills, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    visual.simulate_resize(size(px(1200.), px(760.)));
+    visual.run_until_parked();
+    settle(visual);
+    assert!(
+        visual
+            .debug_bounds("marketplace-skill-card-library-skill-000")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-skill-card-library-skill-059")
+            .is_none()
+    );
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.cards_built = 0;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let built = harness
+        .window
+        .update(visual, |view, _, _| view.cards_built)
+        .unwrap();
+    assert!(built > 0, "visible skill cards must be built");
+    assert!(
+        built <= 30,
+        "only rows near the viewport should build, built {built} of 60 skill cards"
+    );
+}
+
 fn test_catalog_skill(
     index: usize,
     collection: &str,
