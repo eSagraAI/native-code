@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
 ### Añadido
 
 - **Tarjetas premium para las tools web nativas** (`web_search`, `web_fetch`

@@ -4043,7 +4043,7 @@ dependencies = [
 
 [[package]]
 name = "native-code-core"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "aes-gcm",
  "async-channel",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "native-code-gpui"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "native-code-host"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -4185,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "native-code-mobile-link"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "jni",
