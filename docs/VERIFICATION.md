@@ -16,6 +16,39 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-29**.
 
+## Sin GitHub Actions: paquetes del host locales en la release (2026-12-29)
+
+Se elimina `.github/workflows/host.yml`; `scripts/check-repo.mjs` vuelve a
+rechazar cualquier workflow (ADR 0004) y `npm run release` ya no descarga
+artefactos de Actions: exige los cuatro paquetes del host en `dist/host` (o
+`--host-packages`) y verifica su SHA-256 antes de publicar. ADR 0008 y
+[`RELEASES.md`](RELEASES.md) actualizados.
+
+- `node scripts/check-repo.mjs`: 6 comprobaciones OK, incluido «Sin workflows de
+  GitHub Actions»; con un `.github/workflows/test.yml` temporal falla con «No
+  debe haber workflows de GitHub Actions».
+- `node --test scripts/native-update.test.mjs`: 10 pasan; la prueba de paquetes
+  del host cubre carpeta inexistente, faltan archivos (los nombra todos),
+  `.sha256` inválido, SHA-256 que no coincide y la copia con `.sha256`
+  normalizado.
+- `node scripts/release-native.mjs --dry-run --host-packages …`: con carpeta
+  inexistente, vacía, sin `linux-arm64` o con un SHA-256 falso se detiene antes
+  de compilar con el error correspondiente.
+- `npm run release -- --dry-run` (con los cuatro paquetes locales de CI previa
+  en `dist/host` y clave efímera): compila release, empaqueta el instalador
+  NSIS, firma el feed, verifica con `verify_native_update` (`Verified signed
+  feed and package NativeCode_0.8.3_x64-setup.exe`), deja `SHA256SUMS.txt` con
+  los seis artefactos (verificados con `sha256sum -c`) y no publica nada.
+  `--skip-build` termina con código 0 en 40 s.
+- `npm run check:fast`: 24 pruebas pasan, 2 omitidas por plataforma.
+- Sin Actions en el repositorio (`actions/permissions.enabled=false`), sin
+  ejecuciones en curso.
+
+Sin probar en esta sesión: la compilación cruzada `darwin-arm64` en el Mac Intel
+y `linux-arm64` en Linux x64 (el script comprueba el target de Rust, exporta el
+linker y el compilador cruzados y da instrucciones si faltan); los paquetes
+usados en la prueba se descargaron de la última ejecución de CI ya existente.
+
 ## Máquinas remotas y Bots en un Mac o Linux (2026-12-29)
 
 Host propio (`crates/native-code-host`), Settings → Connections y **Runs on** de
@@ -81,7 +114,10 @@ las pruebas se lanzan desde Git Bash, por su variable `SHELL`.
 - Claude Code o Codex reales en la máquina remota.
 - Descarga desde una release publicada: la primera con paquetes del host será la
   siguiente a este cambio.
-- Equipos arm64 reales; solo los compila y prueba la CI.
+- Equipos arm64 reales: solo se compilaron y probaron en runners de CI cuando
+  existían; sin CI, `darwin-arm64` y `linux-arm64` se compilan cruzados con
+  `scripts/package-host.sh --arch arm64` y no se han ejecutado en hardware
+  arm64.
 
 ## Telegram por Bot con @BotFather (2026-12-28)
 

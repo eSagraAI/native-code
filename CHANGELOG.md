@@ -160,6 +160,15 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Sin GitHub Actions; paquetes del host locales en la release**
+  ([`docs/RELEASES.md`](docs/RELEASES.md),
+  [ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)): se elimina
+  `.github/workflows/host.yml` y `scripts/check-repo.mjs` vuelve a rechazar
+  cualquier workflow (ADR 0004). `scripts/package-host.sh` compila también la
+  otra arquitectura (`darwin-arm64` desde un Mac Intel y `linux-arm64` desde
+  Linux x64); `npm run release` toma los cuatro paquetes de `dist/host` (o
+  `--host-packages <carpeta>`), exige que estén todos y verifica su SHA-256
+  antes de publicar.
 - **Projects & threads rediseñado** ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
   una sola columna de proyectos en lugar de dos tarjetas de alturas distintas
   con huecos. La cabecera dice en una frase qué está pasando, los filtros pasan

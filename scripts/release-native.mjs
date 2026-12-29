@@ -8,13 +8,11 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withCargoInPath } from "./cargo-env.mjs";
@@ -95,8 +93,9 @@ function printHelp() {
   --binary <ruta>       Usa un ejecutable concreto (implica no compilar)
   --out-dir <ruta>      Directorio de salida (por defecto dist/v<versión>)
   --notes-file <ruta>   Notas de release en Markdown (por defecto CHANGELOG)
-  --host-packages <dir> Paquetes de Native Code Host ya compilados (por defecto,
-                        los del workflow host.yml para el commit actual)
+  --host-packages <dir> Carpeta con los cuatro paquetes de Native Code Host ya
+                        compilados (native-code-host-*.tar.gz y su .sha256);
+                        por defecto dist/host. Ver docs/RELEASES.md.
   --repo <owner/name>   Repositorio de GitHub (por defecto eSagraAI/native-code)
   --published-at <iso>  Fecha ISO de publicación del feed
   --skip-verify         Omite el verificador Rust offline (no recomendado)
@@ -158,52 +157,52 @@ ${signatureNotice}
 `;
 }
 
-export const HOST_PACKAGES = ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"].map(
-  (name) => `native-code-host-${name}.tar.gz`,
-);
+export const HOST_PACKAGES = [
+  "native-code-host-darwin-x64.tar.gz",
+  "native-code-host-darwin-arm64.tar.gz",
+  "native-code-host-linux-x64.tar.gz",
+  "native-code-host-linux-arm64.tar.gz",
+];
 
-/** Copy every host package into the release, checking it against its own SHA-256. */
-export function collectHostPackages(from, outDir) {
+/** Checks the four host packages exist next to their `.sha256` and the digests match. */
+export function verifyHostPackages(from) {
+  if (!existsSync(from)) {
+    throw new Error(
+      `La carpeta de paquetes del host no existe: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+    );
+  }
+  if (!statSync(from).isDirectory()) {
+    throw new Error(
+      `La ruta de paquetes del host no es un directorio: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+    );
+  }
+  const missing = HOST_PACKAGES.flatMap((filename) => [filename, `${filename}.sha256`]).filter(
+    (name) => !existsSync(join(from, name)),
+  );
+  if (missing.length) {
+    throw new Error(
+      `Faltan paquetes del host en ${from}: ${missing.join(", ")}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+    );
+  }
   return HOST_PACKAGES.map((filename) => {
-    const source = join(from, filename);
-    if (!existsSync(source) || !existsSync(`${source}.sha256`)) {
-      throw new Error(`Falta ${filename} o su .sha256 en ${from}`);
+    const recorded = readFileSync(join(from, `${filename}.sha256`), "utf8").trim().split(/\s+/)[0];
+    const expected = (recorded ?? "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(expected)) {
+      throw new Error(`El .sha256 de ${filename} no contiene un SHA-256 válido.`);
     }
-    const expected = readFileSync(`${source}.sha256`, "utf8").trim().split(/\s+/)[0];
-    const sha256 = sha256File(source);
+    const sha256 = sha256File(join(from, filename));
     if (sha256 !== expected) throw new Error(`El SHA-256 de ${filename} no coincide.`);
-    copyFileSync(source, join(outDir, filename));
-    writeFileSync(join(outDir, `${filename}.sha256`), `${sha256}  ${filename}\n`, "utf8");
     return { filename, sha256 };
   });
 }
 
-function downloadHostPackages({ repo, commit, into, env }) {
-  const runs = JSON.parse(
-    capture(
-      "gh",
-      [
-        "run", "list", "--repo", repo, "--workflow", "host.yml", "--commit", commit,
-        "--status", "success", "--limit", "1", "--json", "databaseId",
-      ],
-      { cwd: root, env },
-    ),
-  );
-  if (!runs.length) {
-    throw new Error(
-      `El workflow host.yml no tiene una ejecución correcta para ${commit}. Espera a que termine, lánzalo con \`gh workflow run host.yml --ref main\` o usa --host-packages <dir>.`,
-    );
-  }
-  for (const filename of HOST_PACKAGES) {
-    run(
-      "gh",
-      [
-        "run", "download", String(runs[0].databaseId), "--repo", repo,
-        "--name", filename.replace(".tar.gz", ""), "--dir", into,
-      ],
-      { cwd: root, env },
-    );
-  }
+/** Copies every verified host package into the release. */
+export function collectHostPackages(from, outDir) {
+  return verifyHostPackages(from).map(({ filename, sha256 }) => {
+    copyFileSync(join(from, filename), join(outDir, filename));
+    writeFileSync(join(outDir, `${filename}.sha256`), `${sha256}  ${filename}\n`, "utf8");
+    return { filename, sha256 };
+  });
 }
 
 export function ghReleaseArgs({
@@ -256,6 +255,12 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`Repositorio de release inválido: ${repo}`);
   }
+  // Falla antes de compilar si no están los cuatro paquetes locales del host o
+  // su SHA-256 no coincide; la release siempre los incluye todos.
+  const hostPackagesDir = options.hostPackages
+    ? resolve(options.hostPackages)
+    : join(root, "dist", "host");
+  verifyHostPackages(hostPackagesDir);
 
   let notes;
   if (options.notesFile) {
@@ -368,25 +373,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
-  let hostPackages = [];
-  if (options.hostPackages) {
-    hostPackages = collectHostPackages(resolve(options.hostPackages), outDir);
-  } else if (options.dryRun) {
-    console.warn("[release] --dry-run sin --host-packages: no se incluyen los paquetes del host remoto.");
-  } else {
-    const downloads = mkdtempSync(join(tmpdir(), "native-code-host-"));
-    try {
-      downloadHostPackages({
-        repo,
-        commit: capture("git", ["rev-parse", "HEAD"], { cwd: root }),
-        into: downloads,
-        env,
-      });
-      hostPackages = collectHostPackages(downloads, outDir);
-    } finally {
-      rmSync(downloads, { recursive: true, force: true });
-    }
-  }
+  const hostPackages = collectHostPackages(hostPackagesDir, outDir);
 
   const portableName = `native-code-${version.raw}-windows-x64.exe`;
   const portablePath = join(outDir, portableName);

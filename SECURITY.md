@@ -26,7 +26,8 @@ vulnerabilidad o un problema de seguridad:
 
 ## CI local
 
-El único workflow de GitHub Actions es `.github/workflows/host.yml`: compila y
-prueba el host remoto en macOS y Linux, sin secretos y con permiso de solo
-lectura. El resto de comprobaciones se ejecuta en local con `npm run check` (ver
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) antes de abrir o integrar un PR.
+No hay GitHub Actions ni workflows en el repositorio: todas las comprobaciones
+se ejecutan en local con `npm run check` (ver
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) antes de abrir o integrar un PR. Los
+paquetes del host remoto se compilan en equipos propios y su SHA-256 se verifica
+al preparar una release ([docs/RELEASES.md](docs/RELEASES.md)).

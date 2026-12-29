@@ -47,7 +47,7 @@ Resultado observado:
 ## Checklist
 
 - [ ] La rama base es `dev` (o `main` solo si es una integración desde `dev`).
-- [ ] No se ha añadido ningún workflow aparte de `.github/workflows/host.yml` (ADR 0008).
+- [ ] No se ha añadido ningún workflow de GitHub Actions (ADR 0004); `check-repo` los rechaza.
 - [ ] No se reintroducen Tauri, React, webview ni Node en el runtime de escritorio.
 - [ ] No hay secretos, credenciales, rutas personales ni artefactos de build.
 - [ ] `CHANGELOG.md` actualizado si el cambio es visible o relevante.

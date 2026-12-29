@@ -76,7 +76,6 @@ const requiredFiles = [
   "docs/adr/0005-rebranding-por-fases.md",
   "docs/adr/0006-gestion-fork-gpui.md",
   "docs/adr/0008-host-propio-para-maquinas-remotas.md",
-  ".github/workflows/host.yml",
   "scripts/package-host.sh",
   "crates/native-code-host/Cargo.toml",
   "crates/native-code-gpui/Cargo.toml",
@@ -138,17 +137,24 @@ if (versionSync.errors.length) {
   ok(`Versión única sincronizada (${versionSync.version})`);
 }
 
-// 2. Workflows permitidos --------------------------------------------------
-// Solo el host remoto usa GitHub Actions: sus paquetes de macOS y Linux no se
-// pueden compilar en Windows (docs/adr/0008-host-propio-para-maquinas-remotas.md).
-const allowedWorkflows = new Set([".github/workflows/host.yml"]);
-const unexpectedWorkflows = walk(".github", (file) => /\.ya?ml$/i.test(file))
-  .map(display)
-  .filter((file) => !file.startsWith(".github/ISSUE_TEMPLATE/") && !allowedWorkflows.has(file));
-if (unexpectedWorkflows.length) {
-  fail(`Workflows de GitHub Actions no permitidos: ${unexpectedWorkflows.join(", ")}`);
+// 2. Sin workflows de GitHub Actions --------------------------------------
+// El CI es 100 % local (docs/adr/0004-ci-local-sin-actions.md); los paquetes
+// del host remoto se compilan en equipos propios y se pasan a la release.
+const workflows = ["workflows"].filter((name) =>
+  existsSync(join(root, ".github", name)),
+);
+const workflowYaml = walk(".github", (file) => {
+  if (!/\.(ya?ml)$/i.test(file)) return false;
+  // Las plantillas de issues son YAML, pero no son workflows.
+  return !display(file).startsWith(".github/ISSUE_TEMPLATE/");
+});
+if (workflows.length || workflowYaml.length) {
+  fail(
+    "No debe haber workflows de GitHub Actions (.github/workflows o YAML de workflow): " +
+      [...workflows.map((name) => `.github/${name}`), ...workflowYaml.map(display)].join(", "),
+  );
 } else {
-  ok("Sin workflows de GitHub Actions fuera del host remoto");
+  ok("Sin workflows de GitHub Actions");
 }
 
 // 3. Includes literales de Rust -------------------------------------------

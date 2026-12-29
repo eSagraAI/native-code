@@ -25,13 +25,14 @@ resume el estado real; el registro de verificaciones está en
   instantánea `gpui-pre*` 0.3.9 fijada (ver [`GPUI_FORK.md`](GPUI_FORK.md)). Los
   parches de macOS/Linux se conservan y compilan cuando se aborden esos ports,
   pero no se ejecutan en Windows.
-- **CI local**: la verificación es `npm run check`. GitHub Actions solo compila
-  y prueba el host de máquinas remotas en macOS y Linux (`host.yml`). El proceso de
-  release es local y reproducible (`npm run release`, con `--dry-run`), con feed
-  `latest.json` firmado con clave propia y updater nativo. La primera release
-  firmada real (con clave privada y, si procede, certificado Authenticode del
-  mantenedor) queda pendiente de ejecutar el proceso; ver
-  [`RELEASES.md`](RELEASES.md).
+- **CI local**: la verificación es `npm run check`; no hay GitHub Actions. Los
+  paquetes del host de máquinas remotas (macOS y Linux) se compilan con
+  `scripts/package-host.sh` en equipos propios y `npm run release` los exige en
+  `dist/host` con su SHA-256 verificado. El proceso de release es local y
+  reproducible (`npm run release`, con `--dry-run`), con feed `latest.json`
+  firmado con clave propia y updater nativo. La primera release firmada real
+  (con clave privada y, si procede, certificado Authenticode del mantenedor)
+  queda pendiente de ejecutar el proceso; ver [`RELEASES.md`](RELEASES.md).
 - **Regeneración de bundles del editor**: `native-editor.js`, `native-format.js`,
   `editor-palettes.json`, `settings-arcade.js` y su licencia se regeneran con
   `npm run editor:build` desde `scripts/editor-tools/` (F2). Para regenerarlos

@@ -115,7 +115,9 @@
   release con la clave pública, empaqueta, firma, calcula `SHA256SUMS.txt`,
   escribe `latest.json`, verifica con el ejemplo Rust `verify_native_update` y
   publica con `gh release create` (`--dry-run` omite solo la publicación). Los
-  paquetes del host remoto los compila `.github/workflows/host.yml`.
+  paquetes del host remoto se compilan en local con `scripts/package-host.sh`
+  (macOS y Linux) y `npm run release` los toma de `dist/host` verificando su
+  SHA-256.
 
 ## Motores personalizados y transporte OpenAI-compatible
 

@@ -4,7 +4,8 @@
 #
 #   scripts/package-host.sh [--out DIR] [--arch x64|arm64]
 #
-# --arch builds for the other Mac architecture; Linux builds for its own.
+# --arch cross-compiles for the other architecture: arm64 on an Intel Mac, or
+# arm64 on x64 Linux with gcc-aarch64-linux-gnu.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,9 +35,49 @@ case "$arch" in
   arm64) triple="aarch64-$triple" ;;
   *) echo '--arch is x64 or arm64' >&2; exit 2 ;;
 esac
-if [ "$os" = linux ] && [ "$arch" != "$native" ]; then
-  echo "Build the $arch package on a Linux $arch machine." >&2
-  exit 1
+if [ "$arch" != "$native" ]; then
+  if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "$triple"; then
+    echo "Falta el target de Rust $triple. Añádelo con: rustup target add $triple" >&2
+    exit 1
+  fi
+  if [ "$os" = darwin ]; then
+    if ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1; then
+      echo 'Hace falta Xcode Command Line Tools con el SDK de macOS: xcode-select --install' >&2
+      exit 1
+    fi
+  fi
+  if [ "$os" = linux ]; then
+    case "$triple" in
+      aarch64-unknown-linux-gnu)
+        linker="${CC_aarch64_unknown_linux_gnu:-${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-gcc}}"
+        ar="${AR_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-ar}"
+        ;;
+      x86_64-unknown-linux-gnu)
+        linker="${CC_x86_64_unknown_linux_gnu:-${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-x86_64-linux-gnu-gcc}}"
+        ar="${AR_x86_64_unknown_linux_gnu:-x86_64-linux-gnu-ar}"
+        ;;
+      *)
+        echo "No hay herramientas cruzadas conocidas para $triple." >&2
+        exit 1
+        ;;
+    esac
+    if ! command -v "$linker" >/dev/null 2>&1; then
+      echo "No se encontró '$linker'. Para Linux $arch instala el compilador cruzado (en Debian/Ubuntu para arm64: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu) o define CC_<triple> / CARGO_TARGET_<TRIPLE>_LINKER." >&2
+      exit 1
+    fi
+    case "$triple" in
+      aarch64-unknown-linux-gnu)
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$linker"
+        export CC_aarch64_unknown_linux_gnu="$linker"
+        export AR_aarch64_unknown_linux_gnu="$ar"
+        ;;
+      x86_64-unknown-linux-gnu)
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$linker"
+        export CC_x86_64_unknown_linux_gnu="$linker"
+        export AR_x86_64_unknown_linux_gnu="$ar"
+        ;;
+    esac
+  fi
 fi
 
 manifest=crates/native-code-gpui/Cargo.toml
