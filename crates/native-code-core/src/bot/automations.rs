@@ -356,10 +356,18 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
     };
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook" | "app_event"
+        "time"
+            | "github"
+            | "linear"
+            | "jira"
+            | "gitlab"
+            | "gitea"
+            | "azuredevops"
+            | "webhook"
+            | "app_event"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab, azuredevops, webhook or app_event"
+            "trigger kind must be time, github, linear, jira, gitlab, gitea, azuredevops, webhook or app_event"
                 .into(),
         );
     }

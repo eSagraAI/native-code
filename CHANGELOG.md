@@ -9,6 +9,19 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Inbox con Gitea** ([`docs/INBOX.md`](docs/INBOX.md)): nuevo proveedor
+  `gitea` para instancias propias (por ejemplo en una VPS accesible por
+  Tailscale), con la misma integración que GitHub/GitLab en la página Inbox y
+  en **Settings → Inbox → Services**: URL base con barra final o subruta
+  (`/gitea/`), token de acceso validado con `GET /api/v1/user` y guardado en
+  `gitea-config.json` (cabecera `Authorization: token <token>`), detección del
+  repo por remoto Git cuando coincide el host, issues y pull requests (asignados
+  y con review pedida en **Needs my attention**), detalle, hilo con comentarios
+  y reviews, publicación de comentarios, archivos y diff del PR, estados
+  open/closed/merged, labels, assignees, draft, mergeable y paginación
+  `page`/`limit` con `Link`/`X-Total-Count`. Errores 401/404 claros, glifo
+  propio `inbox-gitea`, fila en Settings y triggers de automatización
+  `gitea` (`issue_opened`, `pull_request_opened`).
 - **Máquinas remotas: añade tu Mac o un Linux**
   ([`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md)): **Settings → Connections →
   Add machine** instala por SSH un host propio, escrito en Rust y sin Node.js,

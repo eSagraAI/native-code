@@ -51,6 +51,7 @@ pub(crate) fn asset(app_id: &str) -> Option<(&'static str, Paint)> {
         "confluence" => ("connectors/confluence.svg", Paint::Own),
         "bitbucket" => ("connectors/bitbucket.svg", Paint::Own),
         "gitlab" => ("connectors/gitlab.svg", Paint::Own),
+        "gitea" => ("connectors/gitea.svg", Paint::Own),
         "azuredevops" => ("connectors/azuredevops.svg", Paint::Own),
         "supabase" => ("connectors/supabase.svg", Paint::Own),
         "todoist" => ("connectors/todoist.svg", Paint::Own),

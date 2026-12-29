@@ -61,6 +61,7 @@ fn trigger_mark(kind: &str, side: f32) -> AnyElement {
         "github" => ("inbox-github", content(0.65)),
         "linear" => ("inbox-linear", content(0.65)),
         "jira" => ("inbox-jira", rgb(0x2684ff).into()),
+        "gitea" => ("inbox-gitea", rgb(0x609926).into()),
         "azuredevops" => ("inbox-azuredevops", content(0.65)),
         "webhook" => ("zap", content(0.65)),
         "app_event" => ("zap", content(0.65)),

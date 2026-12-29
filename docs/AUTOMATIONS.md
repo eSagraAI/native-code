@@ -45,8 +45,8 @@ Datos en disco (misma SQLite de sesiones que las automatizaciones):
 
 ## Triggers
 
-Tipos soportados: `time`, `github`, `linear`, `jira`, `gitlab`, `azuredevops`,
-`webhook` y `app_event`. Las automatizaciones existentes (sin `triggers` o sin
+Tipos soportados: `time`, `github`, `linear`, `jira`, `gitlab`, `gitea`,
+`azuredevops`, `webhook` y `app_event`. Las automatizaciones existentes (sin `triggers` o sin
 campos nuevos) se hidratan con el trigger legacy y conservan su JSON: los
 campos nuevos usan `serde(default)` y se omiten cuando están vacíos.
 

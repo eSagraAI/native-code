@@ -4,8 +4,24 @@
 esperando del usuario, de todos los hilos y Bots, y permite contestarlo sin
 abrir cada conversación.
 
-No sustituye al **Inbox** de GitHub, Linear, Jira, GitLab y Azure DevOps, que
-sigue siendo la bandeja de trabajo externo. Son dos destinos distintos.
+No sustituye al **Inbox** de GitHub, Linear, Jira, GitLab, Gitea y Azure DevOps,
+que sigue siendo la bandeja de trabajo externo. Son dos destinos distintos.
+
+## Proveedores externos
+
+El Inbox se configura en **Settings → Inbox** (o desde **Add connection** en la
+página Inbox). GitHub usa `gh`; Azure DevOps, Jira y Gitea usan URL y token;
+GitLab usa URL y token personal; Linear usa una API key.
+
+Gitea habla con su API v1 (`/api/v1`) usando la cabecera
+`Authorization: token <token>`. La URL base admite barra final y subruta (por
+ejemplo `https://host/gitea/`); el token se valida con `GET /api/v1/user` y se
+guarda solo en `gitea-config.json` dentro de la carpeta de datos, nunca en claro
+en la UI ni en los logs. El repositorio de cada proyecto se detecta desde su
+remoto Git cuando el host coincide con la URL configurada. Lista issues y pull
+requests (asignados y con review pedida en **Needs my attention**), muestra
+detalle, hilo con comentarios y reviews, publica comentarios y lee archivos y
+diff del PR.
 
 ## Qué aparece
 

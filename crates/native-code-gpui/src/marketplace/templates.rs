@@ -281,7 +281,8 @@ impl Marketplace {
                         icon(
                             match trigger_kind {
                                 "time" => "clock",
-                                "github" | "gitlab" | "linear" | "jira" | "azuredevops" => "inbox",
+                                "github" | "gitlab" | "gitea" | "linear" | "jira"
+                                | "azuredevops" => "inbox",
                                 _ => "zap",
                             },
                             12.,
