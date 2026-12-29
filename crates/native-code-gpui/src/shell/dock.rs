@@ -183,6 +183,8 @@ impl Shell {
                 // Before its first frame, so a click on the dock cannot take
                 // focus from the app in use.
                 crate::window_style::non_activating_popup(window);
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::no_shadow(window);
                 cx.new(|cx| DockView::new(owner_for_view, window, cx))
             });
             let _ = owner.update(cx, |shell, cx| {
@@ -222,7 +224,6 @@ impl Shell {
         let entity = cx.entity();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                #[cfg(any(windows, target_os = "linux"))]
                 crate::tray::show(window);
                 entity.update(cx, |shell, cx| {
                     shell.window_visible = true;

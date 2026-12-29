@@ -35,8 +35,8 @@ pub enum PackageKind {
     Deb,
     Rpm,
     Nsis,
-    /// Unpacked by hand on Linux: it hears about new versions, but nothing
-    /// replaces it.
+    /// Unpacked by hand on Linux, or a Mac app without a Developer ID: it hears
+    /// about new versions, but nothing replaces it.
     Tarball,
 }
 
@@ -73,8 +73,15 @@ impl Installation {
             if !plist.contains(&format!("<string>{APP_ID}</string>")) {
                 return Err("This is not a Native Code bundle".into());
             }
+            if translocated(app) {
+                return Err("Move Native Code to the Applications folder and open it from there to get updates".into());
+            }
             Ok(Self {
-                kind: PackageKind::App,
+                kind: if install::has_developer_id(app) {
+                    PackageKind::App
+                } else {
+                    PackageKind::Tarball
+                },
                 path: app.to_path_buf(),
             })
         }
@@ -135,6 +142,13 @@ impl Installation {
             self.kind.suffix()
         ))
     }
+}
+
+/// macOS runs a downloaded app from a read-only copy until the user moves it.
+#[cfg(any(target_os = "macos", test))]
+fn translocated(app: &Path) -> bool {
+    app.components()
+        .any(|part| part.as_os_str() == "AppTranslocation")
 }
 
 #[derive(Clone, Debug)]

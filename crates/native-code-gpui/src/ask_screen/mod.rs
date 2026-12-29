@@ -39,6 +39,7 @@ use std::{
 /// `App: Ask the Screen`.
 pub(crate) const DEFAULT_SHORTCUT: &str = "alt-q";
 pub(crate) const KEYBINDING: &str = "App: Ask the Screen";
+const FEATURE: &str = "Ask the screen";
 const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// Resolves the shortcut from preferences (or the default / disabled state).
@@ -70,7 +71,6 @@ pub(crate) struct Controller {
     pub staging_dir: Option<PathBuf>,
     /// The dock seat that asked, when the capture was started from one.
     pub seat: Option<crate::shell::SeatId>,
-    #[cfg(any(windows, target_os = "linux"))]
     pub registration: Option<crate::global_hotkey::Registration>,
 }
 
@@ -94,26 +94,21 @@ impl Controller {
         }
         self.config = config;
         self.error = None;
-        #[cfg(any(windows, target_os = "linux"))]
+        // Unregister the old chord before asking for the new one.
+        self.registration = None;
+        if crate::platform::ask_screen()
+            && prefs.ask_screen
+            && allow_register
+            && let Some(shortcut) = shortcut
         {
-            // Unregister the old chord before asking for the new one.
-            self.registration = None;
-            if crate::platform::ask_screen()
-                && prefs.ask_screen
-                && allow_register
-                && let Some(shortcut) = shortcut
-            {
-                match crate::global_hotkey::Registration::new(&shortcut) {
-                    Ok((registration, receiver)) => {
-                        self.registration = Some(registration);
-                        return Some(receiver);
-                    }
-                    Err(error) => self.error = Some(error.user_message()),
+            match crate::global_hotkey::Registration::new(&shortcut) {
+                Ok((registration, receiver)) => {
+                    self.registration = Some(registration);
+                    return Some(receiver);
                 }
+                Err(error) => self.error = Some(error.user_message(FEATURE)),
             }
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let _ = (prefs, allow_register, shortcut);
         None
     }
 
@@ -1228,6 +1223,8 @@ pub(crate) fn open_overlay_windows(
         };
         let screen_for_window = screen.clone();
         let handle = cx.open_window(options, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::cover_screen(window, cx);
             if is_control {
                 crate::window_style::borderless_popup(window);
             } else {

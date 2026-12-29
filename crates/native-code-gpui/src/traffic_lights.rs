@@ -9,8 +9,9 @@
 //! own inset, so on macOS versions whose buttons report a larger frame the
 //! container grows and anything measured from its bottom sinks below the bar.
 
+use crate::platform::macos::ns_window;
 use gpui::Window;
-use objc2_app_kit::{NSLayoutAttribute, NSView, NSWindow, NSWindowButton};
+use objc2_app_kit::{NSLayoutAttribute, NSView, NSWindowButton};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 const BUTTON_SIZE: f64 = 14.;
@@ -84,15 +85,6 @@ pub(crate) fn position(zoom: f32, title_bar_height: f32) -> gpui::Point<gpui::Pi
     )
 }
 
-fn ns_window(window: &Window) -> Option<objc2::rc::Retained<NSWindow>> {
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return None;
-    };
-    // SAFETY: GPUI's AppKit handle points at its live content view.
-    let view = unsafe { &*appkit.ns_view.as_ptr().cast::<NSView>() };
-    view.window()
-}
 /// Return keyboard input to GPUI after interacting with an embedded native view.
 pub(crate) fn focus_content(window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {

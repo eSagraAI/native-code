@@ -10,8 +10,9 @@ resume el estado real; el registro de verificaciones está en
 ## Estado de esta base
 
 - **Plataforma principal: Windows 10/11 x64**. La verificación de la base se
-  realiza en Windows. Hay versión de escritorio para Linux x86_64 con los límites
-  de más abajo; macOS se conserva como puerto futuro. Los resultados concretos de la última pasada están en
+  realiza en Windows. Hay versión de escritorio para Linux x86_64 y para macOS
+  12.3 o posterior (Intel y Apple Silicon), con los límites de más abajo. Los
+  resultados concretos de la última pasada están en
   [`VERIFICATION.md`](VERIFICATION.md).
 - **Identificadores tras F0**: el rebranding interno está completado; las
   únicas coincidencias heredadas están en la allowlist del
@@ -23,8 +24,8 @@ resume el estado real; el registro de verificaciones está en
   macOS 26 se generará al verificar ese port; el bundle usa `icon.icns`.
 - **Fork GPUI (F3)**: parches locales documentados y verificados contra la
   instantánea `gpui-pre*` 0.3.9 fijada (ver [`GPUI_FORK.md`](GPUI_FORK.md)). Los
-  parches de macOS/Linux se conservan y compilan cuando se aborden esos ports,
-  pero no se ejecutan en Windows.
+  parches de macOS y Linux se compilan y ejecutan en sus plataformas; en Windows
+  no se ejecutan.
 - **CI local**: la verificación es `npm run check`; no hay GitHub Actions. Los
   paquetes del host de máquinas remotas (macOS y Linux) se compilan con
   `scripts/package-host.sh` en equipos propios y `npm run release` los exige en
@@ -158,10 +159,40 @@ Advertencias:
   y el alojamiento de medios necesita soporte de plataforma. Las notificaciones
   son toasts: el nombre de la app sale del AppUserModelID y la imagen propia
   (avatar de un Bot) es un PNG local; macOS no muestra esa imagen.
-- **macOS (puerto futuro)**: fue la plataforma de referencia histórica del
-  proyecto original, pero en esta etapa no es objetivo de trabajo ni de
-  verificación. Quedan pendientes: accesibilidad, IME, perfilado de scroll,
-  pruebas de fallo y recuperación, y actualizaciones empaquetadas reales.
+- **macOS 12.3 o posterior** (desde el 29 de diciembre de 2026):
+  - Probado en un MacBook Pro Intel (`x86_64`, macOS 15.8.5) con datos
+    aislados; no se ha ejecutado en Apple Silicon (el cruce a `arm64` compila y
+    empaqueta, pero no se ha abierto en un Mac arm64).
+  - Firma **ad-hoc** por defecto: el usuario debe abrirla una vez con «Abrir
+    igualmente» en Ajustes del Sistema → Privacidad y seguridad. La firma con
+    Developer ID y la notarización están implementadas y probadas con
+    herramientas simuladas, no con un certificado real. Un `.app` ad-hoc avisa
+    de la versión nueva y enlaza a la descarga; la actualización real de un
+    `.app` notarizado contra un feed publicado no se ha probado.
+  - **Ask the screen** exige el permiso de Grabación de pantalla: sin él la app
+    lo explica y ofrece **Allow…**, pero la captura real con ScreenCaptureKit y
+    la selección de región no se ejercitaron en el Mac de pruebas (no se
+    concedió el permiso).
+  - **Atajo global** (Ask the screen y Quick Composer): registrado con
+    HIToolbox sin permiso de Accesibilidad; Settings muestra el atajo sin error,
+    pero no se sintetizó una pulsación global para dispararlo.
+  - **Notificaciones**: el permiso lo pide macOS al arrancar; la entrega real por
+    Notification Center no se ejercitó.
+  - Los paneles HTML usan el fallback de texto y el alojamiento de medios
+    necesita soporte de plataforma (igual que Linux).
+  - El icono `Assets.car` Liquid Glass de macOS 26 queda pendiente; el bundle
+    usa `icon.icns`.
+  - Un vault de Windows (DPAPI) o de Linux (Secret Service) no se abre en
+    macOS, ni al revés: se lleva con un export cifrado con passphrase.
+  - Con firma **ad-hoc**, cada compilación tiene una identidad distinta: al
+    abrir con una build nueva un vault del Llavero creado por otra build, macOS
+    pide permiso para acceder a la llave; en la prueba, tras permitirlo la
+    entrada dejó de encontrarse y el vault quedó `Unavailable`. Con Developer
+    ID la identidad es estable; queda pendiente verificarlo con firma real.
+  - No hay paquetes `.pkg` ni repositorio; la distribución es `.dmg`/`.zip` o
+    `.app.tar.gz` firmado.
+  - Quedan pendientes: accesibilidad, IME, perfilado de scroll, pruebas de fallo
+    y recuperación y la ejecución en arm64 real.
 - **Linux x86_64** (desde el 29 de diciembre de 2026):
   - Verificado en contenedores con Xvfb y GPU por software, no en un PC con
     escritorio y GPU reales. Qué se probó está en

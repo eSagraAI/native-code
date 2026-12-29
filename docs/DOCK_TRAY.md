@@ -126,7 +126,26 @@ golpe y los bucles se quedan quietos.
   principal menos los paneles (`_NET_WORKAREA`).
 - **Linux, Wayland**: no hay dock. Una app no puede colocar sus ventanas, y
   Settings no ofrece el ajuste (`platform::dock()`).
-- En macOS no hay región ni arrastre; no se ha probado.
+- **macOS** (`platform/macos.rs`): la misma ventana `PopUp` transparente, pegada
+  al área de trabajo de la pantalla principal (sin barra de menús ni Dock). El
+  puntero se recorta alternando `ignoresMouseEvents` de la ventana según cruce la
+  región dibujada (los eventos de ratón no piden permiso); un arrastre conserva
+  la ventana en la que empezó. El chat en ventana propia y el popup de hilo usan
+  paneles flotantes nativos (`traffic_lights::floating_panel`).
+
+## Bandeja de macOS
+
+- Icono de plantilla monocroma (`native-code-menubar.png`) en la barra de menús
+  con `NSStatusItem`, activado por **Menu bar icon** (independiente de **Keep
+  running when the window closes**).
+- Menú: Show/Hide Native Code, Quick Composer, hilos trabajando (abrir), Bots
+  (abrir su chat), Quit Native Code. El tooltip dice cuántos hilos trabajan.
+- Ocultar con la ventana en pantalla completa sale primero de pantalla completa
+  para no dejar un hueco negro. El icono del Dock siempre recupera la ventana
+  (incluso minimizada), con o sin icono en la barra de menús, porque en macOS
+  cerrar la ventana no termina la app.
+- Sin globo de «sigue en marcha» (`tray/macos.rs::balloon` es no-op): las
+  notificaciones van por Notification Center.
 
 ## Bandeja de Windows
 

@@ -4,9 +4,10 @@ Native Code incluye un vault de secretos por usuario: claves API, contraseñas,
 tokens y cadenas de conexión que los agentes (hilos y Bots) pueden usar **sin
 ver nunca su valor**. En el uso normal el vault está **listo al abrir la app**:
 los secretos se cifran en reposo con AES-256-GCM y la clave maestra se protege
-con DPAPI de Windows o, en Linux, con el llavero del escritorio (Secret Service:
-GNOME Keyring o KWallet). No hay pantalla de bloqueo ni passphrase que recordar en
-el día a día. En un Linux sin llavero, el vault se protege con una passphrase
+con DPAPI de Windows, con el llavero del escritorio en Linux (Secret Service:
+GNOME Keyring o KWallet) o con el **Llavero** de macOS (`login`). No hay pantalla
+de bloqueo ni passphrase que recordar en el día a día. En un Linux sin llavero,
+o en un Mac sin el Llavero disponible, el vault se protege con una passphrase
 maestra que se pide una vez por arranque.
 
 - Motor: `crates/native-code-core/src/vault/` (crypto, tipos, fichero, servicio,
@@ -116,12 +117,15 @@ Sobre JSON versionado (`format: "native-code-vault"`, `version: 1`):
   `tick()` es no-op y `set_auto_lock_minutes` se conserva como no-op de
   compatibilidad; el antiguo `settings.json` se ignora. `lock()`/`unlock()`
   siguen existiendo solo para pruebas internas y compatibilidad del motor.
-- En Linux:
+- En Linux y macOS (mismo `KeyMode::Keyring` sobre el crate `keyring`; en macOS
+  escribe en el Llavero de inicio de sesión):
   - si no existe vault, el arranque lo crea con `KeyMode::Keyring` y se abre solo
     en los siguientes;
   - si no hay llavero, no se crea nada en silencio: Settings → Vault pide elegir
     una passphrase maestra (`KeyMode::Passphrase`). Ahí es un modo soportado, no
-    uno legacy: el vault queda cerrado hasta escribirla tras cada arranque;
+    uno legacy: el vault queda cerrado hasta escribirla tras cada arranque. En
+    macOS el error dice que hay que desbloquear el Llavero de inicio de sesión
+    (Acceso a Llaveros);
   - si el llavero está bloqueado, el arranque espera 4 s como mucho. El llavero
     muestra su propio diálogo y el vault se abre en cuanto se contesta;
   - un vault de llavero cuya clave falta (otro usuario, otro equipo, llavero
@@ -259,9 +263,10 @@ suelto, para no repartir la clave maestra fuera de la app).
 ## Límites conocidos
 
 - DPAPI solo existe en Windows y un vault DPAPI no se abre en otro sistema: para
-  llevarlo a Linux hay que exportarlo con passphrase e importarlo allí.
-- En Linux el llavero suele quedar abierto durante la sesión, y cualquier proceso
-  del mismo usuario puede pedirle claves; es el mismo límite que DPAPI.
+  llevarlo a Linux o macOS hay que exportarlo con passphrase e importarlo allí.
+  Lo mismo vale entre el Llavero de macOS y Secret Service en Linux.
+- En Linux y macOS el llavero suele quedar abierto durante la sesión, y cualquier
+  proceso del mismo usuario puede pedirle claves; es el mismo límite que DPAPI.
 - La redacción de `vault_exec` sustituye ocurrencias literales del valor en la
   salida; no cubre transformaciones (base64, hashing) que el comando haga por
   su cuenta.

@@ -82,7 +82,7 @@ pub(crate) fn borderless_popup(window: &gpui::Window) -> bool {
     x11::id(window).map(x11::float).is_some()
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 pub(crate) fn borderless_popup(_window: &gpui::Window) -> bool {
     false
 }

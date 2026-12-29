@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -50,7 +50,10 @@ test("Finder launches use development data for dev bundles and installed data fo
       assert.ok(plist.includes(`<key>NativeCodeDataMode</key><string>${mode}</string>`));
       // macOS rejects menu bar items from a process that exec'd after launch.
       assert.ok(plist.includes("<key>CFBundleExecutable</key><string>native-code</string>"));
-      await assert.rejects(access(join(bundle, "MacOS/native-code-launcher")));
+      assert.ok(plist.includes("<key>LSMinimumSystemVersion</key><string>12.3</string>"));
+      const licenses = await readdir(join(bundle, "Resources/licenses"));
+      for (const name of ["LICENSE", "NOTICE", "hugeicons.LICENSE", "material-icons.LICENSE"])
+        assert.ok(licenses.includes(name), name);
       const launched = spawnSync(join(bundle, "MacOS/native-code"), ["--cwd", "a project with spaces"], {
         encoding: "utf8",
       });

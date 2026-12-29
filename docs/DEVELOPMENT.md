@@ -11,8 +11,10 @@ están en [`CONTRIBUTING.md`](../CONTRIBUTING.md); el plan por fases, en
   centran en Windows durante las fases F0–F5.
 - **Linux x86_64**: versión de escritorio soportada; compilar, probar y empaquetar
   está en [`INSTALL.md`](INSTALL.md#linux).
-- **macOS**: el código de plataforma y los scripts de empaquetado se conservan,
-  pero es un **puerto futuro**, igual que `crates/mobile-link`.
+- **macOS** (Intel x86_64 y Apple Silicon arm64, macOS 12.3 o posterior): versión
+  de escritorio soportada; compilar, empaquetar y sus límites están en
+  [`INSTALL.md`](INSTALL.md#macos). Se verificó en un Mac Intel; el cruce a
+  arm64 se compila y empaqueta, pero no se ha ejecutado en Apple Silicon.
 - Los componentes heredados aún sin adaptar (app móvil Expo y host remoto
   TypeScript) **no forman parte de este repositorio público**; se mantienen
   fuera de Git (`.gitignore`) hasta abordarlos en F4.

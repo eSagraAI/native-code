@@ -24,8 +24,8 @@ pub(super) fn offset_at(top: i32, area_top: i32, travel: i32) -> f32 {
     ((top - area_top) as f32 / travel as f32).clamp(0., 1.)
 }
 
-/// The window's top in logical pixels, for the initial frame before Win32
-/// can place it from the work area. A window taller than the area is centred.
+/// The window's top in logical pixels, for the initial frame before the
+/// system can place it from the work area. A window taller than the area is centred.
 pub(super) fn vertical(
     area_top: Pixels,
     area_height: Pixels,
@@ -168,19 +168,27 @@ mod native {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 mod native {
-    pub(crate) fn handle(_: &gpui::Window) -> Option<isize> {
-        None
+    use super::*;
+    use crate::platform::macos;
+    pub(crate) use macos::{id as handle, pointer_y, work_area};
+
+    pub(crate) fn place(raw: isize, offset: f32, scale: f32) {
+        let Some([_, top, right, bottom]) = work_area() else {
+            return;
+        };
+        let (width, height) = (
+            (WIDTH * scale).round() as i32,
+            (HEIGHT * scale).round() as i32,
+        );
+        let top = top_at(offset, top, bottom - top - height);
+        macos::place(raw, right - width, top);
     }
-    pub(crate) fn pointer_y() -> Option<i32> {
-        None
+
+    pub(crate) fn set_region(raw: isize, region: Region) {
+        macos::set_region(raw, region.pointer);
     }
-    pub(crate) fn work_area() -> Option<[i32; 4]> {
-        None
-    }
-    pub(crate) fn place(_: isize, _: f32, _: f32) {}
-    pub(crate) fn set_region(_: isize, _: super::Region) {}
 }
 
 pub(super) use native::{handle, place, pointer_y, set_region, work_area};

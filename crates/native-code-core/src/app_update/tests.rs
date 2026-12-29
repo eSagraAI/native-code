@@ -269,3 +269,22 @@ fn update_endpoints_require_https_and_a_valid_embedded_key() {
     assert!(Config::new(FEED_URL, &wrapped, "0.1.0").is_err());
     assert!(Config::new(FEED_URL, KEY, "not-a-version").is_err());
 }
+
+#[test]
+fn only_a_mac_app_signed_by_a_team_replaces_itself() {
+    assert!(install::names_team(
+        "Identifier=ai.esagra.nativecode\nTeamIdentifier=ABCDE12345\n"
+    ));
+    assert!(!install::names_team(
+        "Signature=adhoc\nTeamIdentifier=not set\n"
+    ));
+    assert!(!install::names_team("code object is not signed at all"));
+}
+
+#[test]
+fn a_mac_app_opened_from_the_downloads_folder_is_recognized() {
+    assert!(translocated(Path::new(
+        "/private/var/folders/x/T/AppTranslocation/0A1B/d/Native Code.app"
+    )));
+    assert!(!translocated(Path::new("/Applications/Native Code.app")));
+}

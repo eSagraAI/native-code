@@ -66,6 +66,25 @@ pub(super) fn install(
     }
 }
 
+/// Whether a developer signed the app. An ad hoc signature names nobody, so an
+/// update could not be told from someone else's app.
+#[cfg(target_os = "macos")]
+pub(super) fn has_developer_id(app: &Path) -> bool {
+    Command::new("/usr/bin/codesign")
+        .args(["-d", "--verbose=2"])
+        .arg(app)
+        .output()
+        .is_ok_and(|output| names_team(&String::from_utf8_lossy(&output.stderr)))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn names_team(details: &str) -> bool {
+    details
+        .lines()
+        .filter_map(|line| line.strip_prefix("TeamIdentifier="))
+        .any(|team| !team.is_empty() && team != "not set")
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn success(command: &mut Command, message: &str) -> Result<(), String> {
     let output = command.output().map_err(|e| format!("{message}: {e}"))?;

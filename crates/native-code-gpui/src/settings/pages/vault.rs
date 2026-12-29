@@ -1,8 +1,9 @@
 //! Settings -> Vault: the encrypted secrets vault in its frictionless form.
 //!
 //! The vault is ready when Native Code opens (AES-256-GCM at rest, master key
-//! protected by the signed-in Windows user with DPAPI, or by the desktop
-//! keyring on Linux). Without a keyring the page asks for a master passphrase
+//! protected by the signed-in Windows user with DPAPI, by the desktop keyring
+//! on Linux or by the macOS Keychain). Without a keyring the page asks for a
+//! master passphrase
 //! instead. It keeps only the essentials: status, simple search, add entry (name, kind, masked value)
 //! and delete with an inline confirmation. On Windows a legacy passphrase vault shows a
 //! single non-destructive migration card to move it to DPAPI.
@@ -818,6 +819,11 @@ impl SettingsView {
         } else if status.needs_passphrase()
             || (!status.initialized && KeyMode::SYSTEM == KeyMode::Keyring)
         {
+            // Why the system keyring could not keep the vault (locked keychain,
+            // no Secret Service): the form offers the passphrase instead.
+            if let Some(reason) = status.notice.as_ref().filter(|_| !status.initialized) {
+                page.push(notice("vault-notice", Tone::Bad, reason.clone(), None));
+            }
             page.push(self.vault_passphrase_group(!status.initialized, cx));
             page.push(self.vault_tools(&status, cx));
         } else if status.locked || !status.initialized {
