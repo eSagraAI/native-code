@@ -255,8 +255,8 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`Repositorio de release inválido: ${repo}`);
   }
-  // Fail before compiling if the four locally built host packages are not
-  // present and intact; the release always ships all of them.
+  // Falla antes de compilar si no están los cuatro paquetes locales del host o
+  // su SHA-256 no coincide; la release siempre los incluye todos.
   const hostPackagesDir = options.hostPackages
     ? resolve(options.hostPackages)
     : join(root, "dist", "host");
