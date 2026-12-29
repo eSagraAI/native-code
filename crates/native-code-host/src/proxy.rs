@@ -1,5 +1,5 @@
 //! Tools whose data stays on the desktop: the app itself, questions and plans,
-//! mail, connected apps and artifacts. A turn's call waits here until the
+//! mail, connected apps, artifacts and everything behind a key of the user's. A turn's call waits here until the
 //! desktop that started the turn collects it over its own paired connection
 //! and answers. The host never holds the credentials behind those services.
 use serde_json::{Value, json};
@@ -12,6 +12,9 @@ use std::{
 const OFFLINE_AFTER: Duration = Duration::from_secs(12);
 const POLL_WAIT: Duration = Duration::from_secs(20);
 const MAX_WAITING: usize = 256;
+/// What one call, or everything handed over at once, may weigh. Below what a
+/// request between the two may carry.
+const MAX_BYTES: usize = 12 * 1024 * 1024;
 
 struct Call {
     id: String,
@@ -19,6 +22,7 @@ struct Call {
     session: String,
     kind: &'static str,
     payload: Value,
+    bytes: usize,
     /// Carries its own identity, so a restarted desktop may run it again.
     repeatable: bool,
     /// The desktop process that collected it.
@@ -60,6 +64,10 @@ impl Hub {
     }
 
     pub fn request(&self, request: Request) -> Result<Value, String> {
+        let bytes = request.payload.to_string().len();
+        if bytes > MAX_BYTES {
+            return Err("This is too large to send to the desktop".into());
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let (reply, answer) = mpsc::channel();
         {
@@ -73,6 +81,7 @@ impl Hub {
                 session: request.session.into(),
                 kind: request.kind,
                 payload: request.payload,
+                bytes,
                 repeatable: request.repeatable,
                 client: None,
                 reply,
@@ -132,11 +141,17 @@ impl Hub {
         });
         loop {
             state.seen.insert(device.into(), Instant::now());
+            let mut room = MAX_BYTES;
             let work: Vec<Value> = state
                 .calls
                 .iter_mut()
                 .filter(|call| call.device == device && call.client.is_none())
                 .take(16)
+                .take_while(|call| {
+                    let fits = call.bytes <= room;
+                    room = room.saturating_sub(call.bytes);
+                    fits
+                })
                 .map(|call| {
                     call.client = Some(client.into());
                     json!({"id":call.id,"sessionId":call.session,"kind":call.kind,"payload":call.payload})
@@ -209,6 +224,41 @@ mod tests {
         assert!(hub.reply("mac", &id, Ok(json!({"done":true}))));
         assert_eq!(answer.recv().unwrap().unwrap()["done"], true);
         assert!(!hub.reply("mac", &id, Ok(json!(1))));
+    }
+
+    #[test]
+    fn large_calls_are_handed_over_a_few_at_a_time() {
+        let hub = Arc::new(Hub::default());
+        let send = |size: usize| {
+            let hub = hub.clone();
+            std::thread::spawn(move || {
+                hub.request(Request {
+                    device: "mac",
+                    session: "s",
+                    kind: "sandbox",
+                    payload: json!("x".repeat(size)),
+                    repeatable: false,
+                    wait: Duration::from_secs(20),
+                })
+            })
+        };
+        assert!(send(MAX_BYTES).join().unwrap().is_err());
+        let calls = [send(MAX_BYTES - 100), send(MAX_BYTES - 100)];
+        while hub.lock().calls.len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut held = HashSet::new();
+        for _ in 0..2 {
+            let work = hub.poll("mac", "p1", &held);
+            assert_eq!(work.len(), 1);
+            held.insert(work[0]["id"].as_str().unwrap().to_owned());
+        }
+        for id in &held {
+            assert!(hub.reply("mac", id, Ok(json!(1))));
+        }
+        for call in calls {
+            assert_eq!(call.join().unwrap().unwrap(), 1);
+        }
     }
 
     #[test]

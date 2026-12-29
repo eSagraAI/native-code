@@ -42,7 +42,10 @@ actionable message: tell the user to connect it in Settings, do not invent a key
 5. `sandbox_exec {provider, id, command, timeout?}` for work inside it. Quote
    paths for a POSIX shell; every provider runs `bash -lc` or an equivalent.
 6. `sandbox_upload` / `sandbox_download` move files. Text is sent as `content`
-   with `encoding: "utf8"`; binary as base64 with `encoding: "base64"`.
+   with `encoding: "utf8"`; binary as base64 with `encoding: "base64"`. To move
+   a file between your working folder and the sandbox, pass `localPath` instead
+   of its content: up to 8 MiB, inside the folder you work in, and a download
+   never overwrites an existing file.
 7. `sandbox_url {provider, id, port?}` when a preview URL exists.
 8. `sandbox_desktop {provider, id, action}` for a graphical desktop: `status`
    first; `install` when it is not installed, then poll `status`; `start`; and
@@ -59,8 +62,8 @@ actionable message: tell the user to connect it in Settings, do not invent a key
 - sandbox_create {provider, template?, name?, timeout?}.
 - sandbox_status {provider, id}.
 - sandbox_exec {provider, id, command, timeout?}.
-- sandbox_upload {provider, id, path, content? | contentBase64?, encoding?}.
-- sandbox_download {provider, id, path, encoding?, maxBytes?}.
+- sandbox_upload {provider, id, path, localPath? | content? | contentBase64?, encoding?}.
+- sandbox_download {provider, id, path, localPath?, encoding?, maxBytes?}.
 - sandbox_url {provider, id, port?}.
 - sandbox_desktop {provider, id, action?, width?, height?, control?, ttl?}.
 - sandbox_stop {provider, id}.
@@ -192,15 +195,16 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "sandbox_upload",
-            "Write a file inside a sandbox. Send text as content with encoding utf8, or bytes as contentBase64. Parent directories are created where the provider allows it.",
+            "Write a file inside a sandbox. Send a file you have as localPath, text as content with encoding utf8, or bytes as contentBase64. Parent directories are created where the provider allows it.",
             json!({
                 "type": "object",
                 "properties": {
                     "provider": provider_property(),
                     "id": sandbox_id_property(),
                     "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Absolute path inside the sandbox"},
+                    "localPath": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "File inside your working folder to send, up to 8 MiB; replaces content"},
                     "content": {"type": "string", "description": "File text; ignored when contentBase64 is present"},
-                    "contentBase64": {"type": "string", "description": "File bytes, base64-encoded; at most 1 MiB"},
+                    "contentBase64": {"type": "string", "description": "File bytes, base64-encoded; at most 8 MiB"},
                     "encoding": {"type": "string", "enum": ["utf8", "base64"], "description": "How to read content; default utf8"}
                 },
                 "required": ["provider", "path"],
@@ -211,20 +215,21 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "sandbox_download",
-            "Read a file from a sandbox. Text is returned as content; binary as contentBase64 when encoding is base64. The reply says how many bytes the file had.",
+            "Read a file from a sandbox. Text is returned as content; binary as contentBase64 when encoding is base64. With localPath the file is saved there instead. The reply says how many bytes the file had.",
             json!({
                 "type": "object",
                 "properties": {
                     "provider": provider_property(),
                     "id": sandbox_id_property(),
                     "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                    "localPath": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "New file inside your working folder to save it to, up to 8 MiB"},
                     "encoding": {"type": "string", "enum": ["utf8", "base64"], "description": "Default utf8"},
                     "maxBytes": {"type": "integer", "minimum": 1, "maximum": 1048576, "description": "Default 262144"}
                 },
                 "required": ["provider", "path"],
                 "additionalProperties": false
             }),
-            true,
+            false,
             false,
         ),
         tool(

@@ -94,7 +94,35 @@ Para Computer Use en un Mac:
 4. Pruébalo: «Ejecuta `uname -a` y dime en qué carpeta estás», «Abre
    example.com y dime el título», «Abre Calculadora y suma 2 y 2».
 
-### 5. Quítalo
+5. Si vas a dejar que use la pantalla de **este PC**, activa **Use this
+   computer's screen when you are here**. Viene apagado y solo vale mientras
+   hablas con él.
+
+### 5. Abre un thread tuyo en la máquina
+
+No hace falta un Bot. En un thread nuevo, el selector **Environment** del
+composer (junto a Access) lista este PC, las máquinas con su estado y, si los
+usas, los sandboxes:
+
+1. Elige la máquina y una carpeta que ya hayas abierto en ella, o **Choose a
+   folder…** para buscarla. Con teclado: flechas, `→` para entrar y `Enter`.
+2. El thread sigue en la misma pestaña, con lo que hubieras escrito y adjuntado.
+   Si el agente elegido no está instalado allí, se cambia por uno que sí.
+3. El selector enseña el nombre de la máquina, y avisa si pierde la conexión.
+
+Reglas:
+
+- Solo se mueve un thread **vacío**. Después del primer mensaje se queda donde
+  empezó; el menú lo dice y para trabajar en otro sitio se abre uno nuevo.
+- Máquina y sandbox se excluyen: un thread remoto no se enlaza a un sandbox.
+- Una máquina apagada, desconectada o sin agentes aparece, pero no se puede
+  elegir. Con un host antiguo se puede, con el aviso de actualizarlo.
+- **Let Bots live and work here** no se exige a tus threads: ese permiso limita
+  a los Bots, y el thread lo abres tú con el acceso que ya diste a este PC al
+  emparejarlo. A cambio, un thread tuyo no tiene Computer Use remoto.
+- La máquina de un Bot se elige en su perfil, no aquí.
+
+### 6. Quítalo
 
 - **Disconnect** cierra el túnel. Lo que corre allí sigue.
 - **Remove** revoca el acceso de este PC y lo quita de la lista. Si la máquina
@@ -158,8 +186,22 @@ marca como interrumpido; no se repite solo.
 | | |
 | --- | --- |
 | En la máquina | Shell, archivos, Git, procesos, web, navegador (con Chrome, Edge, Brave o Chromium) y Computer Use con los dos permisos. |
-| En este PC, por el puente | Acciones de la app con las mismas reglas que el Bot tiene aquí, preguntas, tarjetas, To-dos, artefactos, correo e integraciones. Necesitan la app abierta y conectada; sin ella el Bot recibe un error claro y sigue con lo demás. |
-| No disponible | Vault, sandboxes en la nube, generación de imágenes, el escritorio Docker del Bot y este PC. |
+| En este PC, por el puente | Acciones de la app con las mismas reglas que el Bot tiene aquí, preguntas, tarjetas, To-dos, artefactos, correo, integraciones, Vault, sandboxes en la nube, imágenes, los servidores MCP de la app y su escritorio Docker. |
+| Con un permiso más | La pantalla de este PC: **Use this computer's screen when you are here**, Computer Use activo aquí y alguien hablando con el Bot. |
+| No disponible | Operator y orquestación, las skills y las instrucciones globales de este PC, y las claves de búsqueda web configuradas aquí: la web y el navegador son los de la máquina. |
+
+Lo que va por el puente necesita la app abierta y conectada. Sin ella el Bot
+recibe un error claro y sigue con lo demás. Las capacidades (Browser, Computer
+Use, Vault, sandboxes…) se resuelven aquí, igual que para un Bot local. Tus
+threads remotos usan los mismos servicios, salvo los de escritorio.
+
+| Servicio | Qué se queda aquí | Qué viaja a la máquina |
+| --- | --- | --- |
+| Vault | La bóveda, la búsqueda y la tarjeta donde apruebas, que dice en qué máquina se usará | El valor aprobado, solo al ejecutar `vault_exec`: el host lo pone en una variable o un archivo temporal, borra el valor de la salida y no lo guarda ni lo da al agente |
+| Sandboxes | Las claves de los proveedores y las llamadas a su API | Resultados y archivos: `localPath` se lee y escribe en la máquina, dentro de la carpeta de trabajo, sin sobrescribir y hasta 8 MiB |
+| Imágenes | Las claves y la generación | La imagen de partida que envía el Bot y las generadas, con su SHA-256 comprobado |
+| MCP de la app | Los servidores, sus claves y sus procesos, que corren en este PC | Las listas de herramientas y los resultados. Un servidor de archivos ve los de este PC, no los de la máquina |
+| Escritorio | El contenedor Docker del Bot o, con permiso, este PC | Capturas y texto de la ventana |
 
 Cambiar **Runs on** conserva la identidad, el alma, la memoria y los hábitos.
 Las conversaciones se quedan donde ocurrieron y vuelven si el Bot regresa; al
@@ -178,6 +220,13 @@ continuar un hilo en otro sitio recibe un resumen de lo anterior.
 - Computer Use en Linux no se ofrece por esta vía. Para eso está el
   [escritorio Docker del Bot](BOT_DESKTOPS.md).
 - La máquina remota no puede ser Windows.
+- Vault, sandboxes, imágenes, MCP y escritorio necesitan un host de esta versión
+  o posterior. Con uno anterior el Bot sigue con lo de siempre y la app pide
+  actualizarlo.
+- Las aprobaciones del Vault valen para la conversación abierta: al cerrarla,
+  moverla o reiniciar la app hay que aprobar otra vez.
+- Un servidor MCP que necesite archivos o programas de la máquina debe
+  configurarse allí, en el propio agente.
 
 ### Datos y servicio en la máquina
 
@@ -300,8 +349,15 @@ systemd).
   con tu usuario de allí y no están aislados del resto de tu cuenta: los
   permisos limitan las herramientas que ofrece Native Code, no lo que un shell
   puede leer. Usa una cuenta aparte del sistema si quieres esa barrera.
+- **Puente**: solo un turno en marcha puede llamar, por la conexión autenticada
+  de su dispositivo, y solo a los servicios que este PC ofreció a ese turno. Hay
+  topes de tiempo, de llamadas a la vez y de 12 MiB por mensaje.
+- **Vault desde una máquina**: un agente no puede pedir el valor de un secreto.
+  El host lo recibe con un permiso que aprobaste en esa conversación y para un
+  comando. Aun así, ese comando ve el secreto, y un equipo comprometido también
+  podría verlo en ese momento: aprueba solo para máquinas de confianza.
 - **Registro**: `native-code-host audit` muestra emparejamientos, revocaciones,
-  cambios de permisos y cada uso de Computer Use, sin el contenido.
+  cambios de permisos y cada uso de Computer Use y del Vault, sin el contenido.
 - Lo que llega de una máquina remota se trata como no fiable: sus respuestas se
   validan y nunca amplían los permisos de un Bot.
 
@@ -321,6 +377,12 @@ systemd).
 - [ ] Con Chrome en el Mac, pídele el título de una web.
 - [ ] Activa Computer Use, instala el driver, concede Accesibilidad y Grabación
       de pantalla y pídele que use Calculadora.
+- [ ] En un thread nuevo, **Environment → tu Mac → Choose a folder…**: el
+      selector enseña el Mac, el borrador sigue ahí y `pwd` responde desde él.
+- [ ] Pide al Bot que use un secreto del Vault en un comando: la tarjeta nombra
+      el Mac y la salida no enseña el valor.
+- [ ] Pídele una imagen, una herramienta de un MCP de la app y, si tienes
+      proveedor, subir un archivo a un sandbox.
 - [ ] Desactiva Computer Use: el Bot deja de poder usar la pantalla.
 - [ ] Devuelve el Bot a **This computer** y otra vez al Mac: sus chats siguen.
 - [ ] **Remove → Revoke and remove**, y `native-code-host devices` en el Mac ya no

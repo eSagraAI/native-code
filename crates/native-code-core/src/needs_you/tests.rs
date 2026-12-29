@@ -236,6 +236,7 @@ fn a_secret_can_only_be_denied_through_the_api() {
             created_ms: 1,
             suggested_ttl_seconds: 600,
             suggested_env_name: None,
+            machine: None,
         },
     );
     assert_eq!(actions_for(&item, GRANTED), ["deny"]);

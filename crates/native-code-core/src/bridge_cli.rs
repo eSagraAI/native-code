@@ -9,6 +9,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "visual-mcp" => mcp(crate::visual_bridge::mcp_stdio),
         "interact-mcp" => mcp(crate::interact::mcp_stdio),
         "app-mcp" => mcp(crate::bot::bridge::mcp_stdio),
+        "mcp-bridge" => mcp(crate::mcp_bridge::mcp_stdio),
         "mcp-gateway" => status(crate::mcp_gateway::mcp_stdio(rest)),
         "mcp" => status(crate::external_bridge::mcp_main(rest)),
         "run" | "send" | "wait" | "status" | "stop" | "export" | "automations" | "inbox" => {
@@ -26,6 +27,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "webhooks" => text_client(crate::webhooks_bridge::client(rest)),
         "telegram" => text_client(crate::telegram_bridge::client(rest)),
         "computer" => text_client(crate::computer_bridge::client(rest)),
+        "sandbox" => text_client(crate::sandbox_bridge::client(rest)),
         "vault" => text_client(crate::vault_bridge::client(rest)),
         "email" => text_client(crate::email_bridge::client(rest)),
         "image" => text_client(crate::image_bridge::client(rest)),

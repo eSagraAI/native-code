@@ -50,11 +50,25 @@ impl TurnMeter {
 pub struct ToolContext {
     pub cwd: PathBuf,
     pub store: Option<Arc<Mutex<Store>>>,
+    pub files: Files,
+}
+
+/// Whose file system an `image` path names.
+#[derive(Clone, Default)]
+pub enum Files {
+    #[default]
+    Here,
+    /// Another computer's: a path never opens a file on this one. Holds the
+    /// source image when that computer sent it.
+    Elsewhere(Option<Arc<Vec<u8>>>),
 }
 
 impl ToolContext {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, store: None }
+        Self {
+            cwd,
+            ..Default::default()
+        }
     }
 }
 
@@ -300,6 +314,9 @@ fn resolve_source(
                 .into(),
         ),
         (Some(reference), None) => {
+            if let Files::Elsewhere(Some(sent)) = &context.files {
+                return super::service::prepare_source(sent.to_vec(), None);
+            }
             let path = resolve_image_path(&reference, service, context)?;
             let bytes = read_bounded_image(&path)?;
             let mime = crate::composer::image_mime(&path);
@@ -352,6 +369,20 @@ fn resolve_image_path(
     service: &ImageService,
     context: &ToolContext,
 ) -> Result<PathBuf, String> {
+    if let Files::Elsewhere(_) = context.files {
+        return service.find_generated(reference).ok_or_else(|| {
+            format!("Image file not found: {reference}. Provide an existing image path or a generated image id (img-…).")
+        });
+    }
+    if !reference.starts_with("file://") {
+        if let Some(path) = service.find_generated(reference) {
+            return Ok(path);
+        }
+    }
+    local_path(reference, &context.cwd)
+}
+
+fn local_path(reference: &str, cwd: &Path) -> Result<PathBuf, String> {
     if reference.starts_with("file://") {
         let url =
             url::Url::parse(reference).map_err(|_| format!("Invalid file URL: {reference}"))?;
@@ -363,14 +394,11 @@ fn resolve_image_path(
         }
         return Ok(path);
     }
-    if let Some(path) = service.find_generated(reference) {
-        return Ok(path);
-    }
     let expanded = expand_home(reference);
     let path = if expanded.is_absolute() {
         expanded
     } else {
-        context.cwd.join(expanded)
+        cwd.join(expanded)
     };
     if !path.is_file() {
         return Err(format!(
@@ -379,6 +407,17 @@ fn resolve_image_path(
         ));
     }
     Ok(path)
+}
+
+/// Reads an edit source that is on this computer for a service that runs on
+/// another one. Only a real image leaves.
+pub fn read_source(reference: &str, cwd: &Path) -> Result<Vec<u8>, String> {
+    let path = local_path(reference, cwd)?;
+    super::service::prepare_source(
+        read_bounded_image(&path)?,
+        crate::composer::image_mime(&path),
+    )
+    .map(|source| source.bytes)
 }
 
 fn expand_home(reference: &str) -> PathBuf {

@@ -3,12 +3,14 @@
 //! ...`); both forward requests to the app process over a loopback capability
 //! socket, where the shared [`crate::sandbox::SandboxService`] holds the keys.
 use crate::sandbox;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -20,7 +22,7 @@ const ENV_TOKEN: &str = "NATIVE_CODE_SANDBOX_TOKEN";
 const ENV_SESSION: &str = "NATIVE_CODE_SANDBOX_SESSION";
 const ENV_EXECUTABLE: &str = "NATIVE_CODE_SANDBOX_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
-const MAX_WIRE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WIRE_BYTES: usize = 12 * 1024 * 1024;
 /// Calls that act on one sandbox, and so accept the thread's bound sandbox when
 /// the model omits `id`.
 const ID_TOOLS: [&str; 8] = [
@@ -161,7 +163,8 @@ impl Server {
 
 /// Fills the thread's bound sandbox when the call named no `id`. An explicit id
 /// always wins, and calls that create or list sandboxes are left alone.
-fn with_default_id(tool: &str, mut arguments: Value, default: Option<&str>) -> Value {
+/// Fills in the sandbox the thread is bound to when a tool names none.
+pub fn with_default_id(tool: &str, mut arguments: Value, default: Option<&str>) -> Value {
     let Some(id) = default else {
         return arguments;
     };
@@ -253,7 +256,7 @@ fn call_endpoint(
                 .to_owned()
         })?;
     let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let wire = Wire {
         session,
         token: token.to_owned(),
@@ -282,6 +285,114 @@ fn call_endpoint(
     } else {
         Err(reply.error.unwrap_or_else(|| "Sandbox tool failed".into()))
     }
+}
+
+/// Resolves `localPath` where the agent works, which may not be the computer
+/// that holds the provider's key: the file's bytes travel, never its path.
+fn with_local_file(
+    tool: &str,
+    mut arguments: Value,
+    folder: &Path,
+    call: impl FnOnce(&str, Value) -> Result<String, String>,
+) -> Result<String, String> {
+    let local = match arguments.as_object_mut() {
+        Some(fields) if matches!(tool, "sandbox_upload" | "sandbox_download") => {
+            fields.remove("localPath").filter(|path| !path.is_null())
+        }
+        _ => None,
+    };
+    let Some(local) = local else {
+        return call(tool, arguments);
+    };
+    let local = local
+        .as_str()
+        .filter(|path| !path.trim().is_empty())
+        .ok_or("localPath must be a file path")?;
+    if tool == "sandbox_upload" {
+        if ["content", "contentBase64"]
+            .iter()
+            .any(|key| !arguments[*key].is_null())
+        {
+            return Err("Provide localPath or content, not both".into());
+        }
+        let path = std::fs::canonicalize(folder.join(local))
+            .map_err(|error| format!("Cannot read {local}: {error}"))?;
+        inside(&path, folder)?;
+        arguments["contentBase64"] = STANDARD.encode(read_file(&path, local)?).into();
+        return call(tool, arguments);
+    }
+    let path = folder.join(local);
+    let name = path.file_name().ok_or("localPath must name a file")?;
+    let parent = path
+        .parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok())
+        .ok_or_else(|| format!("The folder for {local} does not exist"))?;
+    inside(&parent, folder)?;
+    let path = parent.join(name);
+    if path.symlink_metadata().is_ok() {
+        return Err(format!("{local} already exists. Choose another name."));
+    }
+    arguments["encoding"] = "base64".into();
+    arguments["maxBytes"] = sandbox::MAX_FILE.into();
+    let mut reply: Value = serde_json::from_str(&call(tool, arguments)?)
+        .map_err(|_| "Invalid sandbox download reply")?;
+    if reply["truncated"] == true {
+        return Err(format!(
+            "The file has {} bytes; at most {} can be copied",
+            reply["bytes"],
+            sandbox::MAX_FILE
+        ));
+    }
+    let bytes = STANDARD
+        .decode(reply["contentBase64"].as_str().unwrap_or_default())
+        .map_err(|_| "Invalid sandbox download reply")?;
+    if bytes.len() > sandbox::MAX_FILE {
+        return Err(format!(
+            "The file has {} bytes; at most {} can be copied",
+            bytes.len(),
+            sandbox::MAX_FILE
+        ));
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|error| format!("Cannot write {local}: {error}"))?;
+    if let Some(fields) = reply.as_object_mut() {
+        fields.remove("contentBase64");
+        fields.insert("savedTo".into(), local.into());
+    }
+    Ok(reply.to_string())
+}
+
+/// Tool servers run outside the agent's own sandbox, so they stay in its folder.
+fn inside(path: &Path, folder: &Path) -> Result<(), String> {
+    let folder = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
+    if path.starts_with(&folder) {
+        Ok(())
+    } else {
+        Err("localPath must be inside the folder you work in".into())
+    }
+}
+
+fn read_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|error| format!("Cannot read {name}: {error}"))?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(format!("{name} is not a file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(sandbox::MAX_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read {name}: {error}"))?;
+    if bytes.len() > sandbox::MAX_FILE {
+        return Err(format!("{name} is larger than {} bytes", sandbox::MAX_FILE));
+    }
+    Ok(bytes)
+}
+
+fn working_folder() -> Result<PathBuf, String> {
+    std::env::current_dir().map_err(|error| error.to_string())
 }
 
 fn current_environment() -> HashMap<String, String> {
@@ -316,15 +427,17 @@ fn call_with_environment(
     if !tool.starts_with("sandbox_") {
         return Err(format!("Unknown sandbox tool {tool:?}. Call sandbox_docs."));
     }
-    call_endpoint(
-        &environment[ENV_ENDPOINT],
-        session,
-        &environment[ENV_TOKEN],
-        tool,
-        arguments,
-        // Providers answer slowly on create; the longest tool timeout is 600s.
-        Duration::from_secs(660),
-    )
+    with_local_file(tool, arguments, &working_folder()?, |tool, arguments| {
+        call_endpoint(
+            &environment[ENV_ENDPOINT],
+            session,
+            &environment[ENV_TOKEN],
+            tool,
+            arguments,
+            // Providers answer slowly on create; the longest tool timeout is 600s.
+            Duration::from_secs(660),
+        )
+    })
 }
 
 enum ClientInvocation {
@@ -383,7 +496,7 @@ fn parse_client(args: &[String]) -> Result<ClientInvocation, String> {
                     text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
                 }
                 if text.len() > MAX_WIRE_BYTES {
-                    return Err("Sandbox tool input exceeds 4 MiB".into());
+                    return Err("Sandbox tool input exceeds 12 MiB".into());
                 }
                 input = serde_json::from_str(&text)
                     .map_err(|e| format!("Invalid --input JSON: {e}"))?;
@@ -449,7 +562,9 @@ fn client_local_with_vault(
         ClientInvocation::Docs => Ok(json!({"guide": sandbox::documentation_text()})),
         ClientInvocation::Tool { tool, input } => {
             let service = sandbox::SandboxService::start_with(root.to_path_buf(), vault)?;
-            let text = sandbox::execute_tool(&tool, &input, &service)?;
+            let text = with_local_file(&tool, input, &working_folder()?, |tool, input| {
+                sandbox::execute_tool(tool, &input, &service)
+            })?;
             Ok(json!({"tool": tool, "text": text}))
         }
     }
@@ -631,6 +746,97 @@ mod tests {
 
     fn env(server: &Server) -> HashMap<String, String> {
         server.environment(std::path::Path::new("/test/native-code"))
+    }
+
+    #[test]
+    fn files_travel_as_bytes_and_stay_inside_the_folder() {
+        let outside = tempfile::tempdir().unwrap();
+        let folder = outside.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("in.bin"), [0, 159, 146, 150]).unwrap();
+        std::fs::write(outside.path().join("private"), "x").unwrap();
+        let sent = with_local_file(
+            "sandbox_upload",
+            json!({"path":"/tmp/in.bin","localPath":"in.bin"}),
+            &folder,
+            |_, arguments| Ok(arguments.to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent).unwrap(),
+            json!({"path":"/tmp/in.bin","contentBase64":"AJ+Slg=="})
+        );
+        let download = |local: &str| {
+            with_local_file(
+                "sandbox_download",
+                json!({"path":"/tmp/out.bin","localPath":local}),
+                &folder,
+                |_, arguments| {
+                    assert_eq!(arguments["encoding"], "base64");
+                    assert!(arguments.get("localPath").is_none());
+                    Ok(json!({"bytes":4,"truncated":false,"contentBase64":"AJ+Slg=="}).to_string())
+                },
+            )
+        };
+        let saved: Value = serde_json::from_str(&download("out.bin").unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            json!({"bytes":4,"truncated":false,"savedTo":"out.bin"})
+        );
+        assert_eq!(
+            std::fs::read(folder.join("out.bin")).unwrap(),
+            [0, 159, 146, 150]
+        );
+        assert!(download("out.bin").unwrap_err().contains("already exists"));
+        assert!(download("../stolen").unwrap_err().contains("inside"));
+        assert!(!outside.path().join("stolen").exists());
+        assert!(with_local_file(
+            "sandbox_upload",
+            json!({"path":"/tmp/x","localPath":"../private"}),
+            &folder,
+            |_, _| unreachable!(),
+        )
+        .unwrap_err()
+        .contains("inside"));
+    }
+
+    #[test]
+    fn a_download_that_does_not_fit_leaves_nothing_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let error = with_local_file(
+            "sandbox_download",
+            json!({"path":"/tmp/big","localPath":"big"}),
+            folder.path(),
+            |_, _| Ok(json!({"bytes":9_000_000,"truncated":true,"contentBase64":""}).to_string()),
+        )
+        .unwrap_err();
+        assert!(error.contains("9000000"), "{error}");
+        assert!(!folder.path().join("big").exists());
+    }
+
+    #[test]
+    fn a_download_over_the_limit_is_rejected_before_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        let content = STANDARD.encode(vec![0u8; sandbox::MAX_FILE + 1]);
+        let error = with_local_file(
+            "sandbox_download",
+            json!({"path":"/tmp/big","localPath":"big"}),
+            folder.path(),
+            |_, _| {
+                Ok(json!({
+                    "bytes": sandbox::MAX_FILE + 1,
+                    "truncated": false,
+                    "contentBase64": content
+                })
+                .to_string())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&(sandbox::MAX_FILE + 1).to_string()),
+            "{error}"
+        );
+        assert!(!folder.path().join("big").exists());
     }
 
     #[test]

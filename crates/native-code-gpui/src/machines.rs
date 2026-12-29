@@ -60,9 +60,15 @@ impl Host {
 
     /// The host is older than this app, or lacks something it needs.
     pub(crate) fn needs_update(&self) -> bool {
-        ["workspace.run", "git.worktreeCreate", "bots", "policy"]
-            .iter()
-            .any(|one| !self.offers(one))
+        [
+            "workspace.run",
+            "git.worktreeCreate",
+            "bots",
+            "policy",
+            "bridge.tools",
+        ]
+        .iter()
+        .any(|one| !self.offers(one))
             || native_code_core::harness_updates::compare_versions(
                 &self.version,
                 env!("CARGO_PKG_VERSION"),
@@ -138,6 +144,34 @@ impl Paired {
         }
     }
 
+    /// How it is in a few words, and whether the person's threads can run there.
+    pub(crate) fn for_threads(&self) -> (String, bool) {
+        if self.machine.paused {
+            return ("Disconnected in Settings → Connections".into(), false);
+        }
+        if self.offline() {
+            return ("Offline".into(), false);
+        }
+        let Some(host) = self.host.as_ref().filter(|_| self.checked) else {
+            return ("Checking…".into(), false);
+        };
+        let system = match host.platform.as_str() {
+            "macos" => "macOS",
+            "linux" => "Linux",
+            other => other,
+        };
+        if host.providers.is_empty() {
+            (format!("{system} · No coding agent there"), false)
+        } else if host.needs_update() {
+            (
+                format!("{system} · Online · Update Native Code there"),
+                true,
+            )
+        } else {
+            (format!("{system} · Online"), true)
+        }
+    }
+
     fn settle(&mut self, answer: Result<Host, String>) {
         self.checked = true;
         match answer {
@@ -164,6 +198,8 @@ pub(crate) struct Machines {
     watchers: HashSet<&'static str>,
     asking: HashMap<String, Task<()>>,
     listing: Option<Task<()>>,
+    /// Ask the machines once they are listed; `true` also those due later.
+    ask: Option<bool>,
     clock: Option<Task<()>>,
 }
 
@@ -190,6 +226,7 @@ impl Machines {
             watchers: HashSet::new(),
             asking: HashMap::new(),
             listing: None,
+            ask: None,
             clock: None,
         }
     }
@@ -259,6 +296,18 @@ impl Machines {
     /// Lists the machines and asks each how it is. `now` also asks the ones
     /// that did not answer lately.
     pub(crate) fn refresh(&mut self, now: bool, cx: &mut Context<Self>) {
+        self.ask = Some(now || self.ask == Some(true));
+        self.list(cx);
+    }
+
+    /// Learns which machines there are, without reaching any of them.
+    pub(crate) fn know(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            self.list(cx);
+        }
+    }
+
+    fn list(&mut self, cx: &mut Context<Self>) {
         if self.listing.is_some() {
             return;
         }
@@ -287,10 +336,14 @@ impl Machines {
                                 None => Paired::new(machine),
                             })
                             .collect();
+                        let ask = this.ask.take();
                         let due: Vec<_> = this
                             .paired
                             .iter()
-                            .filter(|one| now || one.due.is_none_or(|at| at <= Instant::now()))
+                            .filter(|_| ask.is_some())
+                            .filter(|one| {
+                                ask == Some(true) || one.due.is_none_or(|at| at <= Instant::now())
+                            })
                             .map(|one| one.machine.clone())
                             .collect();
                         for machine in due {
@@ -346,11 +399,19 @@ pub(crate) fn host_for_test() -> Host {
             "osVersion":"macOS 15.8.5",
             "platform":"macos",
             "providers":["claude"],
-            "capabilities":["workspace.run","git.worktreeCreate","bots","policy","bridge"],
+            "capabilities":["workspace.run","git.worktreeCreate","bots","policy","bridge","bridge.tools"],
             "policy":{"bots":true,"computer":false}
         }),
     )
     .unwrap()
+}
+
+/// A host from before the app lent it the Vault, sandboxes, images and MCP.
+#[cfg(test)]
+pub(crate) fn old_host_for_test() -> Host {
+    let mut host = host_for_test();
+    host.capabilities.remove("bridge.tools");
+    host
 }
 
 #[cfg(test)]

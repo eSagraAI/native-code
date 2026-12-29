@@ -143,6 +143,12 @@ Reglas de selección y fallback:
   efectivas del turno solo cuando el gateway está activo.
 - Los turnos `text_only` no reciben servidores ni control.
 
+### Agentes en una máquina remota
+
+Los servidores activos se ofrecen como `native_code_user_mcp`, con el mismo
+gateway perezoso. Se arrancan en este PC y ni su configuración ni sus claves se
+copian a la máquina; por eso ven los archivos de este PC.
+
 ### Settings → MCP
 
 Rediseñado en el tema monocromo y sin listas pesadas:

@@ -738,18 +738,17 @@ pub struct ToolContext<'a> {
     pub provider: Option<&'a str>,
     pub cwd: Option<&'a str>,
     pub vault: Option<&'a VaultService>,
+    /// The other computer the turn runs on, when it is not this one.
+    pub machine: Option<&'a str>,
 }
 
 /// Runs a tool against the shared store, which is held only while a plan is
-/// read or written: a question may wait for hours.
+/// read or written: a question may wait for hours. `context.store` is ignored.
 pub fn execute_stored(
     store: &std::sync::Mutex<Store>,
-    session: i64,
-    provider: Option<&str>,
-    cwd: Option<&str>,
-    vault: Option<&VaultService>,
     tool: &str,
     arguments: &Value,
+    context: ToolContext<'_>,
 ) -> Result<String, String> {
     let store = matches!(tool, "update_plan" | "get_plan")
         .then(|| store.lock())
@@ -759,11 +758,8 @@ pub fn execute_stored(
         tool,
         arguments,
         ToolContext {
-            session,
             store: store.as_deref(),
-            provider,
-            cwd,
-            vault,
+            ..context
         },
     )
 }
@@ -810,6 +806,7 @@ fn ask(arguments: &Value, context: &ToolContext<'_>) -> Result<String, String> {
                 scope: secret.scope,
                 ttl_seconds: secret.ttl_seconds,
                 env_name: secret.env_name,
+                machine: context.machine.map(str::to_owned),
             },
             Duration::from_secs(secret.wait_seconds),
         )?;
@@ -1128,12 +1125,16 @@ impl Server {
             Arc::new(move |tool, arguments| {
                 execute_stored(
                     &store,
-                    session,
-                    provider.as_deref(),
-                    cwd.as_deref(),
-                    vault.as_deref(),
                     tool,
                     arguments,
+                    ToolContext {
+                        session,
+                        store: None,
+                        provider: provider.as_deref(),
+                        cwd: cwd.as_deref(),
+                        vault: vault.as_deref(),
+                        machine: None,
+                    },
                 )
             }),
         )
@@ -1653,6 +1654,7 @@ mod tests {
                         provider: None,
                         cwd: None,
                         vault: Some(&vault),
+                        machine: None,
                     },
                 )
             })
@@ -1693,6 +1695,7 @@ mod tests {
             provider: Some("claude"),
             cwd: Some("/work/app"),
             vault: None,
+            machine: None,
         };
         let updated = execute_tool(
             "update_plan",
@@ -1711,6 +1714,7 @@ mod tests {
                 provider: Some("claude"),
                 cwd: Some("/work/app"),
                 vault: None,
+                machine: None,
             },
         )
         .unwrap();
@@ -1736,6 +1740,7 @@ mod tests {
                 provider: Some("claude"),
                 cwd: Some("/work/app"),
                 vault: None,
+                machine: None,
             },
         )
         .unwrap();

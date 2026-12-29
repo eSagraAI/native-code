@@ -516,7 +516,7 @@ impl SandboxService {
         if path.trim().is_empty() {
             return Err(SandboxError::new(provider, "The file path is empty"));
         }
-        let limit = 8 * 1024 * 1024;
+        let limit = super::tools::MAX_FILE;
         if bytes.len() > limit {
             return Err(SandboxError::new(
                 provider,

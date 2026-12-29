@@ -26,14 +26,14 @@ mod integration_tests;
 pub use crypto::MasterKey;
 pub use service::EntryInput;
 pub use service::{
-    global, init_global, redact_secret, ExecInput, ExecMode, ExecOutcome, ExportReport,
-    GeneratorOptions, ImportReport, PendingRequestView, RequestDecision, RequestOutcome,
-    SecretRequestInput, VaultService, VaultStatusView, DEFAULT_AUTO_LOCK_MINUTES,
-    DEFAULT_EXEC_TIMEOUT_SECONDS, DEFAULT_TTL_SECONDS, DEFAULT_WAIT_SECONDS, MAX_TTL_SECONDS,
-    MAX_WAIT_SECONDS, MIN_TTL_SECONDS,
+    global, init_global, redact_secret, run_with_secret, ExecInput, ExecMode, ExecOutcome,
+    ExportReport, GeneratorOptions, ImportReport, PendingRequestView, ReleasedSecret,
+    RequestDecision, RequestOutcome, SecretRequestInput, VaultService, VaultStatusView,
+    DEFAULT_AUTO_LOCK_MINUTES, DEFAULT_EXEC_TIMEOUT_SECONDS, DEFAULT_TTL_SECONDS,
+    DEFAULT_WAIT_SECONDS, MAX_TTL_SECONDS, MAX_WAIT_SECONDS, MIN_TTL_SECONDS,
 };
 pub use tool_spec::{definitions as tool_definitions, documentation_text, TOOL_NAMES, VAULT_GUIDE};
-pub use tools::execute as execute_tool;
+pub use tools::{exec_released, execute as execute_tool, execute_elsewhere, Elsewhere};
 pub use types::{
     Entry, EntryKind, EntryView, KeyMode, Scope, EXPORT_FORMAT, FILE_NAME, FORMAT, VERSION,
 };
