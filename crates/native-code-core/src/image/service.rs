@@ -184,21 +184,55 @@ impl ImageService {
             }
             let _ = std::fs::remove_file(&temporary);
         }
-        let url = url::Url::from_file_path(&path)
-            .map(|url| url.to_string())
-            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-        Ok(GeneratedImage {
+        let mut image = GeneratedImage {
             id,
-            path: path.to_string_lossy().into_owned(),
-            url,
+            path: String::new(),
+            url: String::new(),
             mime: normalized.mime.to_owned(),
             width: normalized.width,
             height: normalized.height,
             provider: provider.id().to_owned(),
             model: model.to_owned(),
             size: size.to_owned(),
-        })
+        };
+        image.set_file(&path);
+        Ok(image)
     }
+}
+
+impl GeneratedImage {
+    pub fn set_file(&mut self, path: &Path) {
+        self.path = path.to_string_lossy().into_owned();
+        self.url = url::Url::from_file_path(path)
+            .map(|url| url.to_string())
+            .unwrap_or_else(|_| self.path.clone());
+    }
+}
+
+/// Whether `id` is one [`ImageService::store_generated`] gives out.
+pub fn is_generated_id(id: &str) -> bool {
+    id.strip_prefix("img-").is_some_and(|hash| {
+        hash.len() == 16
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// Where a generated image is on this computer. A turn on another machine
+/// names its own copy, so the id decides; network paths are never followed.
+pub fn local_file(image: &GeneratedImage) -> PathBuf {
+    if let Some(path) = is_generated_id(&image.id)
+        .then(global)
+        .flatten()
+        .and_then(|service| service.find_generated(&image.id))
+    {
+        return path;
+    }
+    if image.path.starts_with("\\\\") || image.path.starts_with("//") {
+        return PathBuf::new();
+    }
+    PathBuf::from(&image.path)
 }
 
 /// Resolves a `vault:<entry>` reference by entry id first, then by unique

@@ -91,6 +91,7 @@ pub mod search;
 
 pub mod cli;
 pub mod mcp;
+pub mod mcp_bridge;
 pub mod mcp_gateway;
 pub mod mcp_registry;
 

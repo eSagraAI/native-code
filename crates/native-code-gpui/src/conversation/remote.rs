@@ -9,6 +9,8 @@ pub(super) struct State {
     pub(super) refreshing: bool,
     pub(super) pending: bool,
     pub(super) online: bool,
+    /// Someone looks at a conversation that is not here yet.
+    wanted: bool,
     error: Option<String>,
     rejected: Option<Value>,
     snapshot: Option<Value>,
@@ -64,7 +66,10 @@ impl Conversation {
                     if this
                         .update(cx, |this, cx| {
                             // Live turns have their own 750 ms sync and control loop.
-                            if !this.busy && !this.stopping && !this.history_unloaded {
+                            if !this.busy
+                                && !this.stopping
+                                && (!this.history_unloaded || this.remote_state.wanted)
+                            {
                                 this.refresh_remote_snapshot(cx);
                             }
                         })
@@ -76,7 +81,11 @@ impl Conversation {
             }));
         }
         if !self.loaded || self.history_unloaded {
-            self.refresh_remote_snapshot(cx);
+            self.remote_state.wanted = true;
+            // The clock asks again a machine that did not answer.
+            if !self.remote_offline() {
+                self.refresh_remote_snapshot(cx);
+            }
         }
     }
     pub(super) fn refresh_remote_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -220,6 +229,7 @@ impl Conversation {
                         }
                         this.loaded = true;
                         this.history_unloaded = false;
+                        this.remote_state.wanted = false;
                         this.status = "Ready".into();
                         let running = snapshot.as_ref().is_some_and(|s| s["status"] == "running");
                         if let Some(snapshot) = &snapshot {

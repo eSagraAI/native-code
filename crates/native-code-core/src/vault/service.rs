@@ -102,6 +102,8 @@ pub struct SecretRequestInput {
     pub scope: Scope,
     pub ttl_seconds: u64,
     pub env_name: Option<String>,
+    /// The other computer that will use the secret, when it is not this one.
+    pub machine: Option<String>,
 }
 
 /// A pending secret request as the UI shows it.
@@ -117,6 +119,8 @@ pub struct PendingRequestView {
     pub created_ms: i64,
     pub suggested_ttl_seconds: u64,
     pub suggested_env_name: Option<String>,
+    /// The other computer that will use the secret, when it is not this one.
+    pub machine: Option<String>,
 }
 
 struct PendingRequest {
@@ -194,6 +198,32 @@ pub struct ExecInput {
     pub env_name: Option<String>,
     pub cwd: Option<String>,
     pub timeout_seconds: Option<u64>,
+}
+
+impl ExecInput {
+    pub fn check(&self) -> Result<(), String> {
+        let command = self.command.trim();
+        if command.is_empty() || command.len() > 65_536 {
+            return Err("Provide a command between 1 and 65536 characters.".into());
+        }
+        Ok(())
+    }
+}
+
+/// A secret on its way to the one command it was approved for. It has no
+/// `Debug` or `Serialize` on purpose.
+pub struct ReleasedSecret {
+    pub value: Zeroizing<String>,
+    pub env_name: String,
+}
+
+impl ReleasedSecret {
+    pub fn new(value: String, env_name: String) -> Self {
+        Self {
+            value: Zeroizing::new(value),
+            env_name,
+        }
+    }
 }
 
 /// What `vault_exec` returns. Output is bounded and redacted.
@@ -1057,6 +1087,7 @@ impl VaultService {
             created_ms: now_ms(),
             suggested_ttl_seconds: input.ttl_seconds.clamp(MIN_TTL_SECONDS, MAX_TTL_SECONDS),
             suggested_env_name: input.env_name.clone(),
+            machine: input.machine.clone(),
         };
         {
             let mut pending = self
@@ -1257,21 +1288,30 @@ impl VaultService {
     /// variable or a temporary file. The value never appears in the result:
     /// captured output is redacted before it is returned.
     pub fn exec_with_handle(&self, session: i64, input: ExecInput) -> Result<ExecOutcome, String> {
-        let command = input.command.trim();
-        if command.is_empty() || command.len() > 65_536 {
-            return Err("Provide a command between 1 and 65536 characters.".into());
-        }
-        let timeout = Duration::from_secs(
-            input
-                .timeout_seconds
-                .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECONDS)
-                .clamp(1, MAX_EXEC_TIMEOUT_SECONDS),
-        );
-        let (value, env_name) = self.with_unlocked(|unlocked| {
+        input.check()?;
+        let secret = self.release(session, &input.handle, input.env_name.as_deref())?;
+        let cwd = input
+            .cwd
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| self.default_cwd.read().ok().and_then(|cwd| cwd.clone()))
+            .unwrap_or_else(|| self.root.clone());
+        run_with_secret(&input, &cwd, &secret)
+    }
+
+    /// The value behind a handle the user approved for this session, for the
+    /// code that runs its command. Never hand it to an agent.
+    pub fn release(
+        &self,
+        session: i64,
+        handle: &str,
+        env_name: Option<&str>,
+    ) -> Result<ReleasedSecret, String> {
+        self.with_unlocked(|unlocked| {
             let now = now_ms();
             let handle = unlocked
                 .handles
-                .get(input.handle.trim())
+                .get(handle.trim())
                 .ok_or_else(|| {
                     "Unknown or revoked vault handle. Ask the user to approve the secret again with vault_request.".to_owned()
                 })?;
@@ -1297,68 +1337,11 @@ impl VaultService {
                     return Err("This vault handle has no secret behind it.".into());
                 }
             };
-            let env_name = input
-                .env_name
-                .as_deref()
+            let env_name = env_name
                 .and_then(sanitize_env_name)
                 .unwrap_or_else(|| handle.env_name.clone());
-            Ok((value, env_name))
-        })?;
-        let cwd = input
-            .cwd
-            .as_deref()
-            .map(PathBuf::from)
-            .or_else(|| self.default_cwd.read().ok().and_then(|cwd| cwd.clone()))
-            .unwrap_or_else(|| self.root.clone());
-        if !cwd.is_dir() {
-            return Err(format!(
-                "The working directory {} does not exist.",
-                cwd.display()
-            ));
-        }
-        let mode = input.mode;
-        // `envs` holds zeroizing copies; the temporary file deletes itself on
-        // drop at the end of this function.
-        let (envs, _temp): (
-            Vec<(String, Zeroizing<String>)>,
-            Option<tempfile::NamedTempFile>,
-        ) = match mode {
-            ExecMode::Env => (vec![(env_name.clone(), value.clone())], None),
-            ExecMode::File => {
-                let mut temp = tempfile::NamedTempFile::new()
-                    .map_err(|error| format!("Cannot create a temporary secret file: {error}"))?;
-                {
-                    use std::io::Write;
-                    temp.write_all(value.as_bytes()).map_err(|error| {
-                        format!("Cannot write the temporary secret file: {error}")
-                    })?;
-                    temp.flush().map_err(|error| {
-                        format!("Cannot write the temporary secret file: {error}")
-                    })?;
-                }
-                let path = temp.path().to_string_lossy().into_owned();
-                let name = if input.env_name.is_some() {
-                    env_name.clone()
-                } else {
-                    "VAULT_SECRET_FILE".to_owned()
-                };
-                (vec![(name, Zeroizing::new(path))], Some(temp))
-            }
-        };
-        let raw = run_command(command, &cwd, &envs, timeout)?;
-        let outcome = ExecOutcome {
-            exit_code: raw.exit_code,
-            stdout: redact_secret(&raw.stdout, &value),
-            stderr: redact_secret(&raw.stderr, &value),
-            timed_out: raw.timed_out,
-            truncated: raw.truncated,
-            mode,
-            env_name: envs
-                .first()
-                .map(|(name, _)| name.clone())
-                .unwrap_or(env_name),
-        };
-        Ok(outcome)
+            Ok(ReleasedSecret { value, env_name })
+        })
     }
 
     /// Revokes a handle, zeroizing any ephemeral value it held.
@@ -1375,6 +1358,19 @@ impl VaultService {
                 None => Ok(false),
             }
         })
+    }
+
+    /// Ends a session's use of the vault: its handles and unanswered requests.
+    pub fn end_session(&self, session: i64) {
+        self.revoke_session_handles(session);
+        for request in self.pending_requests() {
+            if request.session == session {
+                self.fail_pending(
+                    &request.id,
+                    "The turn ended before the user answered this secret request.",
+                );
+            }
+        }
     }
 
     /// Revokes every handle granted to a session (turn end).
@@ -1455,6 +1451,67 @@ pub fn redact_secret(text: &str, secret: &str) -> String {
         return text.to_owned();
     }
     text.replace(secret, "[redacted]")
+}
+
+/// Runs a command with a released secret in its environment or in a temporary
+/// file, and takes the value out of everything it prints.
+pub fn run_with_secret(
+    input: &ExecInput,
+    cwd: &Path,
+    secret: &ReleasedSecret,
+) -> Result<ExecOutcome, String> {
+    input.check()?;
+    let timeout = Duration::from_secs(
+        input
+            .timeout_seconds
+            .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECONDS)
+            .clamp(1, MAX_EXEC_TIMEOUT_SECONDS),
+    );
+    if !cwd.is_dir() {
+        return Err(format!(
+            "The working directory {} does not exist.",
+            cwd.display()
+        ));
+    }
+    // `envs` holds zeroizing copies; the temporary file deletes itself on
+    // drop at the end of this function.
+    let (envs, _temp): (
+        Vec<(String, Zeroizing<String>)>,
+        Option<tempfile::NamedTempFile>,
+    ) = match input.mode {
+        ExecMode::Env => (vec![(secret.env_name.clone(), secret.value.clone())], None),
+        ExecMode::File => {
+            let mut temp = tempfile::NamedTempFile::new()
+                .map_err(|error| format!("Cannot create a temporary secret file: {error}"))?;
+            {
+                use std::io::Write;
+                temp.write_all(secret.value.as_bytes())
+                    .map_err(|error| format!("Cannot write the temporary secret file: {error}"))?;
+                temp.flush()
+                    .map_err(|error| format!("Cannot write the temporary secret file: {error}"))?;
+            }
+            let path = temp.path().to_string_lossy().into_owned();
+            let name = if input.env_name.is_some() {
+                secret.env_name.clone()
+            } else {
+                "VAULT_SECRET_FILE".to_owned()
+            };
+            (vec![(name, Zeroizing::new(path))], Some(temp))
+        }
+    };
+    let raw = run_command(input.command.trim(), cwd, &envs, timeout)?;
+    Ok(ExecOutcome {
+        exit_code: raw.exit_code,
+        stdout: redact_secret(&raw.stdout, &secret.value),
+        stderr: redact_secret(&raw.stderr, &secret.value),
+        timed_out: raw.timed_out,
+        truncated: raw.truncated,
+        mode: input.mode,
+        env_name: envs
+            .first()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| secret.env_name.clone()),
+    })
 }
 
 struct RawOutput {

@@ -279,7 +279,9 @@ const SLOW_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 fn request_timeout(method: &str) -> Duration {
     match method {
         "workspace.run" | "git.worktreeCreate" | "models.list" | "computer.status"
-        | "computer.install" | "computer.ask" => SLOW_REQUEST_TIMEOUT,
+        | "computer.install" | "computer.ask" | "bridge.reply" => SLOW_REQUEST_TIMEOUT,
+        // It waits for work, which may carry a file.
+        "bridge.poll" => Duration::from_secs(90),
         _ => REQUEST_TIMEOUT,
     }
 }

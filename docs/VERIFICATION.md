@@ -51,6 +51,50 @@ No probado en esta sesión: conexión contra la instancia Gitea real de la VPS
 (el usuario configurará allí su token en la UI) y la publicación real de un
 comentario en esa instancia.
 
+## Máquina en el selector de un thread y Bots remotos con lo mismo (2026-12-29)
+
+Sobre `dev` (`affdddc`), Windows 11 x64. Diseño y límites en
+[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
+
+### Pruebas automáticas
+
+- `cargo fmt --check`, `cargo check --locked --all-targets --profile native-dev`
+  y Clippy `-D warnings`: sin avisos.
+- `native-code-core`: 1525 en seis procesos; 1518 pasan y 6 se omiten.
+  `browser::…real_browser_end_to_end_fixture_workflow` falló en esa tanda y pasa
+  a solas.
+- `native-code-host`: 13 pasan. `tests/ssh.rs` se omite: no había una máquina
+  indicada en `NATIVE_CODE_TEST_SSH_TARGET`.
+- `native-code-gpui`: 1401 en ocho procesos; 1395 pasan. De las seis que
+  fallaron, una era una expectativa mal escrita de esta rama, ya corregida;
+  `the_environment_menu_binds_a_sandbox_to_the_thread` pasa a solas, y las otras
+  cuatro son las que ya constan como fallidas en `dev` en la entrada de máquinas
+  remotas. La suite entera no se repitió tras la corrección: sí las 40 pruebas de
+  las áreas tocadas, y pasan.
+- `npm run check:fast`: 24 pasan, 2 omitidas por plataforma.
+- El puente se prueba con un host en loopback y servicios simulados: Vault,
+  sandboxes, imágenes y MCP, con sus permisos y rechazos. Del escritorio solo se
+  prueba qué turnos pueden usarlo.
+
+### En la app real
+
+Con datos, perfil y escritorio de Windows aislados, y un host de prueba en
+loopback:
+
+- El binario de `dev` no ofrecía máquinas al abrir un thread. Con esta rama, el
+  menú lista este PC y las máquinas con su estado.
+- Al elegir una carpeta, el thread vacío pasa a la máquina, conserva el borrador
+  y cambia a un agente que exista allí. También vuelve a este PC.
+- Teclado, claro y oscuro, 1400 px y ancho mínimo (unos 820 px): sin solapes.
+- Al parar el host, el thread lo dice y ofrece **Retry**.
+
+### No comprobado
+
+- Nada de esto en un Mac real, ni el host compilado en macOS con estos cambios.
+- Un turno real de un agente en un thread remoto creado desde el selector.
+- Vault, sandboxes, imágenes, MCP y escritorio Docker con servicios reales desde
+  una máquina.
+
 ## Sin GitHub Actions: paquetes del host locales en la release (2026-12-29)
 
 Se elimina `.github/workflows/host.yml`; `scripts/check-repo.mjs` vuelve a

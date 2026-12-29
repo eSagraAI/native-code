@@ -25,6 +25,7 @@ pub const CAPABILITIES: &[&str] = &[
     "workspace.run",
     "git.worktreeCreate",
     "bridge",
+    "bridge.tools",
     "bots",
     "policy",
 ];

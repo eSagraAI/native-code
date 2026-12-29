@@ -3,7 +3,11 @@
 //! to the place they happened in. Moving it parks those chats and brings back
 //! the ones it already had at its destination.
 use super::Bot;
-use crate::{agent::Handoff, remote::parse_remote_path};
+use crate::{
+    agent::Handoff,
+    desktops::{BotWorkplace, Workplace},
+    remote::parse_remote_path,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -23,6 +27,10 @@ pub struct BotMachine {
     /// Also when nobody is there: heartbeats, habits, webhooks and other Bots.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub computer_unattended: bool,
+    /// It may see and control this computer from there, with somebody in front
+    /// of its chat. Computer Use has to be on here too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_this_pc: bool,
 }
 
 /// A thread's conversation at a place the Bot does not run in now.
@@ -72,6 +80,25 @@ impl Bot {
         self.machine.as_ref().is_some_and(|machine| {
             machine.allow_computer && (!unattended || machine.computer_unattended)
         })
+    }
+
+    /// What it may use of this computer's desktops while it runs elsewhere. The
+    /// permissions it had as a local Bot do not follow it there.
+    pub fn workplace_from_afar(&self) -> BotWorkplace {
+        let allow_host = self
+            .machine
+            .as_ref()
+            .is_some_and(|machine| machine.allow_this_pc);
+        let place = if allow_host || self.workplace.place == Some(Workplace::Host) {
+            Some(Workplace::Automatic)
+        } else {
+            self.workplace.place
+        };
+        BotWorkplace {
+            place,
+            allow_host,
+            host_unattended: false,
+        }
     }
 
     /// Moves the Bot. Each chat it leaves waits for its return, and chats it
@@ -218,6 +245,31 @@ mod tests {
         assert_eq!(bot.thread_seen_rows(MAIN_THREAD), 9);
         bot.normalize();
         assert_eq!(bot.parked.len(), 2);
+    }
+
+    #[test]
+    fn permission_over_this_computer_does_not_follow_a_bot_elsewhere() {
+        let mut bot = Bot {
+            workplace: BotWorkplace {
+                place: Some(Workplace::Host),
+                allow_host: true,
+                host_unattended: true,
+            },
+            ..Default::default()
+        };
+        bot.move_to(Some(mac()));
+        let there = bot.workplace_from_afar();
+        assert_eq!(there.place, Some(Workplace::Automatic));
+        assert!(!there.host_permitted(Workplace::Automatic, false));
+
+        bot.machine.as_mut().unwrap().allow_this_pc = true;
+        let there = bot.workplace_from_afar();
+        assert!(there.host_permitted(Workplace::Automatic, false));
+        assert!(!there.host_permitted(Workplace::Automatic, true));
+
+        bot.machine.as_mut().unwrap().allow_this_pc = false;
+        bot.workplace.place = Some(Workplace::Off);
+        assert_eq!(bot.workplace_from_afar().place, Some(Workplace::Off));
     }
 
     #[test]

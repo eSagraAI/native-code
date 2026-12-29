@@ -17,6 +17,7 @@ use std::{
 pub const MAX_TEXT: usize = 256_000;
 const MAX_CONTEXT: usize = 512 * 1024;
 const MAX_POST: usize = 1024 * 1024;
+const MAX_MCP: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Intent {
@@ -65,6 +66,8 @@ pub struct Send {
     pub bot: Option<BotTurn>,
     /// Desktop services this turn may reach through the paired connection.
     pub bridges: Vec<String>,
+    /// MCP servers the desktop answers for, by name.
+    pub mcp: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +249,17 @@ fn send(value: &Value) -> Result<Send, String> {
         Value::Null => Vec::new(),
         bridges => serde_json::from_value(bridges.clone()).map_err(|_| "Invalid bridges")?,
     };
+    let mcp: Vec<String> = match &value["mcp"] {
+        Value::Null => Vec::new(),
+        names => serde_json::from_value(names.clone()).map_err(|_| "Invalid MCP servers")?,
+    };
+    if mcp.len() > MAX_MCP
+        || mcp
+            .iter()
+            .any(|name| name.is_empty() || name.len() > 200 || name.chars().any(char::is_control))
+    {
+        return Err("Invalid MCP servers".into());
+    }
     Ok(Send {
         text: prompt(value, &attachments, draft.is_some())?,
         compact: false,
@@ -257,6 +271,7 @@ fn send(value: &Value) -> Result<Send, String> {
         tools: serde_json::from_value(value["tools"].clone()).unwrap_or_default(),
         bot: bot(&value["bot"])?,
         bridges,
+        mcp,
     })
 }
 

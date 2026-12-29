@@ -127,6 +127,17 @@ impl Agents for Scripted {
             }
             emit(vec![Event::Text(call.join().unwrap())])?;
         }
+        if prompt.contains("use my keys") {
+            let settings = request.settings.clone();
+            let cwd = request.cwd.clone();
+            let work = std::thread::spawn(move || borrowed_tools(&settings, &cwd));
+            while !work.is_finished() {
+                emit(Vec::new())?;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let said = work.join().map_err(|_| "The tools failed")?;
+            emit(vec![Event::Text(said.to_string())])?;
+        }
         for word in ["Hello ", "from ", "the host"] {
             emit(vec![Event::Text(word.into())])?;
         }
@@ -156,6 +167,66 @@ fn app_call(environment: &std::collections::HashMap<String, String>) -> String {
         .output()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Uses the tools the way a harness does: its own processes, with the turn's
+/// environment, in the project's folder.
+fn borrowed_tools(settings: &native_code_core::agent::Settings, cwd: &Path) -> Value {
+    let tool = |service: &str, tool: &str, arguments: Value| {
+        let output = Command::new(env!("CARGO_BIN_EXE_native-code-host"))
+            .args([service, tool, "--json", &arguments.to_string()])
+            .envs(&settings.environment)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    let print = if cfg!(windows) {
+        "echo got %DEPLOY_KEY%"
+    } else {
+        "echo got $DEPLOY_KEY"
+    };
+    let server = settings
+        .control
+        .as_ref()
+        .and_then(|control| control.mcp.last())
+        .expect("the desktop's MCP servers");
+    let native_code_core::mcp_registry::ResolvedTransport::Stdio {
+        command, args, env, ..
+    } = &server.transport
+    else {
+        panic!("a local bridge")
+    };
+    let mut bridge = Command::new(command)
+        .args(args)
+        .envs(env.iter().cloned())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    writeln!(
+        bridge.stdin.take().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"server":"crm","tool":"find"}}})
+    )
+    .unwrap();
+    let mcp = bridge.wait_with_output().unwrap();
+    json!({
+        "exec": tool("vault", "vault_exec", json!({"handle":"vault_h1","command":print,"mode":"env"})),
+        "badExec": tool("vault", "vault_exec", json!({"handle":"vault_h1","command":print,"cwd":"missing"})),
+        "status": tool("vault", "vault_status", json!({})),
+        "upload": tool("sandbox", "sandbox_upload", json!({"provider":"instabox","id":"box","path":"/tmp/notas","localPath":"notas.txt"})),
+        "download": tool("sandbox", "sandbox_download", json!({"provider":"instabox","id":"box","path":"/tmp/out","localPath":"out.bin"})),
+        "image": tool("image", "generate_image", json!({"prompt":"a garden"})),
+        "screen": tool("computer", "desktop_status", json!({})),
+        "mcp": String::from_utf8_lossy(&mcp.stdout),
+        "instructions": settings.control.as_ref().unwrap().instructions,
+    })
 }
 
 struct Host {
@@ -887,4 +958,175 @@ fn bots_need_permission_and_reach_the_app_only_through_their_desktop() {
             .unwrap_err()
             .contains("not allowed")
     );
+}
+
+/// The desktop's part of a turn that borrows the user's keys, as `answer` tells.
+fn serve(
+    desktop: &Desktop,
+    answer: impl Fn(&Value) -> Result<Value, String> + std::marker::Send + 'static,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<Vec<Value>>) {
+    let done = Arc::new(AtomicBool::new(false));
+    let (client, machine, stop) = (
+        desktop.client.clone(),
+        desktop.machine.clone(),
+        done.clone(),
+    );
+    let worker = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let work = client
+                .request(&machine, "bridge.poll", json!({"client":"p1","active":[]}))
+                .unwrap();
+            for call in work["calls"].as_array().unwrap() {
+                let reply = match answer(call) {
+                    Ok(result) => json!({"callId":call["id"],"ok":true,"result":result}),
+                    Err(error) => json!({"callId":call["id"],"ok":false,"error":error}),
+                };
+                client.request(&machine, "bridge.reply", reply).unwrap();
+                seen.push(call.clone());
+                if call["kind"] == "desktop" {
+                    return seen;
+                }
+            }
+        }
+        seen
+    });
+    (done, worker)
+}
+
+#[test]
+fn what_needs_the_users_keys_is_done_on_the_desktop_and_used_here() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    const SECRET: &str = "s3cr3t-value-of-the-user";
+
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::start(root.path());
+    let desktop = Desktop::pair(root.path(), &host);
+    let described = desktop.ok("environment.describe", json!({}));
+    assert!(
+        described["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bridge.tools"))
+    );
+    let (path, project) = project(root.path(), &desktop);
+    let session = desktop.create(&project);
+    let picture: Vec<u8> = (0..5_000_000u32).map(|n| (n % 251) as u8).collect();
+    let digest = Sha256::digest(&picture);
+    let id = format!(
+        "img-{}",
+        digest[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let (made, bytes) = (id.clone(), picture.clone());
+    let (_, served) = serve(&desktop, move |call| {
+        let payload = &call["payload"];
+        match (call["kind"].as_str().unwrap(), payload["tool"].as_str()) {
+            ("vault-secret", _) => Ok(json!({"value":SECRET,"envName":"DEPLOY_KEY"})),
+            ("vault", Some("vault_status")) => Ok(json!("{\"unlocked\":true}")),
+            ("sandbox", Some("sandbox_upload")) => Ok(json!("{\"bytes\":4}")),
+            ("sandbox", Some("sandbox_download")) => Ok(json!(
+                json!({"bytes":3,"truncated":false,"contentBase64":STANDARD.encode([0, 255, 7])})
+                    .to_string()
+            )),
+            ("image", _) => Ok(json!(
+                json!({"count":1,"images":[{
+                    "id":made,"path":"C:\\Users\\me\\generated\\x.png","url":"file:///C:/x.png","mime":"image/png",
+                    "width":1,"height":1,"provider":"fixture","model":"m","size":"1x1",
+                }]})
+                .to_string()
+            )),
+            ("image-file", _) => {
+                let from = payload["offset"].as_u64().unwrap() as usize;
+                let part = &bytes[from..bytes.len().min(from + 4 * 1024 * 1024)];
+                Ok(json!({"size":bytes.len(),"data":STANDARD.encode(part)}))
+            }
+            ("mcp", Some("call_tool")) => {
+                Ok(json!({"content":[{"type":"text","text":"Ada, from the CRM"}]}))
+            }
+            ("desktop", _) => Ok(json!({"text":"The desktop is off","images":[]})),
+            other => Err(format!("unexpected {other:?}")),
+        }
+    });
+    desktop
+        .dispatch(json!({
+            "type":"send","commandId":uuid(),"sessionId":session,"text":"use my keys",
+            "bridges":["vault","sandbox","image","mcp","desktop"],"mcp":["crm"],
+        }))
+        .unwrap();
+    let ended = desktop.idle(&session);
+    let calls = served.join().unwrap();
+    let said = blocks(&ended, "assistant")[0]["text"].as_str().unwrap();
+    let answer: Value = serde_json::Deserializer::from_str(said)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    let text = |key: &str| answer[key].as_str().unwrap_or_default().to_owned();
+
+    // The command ran here with the secret, which nothing kept or repeated.
+    assert!(text("exec").contains("got [redacted]"), "{}", text("exec"));
+    assert!(text("badExec").contains("does not exist"));
+    let asked: Vec<_> = calls
+        .iter()
+        .filter(|call| call["kind"] == "vault-secret")
+        .collect();
+    assert_eq!(asked.len(), 1, "a command that cannot run asks for nothing");
+    assert_eq!(asked[0]["payload"]["handle"], "vault_h1");
+    assert!(
+        calls
+            .iter()
+            .all(|call| call["payload"]["tool"] != "vault_exec")
+    );
+    let kept = |name: &str| std::fs::read(host.engine.home.root.join(name)).unwrap_or_default();
+    for bytes in [
+        kept("host.db"),
+        kept("host.db-wal"),
+        ended.to_string().into(),
+    ] {
+        assert!(
+            !bytes
+                .windows(SECRET.len())
+                .any(|window| window == SECRET.as_bytes())
+        );
+    }
+    let audit = desktop.ok("audit.list", json!({}));
+    let used = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["event"] == "vault")
+        .unwrap();
+    assert_eq!(used["detail"]["envName"], "DEPLOY_KEY");
+
+    // Files travel between this machine and the sandbox.
+    let upload = calls
+        .iter()
+        .find(|call| call["payload"]["tool"] == "sandbox_upload")
+        .unwrap();
+    assert_eq!(
+        upload["payload"]["arguments"]["contentBase64"],
+        STANDARD.encode(std::fs::read(path.join("notas.txt")).unwrap())
+    );
+    assert!(upload["payload"]["arguments"]["localPath"].is_null());
+    assert_eq!(std::fs::read(path.join("out.bin")).unwrap(), [0, 255, 7]);
+
+    // The picture is copied whole, in parts, and named where it is now.
+    let copy = host
+        .engine
+        .home
+        .root
+        .join("generated")
+        .join(format!("{id}.png"));
+    assert_eq!(std::fs::read(&copy).unwrap(), picture);
+    assert!(!text("image").contains("Users\\\\me"), "{}", text("image"));
+    assert!(text("image").contains(&id) && text("image").contains("generated"));
+
+    assert!(text("mcp").contains("Ada, from the CRM"), "{}", text("mcp"));
+    assert!(text("instructions").contains("crm") && text("instructions").contains("find_tools"));
+    assert!(text("screen").contains("The desktop is off"));
+    assert!(text("status").contains("unlocked"));
 }

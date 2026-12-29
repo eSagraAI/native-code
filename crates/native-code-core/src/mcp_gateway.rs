@@ -256,17 +256,18 @@ pub fn deliver(control: &TurnControl, executable: Option<&Path>, allow_gateway: 
 
 /// Compact instruction block explaining how to use the deferred tools.
 pub fn gateway_instructions(lazy: &[ControlMcpServer]) -> String {
-    let names = lazy
-        .iter()
-        .map(|server| server.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names: Vec<&str> = lazy.iter().map(|server| server.name.as_str()).collect();
+    instructions_for(SERVER, &names)
+}
+
+pub(crate) fn instructions_for(server: &str, names: &[&str]) -> String {
+    let count = names.len();
+    let names = names.join(", ");
     format!(
         "## Native Code MCP gateway\n\
-         {} MCP servers ({names}) are exposed on demand through the `{SERVER}` MCP server (tools `{FIND_TOOL}` and `{CALL_TOOL}`) so their schemas stay out of context until needed. \
+         {count} MCP servers ({names}) are exposed on demand through the `{server}` MCP server (tools `{FIND_TOOL}` and `{CALL_TOOL}`) so their schemas stay out of context until needed. \
          Call `{FIND_TOOL}` with a short query or a server name to get exact `server`, `tool` and `inputSchema`; then call `{CALL_TOOL}` with `{{server, tool, arguments}}`. \
-         Use `{FIND_TOOL}` before calling a deferred tool; do not guess its arguments.",
-        lazy.len()
+         Use `{FIND_TOOL}` before calling a deferred tool; do not guess its arguments."
     )
 }
 
@@ -304,7 +305,7 @@ pub fn meta_tools() -> Vec<Value> {
     ]
 }
 
-fn init_instructions() -> String {
+pub(crate) fn init_instructions() -> String {
     format!(
         "Deferred MCP gateway. Use `{FIND_TOOL}` to discover a tool's exact server, name and inputSchema, then `{CALL_TOOL}` to run it. Credentials are handled by the gateway."
     )
@@ -345,6 +346,37 @@ impl Gateway {
             config,
             env,
             cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A gateway inside the process that already holds the credentials.
+    pub fn for_servers(servers: &[ControlMcpServer]) -> Self {
+        let mut values = HashMap::new();
+        for server in servers {
+            let bindings = control::bindings(server);
+            let (names, held) = match &server.transport {
+                ResolvedTransport::Stdio { env, .. } => (bindings.env, env),
+                ResolvedTransport::Http { headers, .. } => (bindings.headers, headers),
+            };
+            for ((_, name), (_, value)) in names.into_iter().zip(held) {
+                values.insert(name, value.clone());
+            }
+        }
+        Self::with_env(
+            config_for(servers),
+            Arc::new(move |name| values.get(name).cloned()),
+        )
+    }
+
+    /// Runs one of the two meta-tools and returns its MCP result object.
+    pub fn call(&self, tool: &str, arguments: &Value) -> Value {
+        match tool {
+            FIND_TOOL => match self.find_tools(arguments) {
+                Ok(text) => tool_text(&text, false),
+                Err(error) => tool_error(&error),
+            },
+            CALL_TOOL => self.call_tool(arguments),
+            other => tool_error(&format!("Unknown gateway tool: {other}")),
         }
     }
 
@@ -763,11 +795,7 @@ impl Gateway {
                 let name = request["params"]["name"].as_str().unwrap_or_default();
                 let arguments = &request["params"]["arguments"];
                 match name {
-                    FIND_TOOL => match self.find_tools(arguments) {
-                        Ok(text) => Ok(tool_text(&text, false)),
-                        Err(error) => Ok(tool_text(&error, true)),
-                    },
-                    CALL_TOOL => Ok(self.call_tool(arguments)),
+                    FIND_TOOL | CALL_TOOL => Ok(self.call(name, arguments)),
                     other => Err(json!({
                         "code": -32602,
                         "message": format!("Unknown gateway tool: {other}")

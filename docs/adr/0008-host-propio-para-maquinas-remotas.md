@@ -33,7 +33,10 @@ trabajando con el PC apagado.
 5. **Las acciones de la app se piden al escritorio.** Un Bot remoto que crea una
    tarea o pregunta algo deja una llamada en el host; el escritorio la recoge
    por el túnel y la ejecuta con los permisos que ese Bot ya tiene. El host no
-   recibe claves, cuentas ni una copia de esas reglas.
+   recibe claves, cuentas ni una copia de esas reglas. El Vault, los sandboxes,
+   las imágenes y los MCP de la app siguen el mismo camino. La única excepción es
+   el valor de un secreto que apruebas para un comando: viaja en esa llamada, se
+   usa en ese comando y no se guarda.
 6. **El dueño de la máquina decide.** Admitir Bots y usar el escritorio son dos
    permisos del host, ambos apagados al instalar.
 7. **Los paquetes salen de los releases propios**, con SHA-256 y versión

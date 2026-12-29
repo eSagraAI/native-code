@@ -888,6 +888,31 @@ impl InteractionCard {
                         .child(view.reason.clone()),
                 ),
         );
+        if let Some(machine) = &view.machine {
+            facts = facts.child(
+                div()
+                    .debug_selector(|| "vault-machine".into())
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(
+                        icon("desktop", 12.)
+                            .flex_shrink_0()
+                            .mt(px(2.5))
+                            .text_color(content(0.42)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(content(0.72))
+                            .child(format!(
+                                "Used on {machine}, only inside the commands that need it"
+                            )),
+                    ),
+            );
+        }
         body = body.child(facts);
         // Mode switch: paste a new secret or reuse one already in the vault.
         if !entries.is_empty() {
@@ -1718,6 +1743,7 @@ mod tests {
                         scope: Scope::Global,
                         ttl_seconds: 600,
                         env_name: Some("STRIPE_KEY".into()),
+                        machine: Some("MacBook".into()),
                     },
                     Duration::from_secs(10),
                 )
@@ -1745,6 +1771,10 @@ mod tests {
         });
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("vault-machine").is_some(),
+            "the card names the machine that will use it"
+        );
         click(visual, "vault-interaction-mode-existing");
         window
             .read_with(visual, |card, _| {
@@ -1776,6 +1806,7 @@ mod tests {
                         scope: Scope::Global,
                         ttl_seconds: 600,
                         env_name: Some("OPENAI_API_KEY".into()),
+                        machine: None,
                     },
                     Duration::from_secs(10),
                 )

@@ -3,14 +3,22 @@
 //! a secret value.
 use super::{
     service::{
-        ExecInput, ExecMode, SecretRequestInput, VaultService, DEFAULT_TTL_SECONDS,
-        DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS,
+        run_with_secret, ExecInput, ExecMode, ReleasedSecret, SecretRequestInput, VaultService,
+        DEFAULT_TTL_SECONDS, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS,
     },
     tool_spec::TOOL_NAMES,
     types::{EntryKind, Scope},
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
+
+/// A turn that runs on another computer: what its project is called here and
+/// the name of the machine that will use the secrets.
+#[derive(Clone, Debug)]
+pub struct Elsewhere {
+    pub project: String,
+    pub machine: String,
+}
 
 /// Executes one vault tool for `session` (the turn's thread). `vault_request`
 /// blocks until the user answers in the native form.
@@ -19,6 +27,56 @@ pub fn execute(
     arguments: &Value,
     service: &VaultService,
     session: i64,
+) -> Result<String, String> {
+    execute_from(tool, arguments, service, session, None)
+}
+
+/// [`execute`] for a turn on another computer. Its commands run there, through
+/// [`exec_released`], so `vault_exec` is refused here: a machine must not get a
+/// shell on this one.
+pub fn execute_elsewhere(
+    tool: &str,
+    arguments: &Value,
+    service: &VaultService,
+    session: i64,
+    place: &Elsewhere,
+) -> Result<String, String> {
+    if tool == "vault_exec" {
+        return Err("vault_exec runs on the machine that asked, not here.".into());
+    }
+    execute_from(tool, arguments, service, session, Some(place))
+}
+
+/// Runs `vault_exec` on this computer with a secret kept on another one.
+/// Everything that can fail is checked before asking for it.
+pub fn exec_released(
+    arguments: &Value,
+    default_cwd: &Path,
+    release: impl FnOnce(&ExecInput) -> Result<ReleasedSecret, String>,
+) -> Result<String, String> {
+    let input = exec_input(arguments)?;
+    input.check()?;
+    let cwd = match &input.cwd {
+        Some(cwd) => default_cwd.join(cwd),
+        None => default_cwd.to_path_buf(),
+    };
+    if !cwd.is_dir() {
+        return Err(format!(
+            "The working directory {} does not exist.",
+            cwd.display()
+        ));
+    }
+    let secret = release(&input)?;
+    let outcome = run_with_secret(&input, &cwd, &secret)?;
+    Ok(encode(serde_json::to_value(outcome).unwrap_or(json!({}))))
+}
+
+fn execute_from(
+    tool: &str,
+    arguments: &Value,
+    service: &VaultService,
+    session: i64,
+    place: Option<&Elsewhere>,
 ) -> Result<String, String> {
     if !TOOL_NAMES.contains(&tool) {
         return Err(format!("Unknown vault tool {tool}. Call vault_docs."));
@@ -36,7 +94,7 @@ pub fn execute(
             serde_json::to_value(service.status()).unwrap_or(json!({})),
         )),
         "vault_list" => list(&arguments, service),
-        "vault_request" => request(&arguments, service, session),
+        "vault_request" => request(&arguments, service, session, place),
         "vault_exec" => exec(&arguments, service, session),
         "vault_forget" => forget(&arguments, service, session),
         _ => Err(format!("Unknown vault tool {tool}")),
@@ -93,15 +151,21 @@ fn list(arguments: &Value, service: &VaultService) -> Result<String, String> {
     })))
 }
 
-fn request(arguments: &Value, service: &VaultService, session: i64) -> Result<String, String> {
+fn request(
+    arguments: &Value,
+    service: &VaultService,
+    session: i64,
+    place: Option<&Elsewhere>,
+) -> Result<String, String> {
     let name = text(arguments, "name", 120)?;
     let kind = kind(arguments, "kind")?;
     let reason = text(arguments, "reason", 2000)?;
     let description = optional_text(arguments, "description", 2000)?.unwrap_or_default();
     let scope = match arguments.get("scope").and_then(Value::as_str) {
         Some("project") => Scope::Project(
-            service
-                .default_cwd_display()
+            place
+                .map(|place| place.project.clone())
+                .or_else(|| service.default_cwd_display())
                 .unwrap_or_else(|| "project".into()),
         ),
         _ => Scope::Global,
@@ -126,13 +190,14 @@ fn request(arguments: &Value, service: &VaultService, session: i64) -> Result<St
             scope,
             ttl_seconds,
             env_name,
+            machine: place.map(|place| place.machine.clone()),
         },
         Duration::from_secs(wait_seconds),
     )?;
     Ok(encode(serde_json::to_value(outcome).unwrap_or(json!({}))))
 }
 
-fn exec(arguments: &Value, service: &VaultService, session: i64) -> Result<String, String> {
+fn exec_input(arguments: &Value) -> Result<ExecInput, String> {
     let handle = text(arguments, "handle", 80)?;
     let command = text(arguments, "command", 65_536)?;
     let mode = match arguments.get("mode").and_then(Value::as_str) {
@@ -145,17 +210,18 @@ fn exec(arguments: &Value, service: &VaultService, session: i64) -> Result<Strin
     let env_name = optional_text(arguments, "env_name", 64)?;
     let cwd = optional_text(arguments, "cwd", 4096)?;
     let timeout_seconds = arguments.get("timeout_seconds").and_then(Value::as_u64);
-    let outcome = service.exec_with_handle(
-        session,
-        ExecInput {
-            handle,
-            command,
-            mode,
-            env_name,
-            cwd,
-            timeout_seconds,
-        },
-    )?;
+    Ok(ExecInput {
+        handle,
+        command,
+        mode,
+        env_name,
+        cwd,
+        timeout_seconds,
+    })
+}
+
+fn exec(arguments: &Value, service: &VaultService, session: i64) -> Result<String, String> {
+    let outcome = service.exec_with_handle(session, exec_input(arguments)?)?;
     Ok(encode(serde_json::to_value(outcome).unwrap_or(json!({}))))
 }
 

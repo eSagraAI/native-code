@@ -188,6 +188,12 @@ native-code image generate --input request.json   # o - para stdin
 - No se ejecutan llamadas reales de pago en las pruebas; las claves usadas
   son fixtures locales.
 
+## En una máquina remota
+
+La generación ocurre en este PC con sus claves. El host envía la imagen de
+partida (hasta 8 MiB), copia los resultados en `~/.native-code-host/generated` y
+comprueba su SHA-256, así que el agente puede abrir la ruta que recibe.
+
 ## Límites conocidos
 
 - OpenRouter y Gemini emiten una imagen por petición; `n > 1` se resuelve con

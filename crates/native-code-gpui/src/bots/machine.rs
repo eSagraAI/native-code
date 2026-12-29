@@ -479,6 +479,39 @@ impl Bots {
                 ));
             }
         }
+        if let Some(machine) = &bot.machine {
+            card = card.child(self.permission(
+                "bot-machine-this-pc",
+                (
+                    "Use this computer's screen when you are here",
+                    "Only while you chat with it, Computer Use is on here, and neither its machine nor its own desktop can be used.",
+                ),
+                machine.allow_this_pc,
+                {
+                    let (id, on) = (bot.id.clone(), machine.allow_this_pc);
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_machine(&id, |machine| machine.allow_this_pc = !on, cx);
+                    })
+                },
+            ));
+            let dated = machines
+                .read(cx)
+                .find(&machine.environment_id)
+                .and_then(|one| one.host.as_ref())
+                .is_some_and(|host| host.offers("bots") && !host.offers("bridge.tools"));
+            if dated {
+                let note = format!(
+                    "Update Native Code on {} in Settings → Connections so {} can use your Vault, sandboxes, images and MCP servers there.",
+                    machine.name,
+                    bot.label()
+                );
+                card = card.child(
+                    div()
+                        .debug_selector(|| "bot-machine-dated".into())
+                        .child(line(note)),
+                );
+            }
+        }
         card.child(
             div().flex().child(
                 action(

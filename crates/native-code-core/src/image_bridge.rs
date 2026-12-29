@@ -100,6 +100,7 @@ impl Server {
         let context = Arc::new(image::ToolContext {
             cwd,
             store: Some(store),
+            files: Default::default(),
         });
         Self::start_with(
             session,

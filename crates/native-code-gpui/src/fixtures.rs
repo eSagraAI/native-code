@@ -1002,6 +1002,7 @@ pub(crate) fn interactions(db: &mut native_code_core::store::Store, cwd: &str) -
                         scope: Scope::Global,
                         ttl_seconds: 3600,
                         env_name: Some("STRIPE_API_KEY".into()),
+                        machine: None,
                     },
                     Duration::from_secs(3600),
                 );
