@@ -70,7 +70,7 @@ pub(crate) struct Controller {
     pub staging_dir: Option<PathBuf>,
     /// The dock seat that asked, when the capture was started from one.
     pub seat: Option<crate::shell::SeatId>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub registration: Option<crate::global_hotkey::Registration>,
 }
 
@@ -94,11 +94,12 @@ impl Controller {
         }
         self.config = config;
         self.error = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             // Unregister the old chord before asking for the new one.
             self.registration = None;
-            if prefs.ask_screen
+            if crate::platform::ask_screen()
+                && prefs.ask_screen
                 && allow_register
                 && let Some(shortcut) = shortcut
             {
@@ -111,7 +112,7 @@ impl Controller {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (prefs, allow_register, shortcut);
         None
     }
@@ -313,7 +314,7 @@ impl AskScreen {
         let next = self.selection.selection.and_then(|selection| {
             let crop = self.desktop.crop(selection).ok()?;
             let thumb = image::imageops::thumbnail(&crop, 240, 150);
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(thumb)])))
+            Some(drawable(thumb))
         });
         if let Some(previous) = self.preview.take() {
             cx.drop_image(previous, None);
@@ -473,7 +474,7 @@ impl OverlayView {
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.control {
-            window.activate_window();
+            crate::platform::focus_popup(window);
             self.screen
                 .update(cx, |screen, cx| screen.focus_input(window, cx));
         }
@@ -1128,8 +1129,26 @@ fn physical_contains_or_touches(bounds: &PhysicalRect, point: PhysicalPoint) -> 
         && point.y <= bounds.bottom()
 }
 
+/// GPUI draws BGRA, and captures are RGBA.
+fn drawable(mut image: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+}
+
 /// Prepares overlay monitor windows for the GPUI displays that match the
 /// captured monitors. Returns them with the control monitor index.
+/// The capture's scale, or the display's own when the capture cannot tell it.
+fn overlay_scale(monitor: &capture::MonitorCapture, display: Bounds<Pixels>) -> f32 {
+    let width = display.size.width.as_f32();
+    if cfg!(target_os = "linux") && width > 0. {
+        monitor.physical.width as f32 / width
+    } else {
+        monitor.scale
+    }
+}
+
 pub(crate) fn overlay_monitors(
     desktop: &FrozenDesktop,
     displays: &[std::rc::Rc<dyn gpui::PlatformDisplay>],
@@ -1155,8 +1174,11 @@ pub(crate) fn overlay_monitors(
         overlays.push(OverlayMonitor {
             display_id: display.id(),
             bounds: display.bounds(),
-            geometry: monitor.geometry(),
-            image: Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)]))),
+            geometry: MonitorGeometry::new(
+                monitor.physical,
+                overlay_scale(monitor, display.bounds()),
+            ),
+            image: Some(drawable(image)),
         });
     }
     let control = control_overlay.unwrap_or_else(|| {
@@ -1285,6 +1307,12 @@ mod tests {
         assert!(controller.error.is_none());
         controller.retry();
         assert_ne!(controller.retry, 0);
+    }
+
+    #[test]
+    fn the_overlay_keeps_the_screen_colors() {
+        let red = image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 20, 3, 255]));
+        assert_eq!(drawable(red).as_bytes(0), Some(&[3, 20, 200, 255][..]));
     }
 
     #[gpui::test]

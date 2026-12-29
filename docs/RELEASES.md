@@ -44,6 +44,7 @@ El proceso local (`npm run release`) genera en `dist/v<versión>/`:
 | `SHA256SUMS.txt` | SHA-256 de portable e instalador en formato `sha256sum` (`<hex>  <archivo>`). |
 | `latest.json` | Feed de actualizaciones JSON firmado (ver abajo). |
 | `native-code-host-{darwin,linux}-{x64,arm64}.tar.gz` y su `.sha256` | Native Code Host: lo que la app instala en un Mac o Linux al añadirlo. |
+| `native-code-<versión>-linux-x64.tar.gz`, `native-code_<versión>_amd64.deb`, `NativeCode_<versión>_amd64.AppImage` | App de Linux. Solo con `--linux-packages` (ver [App de Linux](#app-de-linux)). |
 | `RELEASE_NOTES.md` | Notas de la release para `gh release create --notes-file`. |
 
 Metadatos del ejecutable: `crates/native-code-gpui/build.rs` incrusta
@@ -295,6 +296,34 @@ arquitectura:
 Copia los cuatro paquetes (con sus `.sha256`) a `dist/host` en el PC de la
 release. `npm run release` comprueba antes de compilar que están todos y que
 cada SHA-256 coincide; si falta alguno o no cuadra, se detiene.
+
+### App de Linux
+
+Es opcional: sin `--linux-packages`, `npm run release` hace la release de Windows de
+siempre. Para incluirla, compila antes los paquetes de la misma versión en un
+contenedor con glibc 2.31, que es lo que fija la distribución más antigua en la que
+arrancan. Desde Windows, con Docker Desktop:
+
+```powershell
+docker build -t native-code-linux scripts/linux
+docker run --rm -v "${PWD}:/src:ro" -v native-code-linux:/work `
+  -v "${PWD}/dist/linux:/out" -e NATIVE_CODE_UPDATER_PUBKEY native-code-linux
+npm run release -- --linux-packages dist/linux
+```
+
+- `NATIVE_CODE_UPDATER_PUBKEY` tiene que ser la **misma clave pública** que usa la
+  release (`-e` la pasa desde el entorno). Sin ella los paquetes funcionan, pero su
+  updater queda desactivado y lo dice en Ajustes.
+- La release comprueba que están los tres paquetes de esa versión con su `.sha256`,
+  los firma con la clave del feed y añade a `latest.json` los objetivos
+  `linux-x86_64-deb` y `linux-x86_64-appimage`.
+- Cómo se actualiza cada uno: el **AppImage** se sustituye a sí mismo; el **.deb** se
+  instala con `pkexec dpkg -i`, que pide la contraseña; el **tarball** no se
+  actualiza solo, avisa de que hay versión nueva y dónde descargarla. Lo mismo dice
+  cualquier paquete si el feed no trae su objetivo, como en una release solo de
+  Windows.
+- **arm64**: el mismo Dockerfile en una máquina arm64 deja los paquetes `arm64`. Si
+  la carpeta trae alguno, la release exige los tres.
 
 > **Privacidad y reproducibilidad:** no se publican binarios ni claves en el
 > repositorio (`dist/`, `*.exe`, `latest.json` y `secrets/` están ignorados).

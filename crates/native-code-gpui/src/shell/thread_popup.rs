@@ -7,8 +7,8 @@
 use super::live_agents::live_elapsed;
 use super::*;
 use gpui::{
-    AnyElement, Context, Subscription, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, point, size,
+    AnyElement, Context, Subscription, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    point, size,
 };
 
 const POPUP_WIDTH: f32 = 600.;
@@ -26,6 +26,7 @@ pub(crate) struct ThreadPopupView {
     focus_on_open: bool,
     focused: bool,
     window_configured: bool,
+    window_title: String,
     _observe: Option<Subscription>,
 }
 
@@ -81,6 +82,7 @@ impl ThreadPopupView {
             focus_on_open,
             focused: false,
             window_configured: false,
+            window_title: String::new(),
             _observe: observe,
         }
     }
@@ -133,11 +135,14 @@ impl Render for ThreadPopupView {
         if !self.window_configured {
             self.window_configured = true;
             crate::window_style::borderless_popup(window);
-            cx.spawn(async move |this, cx| {
+            // The view has no window of its own until it is drawn, so an update
+            // through it could reach the main one.
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(150))
                     .await;
-                let _ = this.update_in(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, _| {
                     crate::window_style::borderless_popup(window);
                 });
             })
@@ -187,6 +192,7 @@ impl Render for ThreadPopupView {
             let missing = chat.is_none() && !shell.session_summaries.contains_key(&self.session);
             (chat, title, project, provider, state, elapsed, missing)
         };
+        crate::platform::name_window(window, &mut self.window_title, title.as_ref());
         let busy = matches!(state, "thinking" | "working" | "waiting");
         let color = state_color(state);
         let light = is_light();
@@ -432,11 +438,13 @@ impl Shell {
             },
             None => Bounds::centered(None, size(px(width), px(height)), cx),
         };
+        let (kind, window_decorations) = crate::platform::chat_window();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(POPUP_MIN_WIDTH), px(POPUP_MIN_HEIGHT))),
             titlebar: None,
-            kind: WindowKind::PopUp,
+            kind,
+            window_decorations,
             focus,
             is_resizable: true,
             is_movable: true,
@@ -444,6 +452,7 @@ impl Shell {
             display_id: display.map(|d| d.id()),
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some("ai.esagra.nativecode.thread".into()),
+            icon: crate::platform::window_icon(),
             ..Default::default()
         };
         let owner = cx.entity().downgrade();

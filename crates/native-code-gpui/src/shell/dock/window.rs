@@ -3,6 +3,16 @@
 use super::shape::{MARGIN, PANEL_HEIGHT, Rect, SIDE};
 use gpui::{Pixels, px};
 
+/// What the window keeps of itself, in window pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Region {
+    /// What takes the pointer; all of it when `None`. The rest belongs to
+    /// whatever is behind.
+    pub(super) pointer: Option<Vec<[i32; 4]>>,
+    /// What shows something, for a desktop that would paint the rest black.
+    pub(super) drawn: Option<Vec<[i32; 4]>>,
+}
+
 pub(super) const WIDTH: f32 = MARGIN + SIDE;
 pub(super) const HEIGHT: f32 = PANEL_HEIGHT + MARGIN * 2.;
 
@@ -111,11 +121,9 @@ mod native {
         }
     }
 
-    /// Leaves only `parts`, in window pixels, open to the pointer; the rest of
-    /// the window belongs to whatever is behind it.
-    pub(crate) fn set_region(raw: isize, parts: Option<Vec<[i32; 4]>>) {
+    pub(crate) fn set_region(raw: isize, region: Region) {
         unsafe {
-            let region: Option<HRGN> = parts.map(|parts| {
+            let region: Option<HRGN> = region.pointer.map(|parts| {
                 let whole = CreateRectRgn(0, 0, 0, 0);
                 for [left, top, right, bottom] in parts {
                     let part = CreateRectRgn(left, top, right, bottom);
@@ -129,7 +137,38 @@ mod native {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod native {
+    use super::*;
+    use crate::platform::x11;
+    pub(crate) use x11::{pointer_y, work_area};
+
+    pub(crate) fn handle(window: &gpui::Window) -> Option<isize> {
+        x11::id(window).map(|id| id as isize)
+    }
+
+    pub(crate) fn place(raw: isize, offset: f32, scale: f32) {
+        let Some([_, top, right, bottom]) = work_area() else {
+            return;
+        };
+        let (width, height) = (
+            (WIDTH * scale).round() as i32,
+            (HEIGHT * scale).round() as i32,
+        );
+        let top = top_at(offset, top, bottom - top - height);
+        x11::place(raw as u32, right - width, top, width as u32, height as u32);
+    }
+
+    pub(crate) fn set_region(raw: isize, region: Region) {
+        x11::set_region(
+            raw as u32,
+            region.pointer.as_deref(),
+            region.drawn.as_deref(),
+        );
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod native {
     pub(crate) fn handle(_: &gpui::Window) -> Option<isize> {
         None
@@ -141,7 +180,7 @@ mod native {
         None
     }
     pub(crate) fn place(_: isize, _: f32, _: f32) {}
-    pub(crate) fn set_region(_: isize, _: Option<Vec<[i32; 4]>>) {}
+    pub(crate) fn set_region(_: isize, _: super::Region) {}
 }
 
 pub(super) use native::{handle, place, pointer_y, set_region, work_area};

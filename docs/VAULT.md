@@ -4,8 +4,10 @@ Native Code incluye un vault de secretos por usuario: claves API, contraseñas,
 tokens y cadenas de conexión que los agentes (hilos y Bots) pueden usar **sin
 ver nunca su valor**. En el uso normal el vault está **listo al abrir la app**:
 los secretos se cifran en reposo con AES-256-GCM y la clave maestra se protege
-con DPAPI de Windows para el usuario firmado. No hay pantalla de bloqueo ni
-passphrase que recordar en el día a día.
+con DPAPI de Windows o, en Linux, con el llavero del escritorio (Secret Service:
+GNOME Keyring o KWallet). No hay pantalla de bloqueo ni passphrase que recordar en
+el día a día. En un Linux sin llavero, el vault se protege con una passphrase
+maestra que se pide una vez por arranque.
 
 - Motor: `crates/native-code-core/src/vault/` (crypto, tipos, fichero, servicio,
   tools, guía) y `crates/native-code-core/src/vault_bridge.rs` (capability
@@ -64,7 +66,7 @@ Sobre JSON versionado (`format: "native-code-vault"`, `version: 1`):
 
 | Campo | Contenido |
 | --- | --- |
-| `header` (en claro) | `format`, `version`, `key_mode` (`dpapi`/`passphrase`), `kdf` (salt + iteraciones, solo legacy passphrase), `wrapped_key` (clave maestra envuelta, base64) |
+| `header` (en claro) | `format`, `version`, `key_mode` (`dpapi`/`keyring`/`passphrase`), `kdf` (salt + iteraciones, solo passphrase), `wrapped_key` (clave maestra envuelta, base64) |
 | `payload` | `nonce` (96 bits aleatorios, **uno nuevo por escritura**) + `data` (AES-256-GCM del JSON de entradas; el tag va anexo) |
 
 - **AES-256-GCM** (`aes-gcm` 0.11) con nonce de 96 bits generado aleatoriamente
@@ -72,8 +74,11 @@ Sobre JSON versionado (`format: "native-code-vault"`, `version: 1`):
 - **AAD**: la cabecera serializada se usa como datos adicionales autenticados,
   de modo que manipular `key_mode`, `kdf` o `wrapped_key` también rompe el tag.
 - **Clave maestra**: 256 bits aleatorios. En modo DPAPI se envuelve con
-  `CryptProtectData` (ámbito usuario, `CRYPTPROTECT_UI_FORBIDDEN`); en modo
-  passphrase legacy se deriva un KEK con **PBKDF2-HMAC-SHA256 (600 000
+  `CryptProtectData` (ámbito usuario, `CRYPTPROTECT_UI_FORBIDDEN`). En modo
+  llavero se envuelve con AES-256-GCM y una clave aleatoria de 256 bits que solo
+  guarda el llavero (servicio `ai.esagra.nativecode.vault`, una cuenta por vault):
+  ni el fichero ni el llavero abren el vault por separado. En modo
+  passphrase se deriva un KEK con **PBKDF2-HMAC-SHA256 (600 000
   iteraciones, salt aleatorio de 16 bytes)** y se envuelve la clave maestra con
   AES-256-GCM (AAD propio que liga el wrap a la cabecera).
 - **Escritura atómica**: temporal en el mismo directorio + `sync_all` + rename;
@@ -111,8 +116,17 @@ Sobre JSON versionado (`format: "native-code-vault"`, `version: 1`):
   `tick()` es no-op y `set_auto_lock_minutes` se conserva como no-op de
   compatibilidad; el antiguo `settings.json` se ignora. `lock()`/`unlock()`
   siguen existiendo solo para pruebas internas y compatibilidad del motor.
-- En plataformas sin Windows, DPAPI devuelve un error accionable y no se crea un
-  vault automáticamente (el modo passphrase legacy sigue disponible en core).
+- En Linux:
+  - si no existe vault, el arranque lo crea con `KeyMode::Keyring` y se abre solo
+    en los siguientes;
+  - si no hay llavero, no se crea nada en silencio: Settings → Vault pide elegir
+    una passphrase maestra (`KeyMode::Passphrase`). Ahí es un modo soportado, no
+    uno legacy: el vault queda cerrado hasta escribirla tras cada arranque;
+  - si el llavero está bloqueado, el arranque espera 4 s como mucho. El llavero
+    muestra su propio diálogo y el vault se abre en cuanto se contesta;
+  - un vault de llavero cuya clave falta (otro usuario, otro equipo, llavero
+    borrado) queda cerrado y **el fichero no se toca**; un export cifrado con
+    passphrase es la copia que sirve en otro equipo.
 
 ## Configuración en la app
 
@@ -244,8 +258,10 @@ suelto, para no repartir la clave maestra fuera de la app).
 
 ## Límites conocidos
 
-- DPAPI solo existe en Windows; en otras plataformas el modo DPAPI devuelve un
-  error accionable y no se crea vault automáticamente.
+- DPAPI solo existe en Windows y un vault DPAPI no se abre en otro sistema: para
+  llevarlo a Linux hay que exportarlo con passphrase e importarlo allí.
+- En Linux el llavero suele quedar abierto durante la sesión, y cualquier proceso
+  del mismo usuario puede pedirle claves; es el mismo límite que DPAPI.
 - La redacción de `vault_exec` sustituye ocurrencias literales del valor en la
   salida; no cubre transformaciones (base64, hashing) que el comando haga por
   su cuenta.

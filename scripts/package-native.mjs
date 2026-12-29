@@ -13,7 +13,7 @@ import {
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseVersion, readPackageVersion } from "./version.mjs";
-import { signAuthenticode } from "./native-update-lib.mjs";
+import { APP_ID, signAuthenticode } from "./native-update-lib.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export function parseNativeVersion(version) {
@@ -109,36 +109,138 @@ async function notices(directory) {
     join(directory, "material-icons.LICENSE"),
   );
 }
-async function linuxTree(directory, binary, kind) {
-  const app = join(directory, "usr/lib/native-code");
-  await mkdir(app, { recursive: true });
-  await cp(binary, join(app, "native-code"));
-  await chmod(join(app, "native-code"), 0o755);
-  await writeFile(
-    join(app, "native-install.json"),
-    JSON.stringify({ app_id: "ai.esagra.nativecode", kind }),
+/** The PNG images inside an `.ico`, by their size in pixels. */
+export function icoImages(ico) {
+  const images = new Map();
+  for (let i = 0; i < ico.readUInt16LE(4); i++) {
+    const entry = 6 + i * 16;
+    const offset = ico.readUInt32LE(entry + 12);
+    const length = ico.readUInt32LE(entry + 8);
+    images.set(ico[entry] || 256, ico.subarray(offset, offset + length));
+  }
+  return images;
+}
+
+// Named like the window's app id: Wayland desktops find the icon by file name.
+const DESKTOP_FILE = `${APP_ID}.desktop`;
+const LINUX_ARCHES = {
+  x86_64: { deb: "amd64", short: "x64", machine: 62 },
+  aarch64: { deb: "arm64", short: "arm64", machine: 183 },
+};
+// Loaded on demand, so dpkg-shlibdeps would not see the graphics libraries.
+const DEB_DEPENDS = [
+  "libc6 (>= 2.31)",
+  "libgcc-s1",
+  "libxcb1",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "libx11-6",
+  "libx11-xcb1",
+  "libwayland-client0",
+  "libwayland-egl1",
+  "libegl1",
+  "libgl1",
+  "libgl1-mesa-dri",
+  "libvulkan1",
+  "xdg-utils",
+].join(", ");
+const DEB_RECOMMENDS = [
+  "mesa-vulkan-drivers",
+  "git",
+  "gnome-keyring | kwalletmanager",
+  "fonts-noto-color-emoji",
+  "pulseaudio-utils | pipewire-bin | alsa-utils",
+  "pkexec | policykit-1",
+].join(", ");
+const SUMMARY = "Native workspace for coding agents";
+
+export function desktopEntry(exec) {
+  return `[Desktop Entry]
+Type=Application
+Name=Native Code
+Comment=${SUMMARY}
+Exec=${exec}
+Icon=native-code
+Categories=Development;IDE;
+Keywords=agent;code;chat;editor;terminal;
+Terminal=false
+StartupNotify=true
+StartupWMClass=${APP_ID}
+`;
+}
+
+async function writeIcons(share) {
+  const themes = join(share, "icons/hicolor");
+  const place = async (directory, name, data) => {
+    const target = join(themes, directory, "apps");
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, name), data);
+  };
+  const branding = join(root, "assets/branding");
+  const images = icoImages(await readFile(join(branding, "icon.ico")));
+  for (const size of [16, 24, 32, 48, 64, 128, 256])
+    await place(`${size}x${size}`, "native-code.png", images.get(size));
+  await place(
+    "scalable",
+    "native-code.svg",
+    await readFile(join(branding, "native-code-icon.svg")),
   );
-  await notices(join(app, "licenses"));
+}
+
+/** The executable, what tells the updater how it was installed, and licenses. */
+async function linuxApp(directory, binary, kind) {
+  await mkdir(directory, { recursive: true });
+  await cp(binary, join(directory, "native-code"));
+  await chmod(join(directory, "native-code"), 0o755);
+  await writeFile(
+    join(directory, "native-install.json"),
+    JSON.stringify({ app_id: APP_ID, kind }),
+  );
+  await notices(join(directory, "licenses"));
+  // A checkout on a Windows drive hands them out writable by everyone.
+  for (const name of await readdir(join(directory, "licenses"))) {
+    await chmod(join(directory, "licenses", name), 0o644);
+  }
+}
+
+async function linuxTree(directory, binary, kind) {
+  await linuxApp(join(directory, "usr/lib/native-code"), binary, kind);
   await mkdir(join(directory, "usr/bin"), { recursive: true });
   await writeFile(
     join(directory, "usr/bin/native-code"),
     '#!/bin/sh\nexec /usr/lib/native-code/native-code "$@"\n',
     { mode: 0o755 },
   );
-  await mkdir(join(directory, "usr/share/applications"), { recursive: true });
-  const desktop =
-    "[Desktop Entry]\nType=Application\nName=Native Code\nExec=native-code %F\nIcon=native-code\nCategories=Development;\nTerminal=false\nStartupWMClass=ai.esagra.nativecode\n";
+  const share = join(directory, "usr/share");
+  await mkdir(join(share, "applications"), { recursive: true });
   await writeFile(
-    join(directory, "usr/share/applications/native-code.desktop"),
-    desktop,
+    join(share, "applications", DESKTOP_FILE),
+    desktopEntry("native-code"),
   );
-  const icons = join(directory, "usr/share/icons/hicolor/256x256/apps");
-  await mkdir(icons, { recursive: true });
+  await writeIcons(share);
+}
+
+/** The folder of the tarball: runs from anywhere, with an optional menu entry. */
+async function portableTree(directory, binary) {
+  await linuxApp(directory, binary, "tarball");
+  await writeIcons(join(directory, "share"));
   await cp(
-    join(root, "assets/branding/icon.png"),
-    join(icons, "native-code.png"),
+    join(root, "scripts/linux/add-to-menu.sh"),
+    join(directory, "add-to-menu.sh"),
   );
-  return { app, desktop };
+  await chmod(join(directory, "add-to-menu.sh"), 0o755);
+}
+
+/** Refuses a binary built for another processor. */
+export function assertLinuxBinary(header, arch) {
+  const expected = LINUX_ARCHES[arch];
+  if (!expected) throw new Error(`Unknown Linux architecture: ${arch}`);
+  if (
+    header.subarray(0, 4).toString("latin1") !== "\x7fELF" ||
+    header.readUInt16LE(18) !== expected.machine
+  )
+    throw new Error(`Expected a Linux ${arch} executable`);
+  return expected;
 }
 
 export async function packageNative({
@@ -269,45 +371,72 @@ export async function packageNative({
     ]);
     await submit(dmg, dmg);
   } else if (kind === "linux") {
+    const names = assertLinuxBinary(await readFile(binary), arch);
+    const folder = `native-code-${version}-linux-${names.short}`;
+    await portableTree(join(work, folder), binary);
+    run("tar", [
+      "--owner=0",
+      "--group=0",
+      "-czf",
+      add(`${folder}.tar.gz`),
+      "-C",
+      work,
+      folder,
+    ]);
     const debRoot = join(work, "deb");
     await linuxTree(debRoot, binary, "deb");
     await mkdir(join(debRoot, "DEBIAN"));
+    const installedKiB = Math.ceil((await logicalBytes(debRoot)) / 1024);
     await writeFile(
       join(debRoot, "DEBIAN/control"),
-      `Package: native-code\nVersion: ${version.replace("-preview.", "~preview.")}\nArchitecture: amd64\nMaintainer: Native Code maintainers\nSection: devel\nPriority: optional\nDepends: libasound2, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-xcb1, libxcb1, libxcb-shape0, libxcb-xfixes0, libxcb-randr0, libegl1, libvulkan1, libdbus-1-3, pkexec | policykit-1\nDescription: Native Code experimental preview\n`,
+      `Package: native-code
+Version: ${version.replace("-preview.", "~preview.")}
+Architecture: ${names.deb}
+Maintainer: Native Code maintainers <https://github.com/eSagraAI/native-code>
+Installed-Size: ${installedKiB}
+Section: devel
+Priority: optional
+Homepage: https://github.com/eSagraAI/native-code
+Depends: ${DEB_DEPENDS}
+Recommends: ${DEB_RECOMMENDS}
+Description: ${SUMMARY}
+ Threads, Bots, files, Git and terminals for coding agents in one native app.
+`,
     );
     run("dpkg-deb", [
       "--build",
       "--root-owner-group",
+      "-Zxz",
       debRoot,
-      add(`native-code_${version}_amd64.deb`, "linux-x86_64-deb"),
+      add(`native-code_${version}_${names.deb}.deb`, `linux-${arch}-deb`),
     ]);
     const appDir = join(work, "NativeCode.AppDir");
-    const { desktop } = await linuxTree(appDir, binary, "appimage");
-    await writeFile(
-      join(appDir, "native-code.desktop"),
-      desktop.replace("Exec=native-code %F", "Exec=native-code %F"),
-    );
+    await linuxTree(appDir, binary, "appimage");
+    await writeFile(join(appDir, DESKTOP_FILE), desktopEntry("native-code"));
     await cp(
-      join(root, "assets/branding/icon.png"),
+      join(appDir, "usr/share/icons/hicolor/256x256/apps/native-code.png"),
       join(appDir, "native-code.png"),
     );
     await writeFile(
       join(appDir, "AppRun"),
-      '#!/bin/sh\nexec "$APPDIR/usr/lib/native-code/native-code" "$@"\n',
+      '#!/bin/sh\nexec "${APPDIR:-$(dirname "$(readlink -f "$0")")}/usr/lib/native-code/native-code" "$@"\n',
       { mode: 0o755 },
     );
     run(
       process.env.APPIMAGETOOL || "appimagetool",
       [
+        "--no-appstream",
+        ...(process.env.APPIMAGE_RUNTIME
+          ? ["--runtime-file", process.env.APPIMAGE_RUNTIME]
+          : []),
         appDir,
         add(
-          `NativeCode_${version}_amd64.AppImage`,
-          "linux-x86_64-appimage",
+          `NativeCode_${version}_${names.deb}.AppImage`,
+          `linux-${arch}-appimage`,
         ),
       ],
       {
-        env: { ...process.env, ARCH: "x86_64", APPIMAGE_EXTRACT_AND_RUN: "1" },
+        env: { ...process.env, ARCH: arch, APPIMAGE_EXTRACT_AND_RUN: "1" },
       },
     );
   } else if (kind === "rpm") {
@@ -322,7 +451,7 @@ export async function packageNative({
       : `1%{?dist}`;
     await writeFile(
       spec,
-      `Name: native-code\nVersion: ${parsed.base}\nRelease: ${rpmRelease}\nSummary: Native Code experimental preview\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nNative Code experimental preview.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/native-code\n/usr/lib/native-code\n/usr/share/applications/native-code.desktop\n/usr/share/icons/hicolor/256x256/apps/native-code.png\n`,
+      `Name: native-code\nVersion: ${parsed.base}\nRelease: ${rpmRelease}\nSummary: ${SUMMARY}\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nThreads, Bots, files, Git and terminals for coding agents in one native app.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/native-code\n/usr/lib/native-code\n/usr/share/applications/${DESKTOP_FILE}\n/usr/share/icons/hicolor/*/apps/native-code.*\n`,
     );
     run("rpmbuild", [
       "--define",

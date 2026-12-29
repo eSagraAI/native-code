@@ -8,10 +8,10 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Permission {
     Prompt,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Granted,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Denied,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Unsupported,
 }
 
@@ -94,7 +94,6 @@ impl Target {
     }
 
     /// Stable identity for deduplication, independent of the delivery sequence.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub fn key(self) -> String {
         match self {
             Self::Session(id) => format!("session:{id}"),
@@ -102,7 +101,6 @@ impl Target {
         }
     }
 
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub fn from_tag(tag: &str) -> Option<Self> {
         if let Some(rest) = tag.strip_prefix("native-code-session:") {
             let (id, sequence) = rest.split_once(':')?;

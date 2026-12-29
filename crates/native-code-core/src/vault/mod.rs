@@ -3,8 +3,8 @@
 //! The desktop owns one [`VaultService`], started under the app's data
 //! directory (`<data>/vault/vault.ncv`). Entries are sealed with AES-256-GCM
 //! (fresh 96-bit nonce per write, header bound as AAD) under a 256-bit master
-//! key that is itself wrapped with Windows DPAPI or a master passphrase
-//! (PBKDF2-HMAC-SHA256). The file is written atomically with restricted
+//! key that is itself wrapped with Windows DPAPI, the desktop's keyring
+//! (Linux, macOS) or a master passphrase (PBKDF2-HMAC-SHA256). The file is written atomically with restricted
 //! permissions, secrets are zeroized in memory on lock, and the vault
 //! auto-locks after inactivity.
 //!
@@ -16,6 +16,7 @@
 pub(crate) mod crypto;
 mod file;
 mod service;
+mod system_key;
 mod tool_spec;
 mod tools;
 mod types;

@@ -128,7 +128,7 @@ impl Shell {
             Vec::new()
         };
         self.publish_tray(&threads, &bots, window, cx);
-        if !self.workspace.preferences.top_dock {
+        if !self.workspace.preferences.top_dock || !crate::platform::dock() {
             if let Some(handle) = self.dock_window.take() {
                 let app: &mut App = cx;
                 app.defer(move |cx| {
@@ -222,7 +222,7 @@ impl Shell {
         let entity = cx.entity();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 crate::tray::show(window);
                 entity.update(cx, |shell, cx| {
                     shell.window_visible = true;

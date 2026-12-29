@@ -10,10 +10,10 @@ firma Authenticode, por lo que Windows puede mostrar un aviso de SmartScreen.
 El proceso de release propio está documentado en [`RELEASES.md`](RELEASES.md).
 Esta guía explica también cómo compilarlo y ejecutarlo desde el código fuente.
 
-> **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
-> verificación se centran en Windows. Las secciones de macOS y Linux se
-> conservan como **referencia para los puertos futuros** cuando la app esté
-> lista; no son objetivo de trabajo ni de verificación ahora.
+> **Plataforma principal: Windows 10/11 x64.** Hay también una versión de
+> escritorio para [Linux](#linux), más reciente y con sus
+> [límites](LIMITATIONS.md). La sección de macOS se conserva como
+> **referencia para un puerto futuro**.
 
 ## Requisitos comunes
 
@@ -158,62 +158,78 @@ npm run build   # perfil release; en Windows no abre la app
   ad-hoc. Genera `.dmg` y `.app.tar.gz` con nombres `NativeCode_*`. No guardes
   credenciales de firma en el repositorio.
 
-## Linux (puerto futuro — referencia heredada)
+## Linux
 
-> Sin trabajo ni verificación activos en esta fase. El código y los scripts se
-> conservan para cuando se aborde el port.
+Funciona en x86_64 desde Ubuntu 22.04, Debian 12 o Fedora 41, en X11 y en Wayland.
+Con GPU pinta por **Vulkan** (`mesa-vulkan-drivers` o el controlador del fabricante) y,
+si no lo hay, por **OpenGL** (`libgl1-mesa-dri`). Sin GPU usa el OpenGL por software de
+Mesa: funciona, pero las animaciones a la vista gastan CPU. `VK_DRIVER_FILES` elige otro
+controlador de Vulkan.
 
-### Dependencias de compilación (Debian/Ubuntu)
+En Ubuntu 20.04 y Debian 11 los paquetes se instalan y el CLI funciona (basta glibc
+2.31), pero sin GPU la ventana no se abre: su Mesa es demasiado antiguo. Con una GPU y
+su controlador no se ha probado.
 
-GPUI en Linux usa X11/Wayland, xkbcommon, fontconfig, EGL/Vulkan y el motor
-necesita D-Bus para algunas pruebas. Instala:
+Hay tres paquetes. Los tres llevan el mismo ejecutable:
+
+| Paquete | Para | Instalar |
+| --- | --- | --- |
+| `native-code_<versión>_amd64.deb` | Debian, Ubuntu y derivadas | `sudo apt install ./native-code_<versión>_amd64.deb` |
+| `NativeCode_<versión>_amd64.AppImage` | Cualquier distribución | `chmod +x` y ejecutar. Sin FUSE: `--appimage-extract-and-run` |
+| `native-code-<versión>-linux-x64.tar.gz` | Cualquier distribución, sin instalar | Descomprimir y ejecutar `./native-code`; `./add-to-menu.sh` lo añade al menú (`--remove` lo quita) |
+
+El `.deb` instala en `/usr/lib/native-code`, con el comando `native-code`, la
+entrada de menú y los iconos. Los datos van a
+`~/.local/share/ai.esagra.nativecode` (o `$XDG_DATA_HOME`), y desinstalar no los
+borra. `NATIVE_CODE_DATA_DIR` usa otra carpeta, para pruebas aisladas.
+
+### Lo que la app aprovecha del escritorio
+
+Nada de esto es obligatorio; sin ello la función se retira o lo dice:
+
+- **Llavero** (GNOME Keyring o KWallet): abre el vault solo. Sin él se usa una
+  passphrase maestra. Ver [`VAULT.md`](VAULT.md).
+- **Bandeja** (StatusNotifierItem): KDE, Cinnamon, XFCE, MATE, barras de sway; en
+  GNOME hace falta la extensión AppIndicator. Sin bandeja, cerrar la ventana cierra
+  la app.
+- **Notificaciones** del escritorio por D-Bus.
+- **Sonidos** con `pw-play`, `paplay` o `aplay`.
+- **Sesión X11** para el dock y Ask the screen: Wayland no permite a una app
+  colocar sus ventanas, leer la pantalla ni registrar atajos globales.
+- **Git**: vale el de la distribución. Con uno anterior a 2.36 la app lee los
+  worktrees por la vía antigua, y solo falla una ruta con un salto de línea.
+
+### Compilar
+
+En Debian o Ubuntu:
 
 ```bash
-sudo apt-get update
 sudo apt-get install -y \
-  build-essential clang cmake ninja-build pkg-config \
+  build-essential clang libclang-dev cmake ninja-build pkg-config \
   libfontconfig1-dev libfreetype6-dev \
   libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
-  libegl1-mesa-dev libvulkan-dev libasound2-dev libdbus-1-dev
+  libegl1-mesa-dev libvulkan-dev libdbus-1-dev
+npm run dev     # desarrollo
+npm run build   # release: crates/native-code-gpui/target/release/native-code
 ```
 
-En otras distribuciones instala los paquetes equivalentes. Para `npm run check`
-hace falta además `pkg-config` y `libdbus-1-dev`, porque las pruebas del motor
-compilan ese enlace.
+### Empaquetar
 
-### Compilación y empaquetado (referencia)
+`scripts/package-linux.sh` compila y deja en `dist/linux` los tres paquetes con su
+`.sha256`. No publica nada. Para que el resultado arranque en distribuciones
+antiguas hay que compilar en una antigua: `scripts/linux/Dockerfile` es un Ubuntu
+20.04 con todo lo necesario, y también sirve desde Windows con Docker Desktop:
 
 ```bash
-npm run dev
-# o
-npm run build
-./crates/native-code-gpui/target/release/native-code
+docker build -t native-code-linux scripts/linux
+docker run --rm -v "$PWD:/src:ro" -v native-code-linux:/work \
+  -v "$PWD/dist/linux:/out" native-code-linux
 ```
 
-`npm run dev` lanza el ejecutable directamente (sin bundle `.app`). La build
-release usa la base de datos instalada; para aislar datos en desarrollo se puede
-usar `NATIVE_CODE_DATA_DIR`.
-
-El script `scripts/package-native.mjs` empaqueta un binario ya compilado (no
-compila ni publica nada):
-
-```bash
-NATIVE_CODE_VERSION=0.1.0-preview.1 \
-  node scripts/package-native.mjs linux crates/native-code-gpui/target/release/native-code dist
-```
-
-- `kind = linux`: genera `.deb` y `.AppImage` (requiere `dpkg-deb` y
-  `appimagetool`, o la variable `APPIMAGETOOL` con su ruta).
-- `kind = rpm`: genera `.rpm` con `rpmbuild` (necesita el árbol de herramientas
-  de empaquetado RPM).
-- La versión debe tener el formato `x.y.z-preview.N`; el script ejecuta el
-  binario con `--version` y comprueba que coincide con `Native Code <versión>`.
-- El paquete Linux instala en `/usr/lib/native-code`, crea el lanzador
-  `/usr/bin/native-code`, el `.desktop` y el icono propio de
-  `assets/branding/icon.png`.
-
-No hay paquetes oficiales de Native Code.
+`node scripts/package-native.mjs linux <binario> <salida> [x86_64|aarch64]`
+empaqueta un binario ya compilado (necesita `dpkg-deb` y `appimagetool`, o la
+variable `APPIMAGETOOL`), y `rpm` en vez de `linux` hace un `.rpm` con `rpmbuild`.
 
 ## Comprobaciones
 

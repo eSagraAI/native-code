@@ -211,7 +211,7 @@ impl Section {
             Section::Appearance => "Theme, tint, layout and backgrounds.",
             Section::Usage => "Spending budgets, warnings and automatic pause.",
             Section::Keybindings => "Shortcuts for every action.",
-            Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
+            Section::Vault => "Secrets ready at startup, encrypted for your user account.",
             Section::Diagnostics => "Persistent diagnostic logs and redacted summary.",
             Section::Backup => "Encrypted .ncbak backups of threads, Bots, memory and settings.",
             Section::Chat => "Transcript, composer, editor and review.",

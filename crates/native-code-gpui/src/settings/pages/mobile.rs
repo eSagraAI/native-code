@@ -854,18 +854,18 @@ fn pairing_backdrop(classic: bool) -> impl IntoElement {
         |_, _, _| {},
         move |bounds, _, window, _| {
             let light = content(1.).l < 0.5;
-            let fill = if classic || light {
-                let mut fill = shell_fill();
-                fill.a = if light { 1. } else { 0.55 };
-                fill
+            let fill = if light || !GLASS_PLATFORM {
+                gpui::Hsla {
+                    a: 1.,
+                    ..shell_fill()
+                }
+            } else if classic {
+                gpui::Hsla {
+                    a: 0.55,
+                    ..shell_fill()
+                }
             } else {
                 content(0.02)
-            };
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let fill = {
-                let mut fill = shell_fill();
-                fill.a = 1.;
-                fill
             };
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let quad = gpui::fill(bounds, fill)

@@ -427,7 +427,7 @@ impl SettingsView {
         let mut rows: Vec<_> = BINDINGS
             .iter()
             .filter(|r| cfg!(target_os = "macos") || r.command != "App: Quick Composer")
-            .filter(|r| cfg!(target_os = "windows") || r.command != "App: Ask the Screen")
+            .filter(|r| crate::platform::ask_screen() || r.command != "App: Ask the Screen")
             .filter(|r| {
                 format!("{} {} {}", r.command, self.binding_label(r), r.when)
                     .to_lowercase()

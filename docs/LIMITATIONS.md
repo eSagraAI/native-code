@@ -9,9 +9,9 @@ resume el estado real; el registro de verificaciones está en
 
 ## Estado de esta base
 
-- **Plataforma objetivo: Windows 10/11 x64**. La verificación de la base se
-  realiza en Windows; macOS y Linux se conservan como puertos futuros (ver más
-  abajo). Los resultados concretos de la última pasada están en
+- **Plataforma principal: Windows 10/11 x64**. La verificación de la base se
+  realiza en Windows. Hay versión de escritorio para Linux x86_64 con los límites
+  de más abajo; macOS se conserva como puerto futuro. Los resultados concretos de la última pasada están en
   [`VERIFICATION.md`](VERIFICATION.md).
 - **Identificadores tras F0**: el rebranding interno está completado; las
   únicas coincidencias heredadas están en la allowlist del
@@ -157,18 +157,30 @@ Advertencias:
   cubiertas por la suite. En Windows los paneles HTML usan un fallback de texto
   y el alojamiento de medios necesita soporte de plataforma. Las notificaciones
   son toasts: el nombre de la app sale del AppUserModelID y la imagen propia
-  (avatar de un Bot) es un PNG local; macOS y Linux no muestran esa imagen.
+  (avatar de un Bot) es un PNG local; macOS no muestra esa imagen.
 - **macOS (puerto futuro)**: fue la plataforma de referencia histórica del
   proyecto original, pero en esta etapa no es objetivo de trabajo ni de
   verificación. Quedan pendientes: accesibilidad, IME, perfilado de scroll,
   pruebas de fallo y recuperación, y actualizaciones empaquetadas reales.
-- **Linux (puerto futuro)**: el 25 de octubre se compiló y arrancó desde código
-  una build ARM64 en una VM Ubuntu 24.04 (con Rust 1.98 y un ajuste gráfico
-  específico de la VM), cubriendo arranque e interacción básica de UI, no
-  peticiones en vivo ni instalación/actualización de los paquetes x64. En Linux
-  los paneles HTML usan un fallback de texto y la entrega de notificaciones
-  nativas no está disponible; el alojamiento de medios necesita soporte de
-  plataforma.
+- **Linux x86_64** (desde el 29 de diciembre de 2026):
+  - Verificado en contenedores con Xvfb y GPU por software, no en un PC con
+    escritorio y GPU reales. Qué se probó está en
+    [`VERIFICATION.md`](VERIFICATION.md).
+  - Sin GPU, una animación a la vista ocupa entre uno y dos núcleos; minimizada, casi
+    nada. En Ubuntu 20.04 y Debian 11 sin GPU la ventana no se abre.
+  - **Wayland**: sin dock, sin Ask the screen y sin atajo global; ocultar en la
+    bandeja minimiza la ventana. En X11 sí están.
+  - Bandeja, llavero y notificaciones dependen del escritorio; sin ellos la app
+    funciona y lo dice (ver [`INSTALL.md`](INSTALL.md#linux)).
+  - Los paneles HTML usan un fallback de texto y el alojamiento de medios necesita
+    soporte de plataforma.
+  - El navegador integrado usa el Chrome, Chromium, Edge o Brave del equipo.
+    Computer Use sobre este PC pide X11 y accesibilidad (AT-SPI), y no se ha
+    probado aquí.
+  - Un vault DPAPI de Windows no se abre en Linux: se lleva con un export cifrado.
+  - Los paquetes no van firmados con GPG ni hay repositorio apt o rpm. El `.rpm` se
+    puede generar, pero no se ha instalado en una distribución real.
+  - ARM64 comparte el código y los scripts; no se ha compilado en esta versión.
 - **Preferencias de escritorio heredadas**: solo se leen en modo de
   compatibilidad cuando se abre la base heredada con `--legacy-data` o
   `--legacy-db RUTA`. El lector de localStorage de WebView2 abre una copia

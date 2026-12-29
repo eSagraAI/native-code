@@ -28,6 +28,7 @@ const PIP_SCREEN_RADIUS: f32 = 12.;
 /// Compact translucent footer bar over the bottom of the screen.
 pub(crate) const PIP_FOOTER_HEIGHT: f32 = 28.;
 /// Backdrop blur behind the glass sheet, in points (matches popovers/modals).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const PIP_BLUR: f32 = 24.;
 /// Height of the bottom scrim that fades the live frame into the footer bar.
 pub(crate) const PIP_SCRIM_HEIGHT: f32 = 54.;

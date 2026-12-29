@@ -4,7 +4,7 @@
 //! selected crop is encoded to a temporary PNG right before it is adopted by
 //! the chosen thread or Bot.
 
-use super::geometry::{MonitorGeometry, PhysicalPoint, PhysicalRect};
+use super::geometry::{PhysicalPoint, PhysicalRect};
 use image::RgbaImage;
 use std::{
     path::{Path, PathBuf},
@@ -18,12 +18,6 @@ pub(crate) struct MonitorCapture {
     pub display_id: Option<u64>,
     pub physical: PhysicalRect,
     pub scale: f32,
-}
-
-impl MonitorCapture {
-    pub(crate) fn geometry(&self) -> MonitorGeometry {
-        MonitorGeometry::new(self.physical, self.scale)
-    }
 }
 
 /// The frozen desktop in physical pixels. Never written to disk as a whole.
@@ -432,7 +426,11 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "capture_linux.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::FrozenDesktop;
 
