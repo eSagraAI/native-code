@@ -6157,3 +6157,32 @@ No se ejecutó la suite completa de `native-code-core` ni de
 `native-code-gpui`; la verificación es la dirigida anterior. No se tocó la app
 abierta del usuario, `dev`/`main` ni `native-dev`; los binarios se compilaron
 en un `CARGO_TARGET_DIR` propio (`C:/c/nc-web-target`).
+
+## Host Linux arm64 cruzado sin qemu (2026-12-29)
+
+Prueba del cambio de procedimiento para `native-code-host` linux-arm64: en vez
+de emular `almalinux:8` con qemu (~45 min), se compila cruzado en x64 en un
+contenedor `ubuntu:20.04` (glibc 2.31) con `gcc-aarch64-linux-gnu`,
+`g++-aarch64-linux-gnu`, `make`, `perl` y `rustup target add
+aarch64-unknown-linux-gnu`, sobre el árbol de `fc76d66` (v0.9.1):
+
+```sh
+docker run --rm -v C:/tmp/src.tar:/io/src.tar -v C:/tmp/out:/out ubuntu:20.04 \
+  bash -c 'apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates make perl gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+    && curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh && sh /tmp/rustup.sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
+    && . "$HOME/.cargo/env" \
+    && rustup target add aarch64-unknown-linux-gnu \
+    && mkdir -p /work && tar -xf /io/src.tar -C /work && cd /work \
+    && scripts/package-host.sh --arch arm64 --out /out'
+```
+
+El instalador de rustup se descarga a `/tmp/rustup.sh` antes de ejecutarlo; en
+la ejecución real se usó la variante equivalente `curl ... | sh`.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| Tiempo de compilación | **2 min 32 s** (frente a ~45 min con `--platform linux/arm64` emulado). |
+| `file` del binario empaquetado | **`ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, stripped`**. |
+| Versión máxima de glibc en símbolos (`aarch64-linux-gnu-objdump -T`) | **`GLIBC_2.30`** — el host arm64 necesita Ubuntu 20.04+, Debian 11+ o RHEL 9+ (el x64 en `almalinux:8` sigue en glibc 2.28). |
+| Ejecución real en hardware arm64 | **No ejecutada** en esta prueba (solo se comprobó arquitectura y símbolos). |

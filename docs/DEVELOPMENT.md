@@ -193,7 +193,10 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
   un host real en loopback y un agente simulado. En macOS y Linux se ejecutan allí
   (`cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p
   native-code-host`) y se empaquetan con `scripts/package-host.sh`;
-  `scripts/test-host-ssh.sh` prueba la instalación por SSH en contenedores.
+  `scripts/test-host-ssh.sh` prueba la instalación por SSH en contenedores. En
+  un Linux x64, `scripts/package-host.sh --arch arm64` compila `linux-arm64`
+  cruzado en un contenedor `ubuntu:20.04` (ver
+  [`RELEASES.md`](RELEASES.md#paquetes-del-host)).
 
 ### Scripts Node.js
 

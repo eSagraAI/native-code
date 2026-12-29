@@ -259,10 +259,15 @@ native-code-host --version
 `--arch arm64` o `--arch x64` compila la otra arquitectura: en un Mac Intel
 `darwin-arm64` tras `rustup target add aarch64-apple-darwin`; en Linux x64
 `linux-arm64` tras `rustup target add aarch64-unknown-linux-gnu` e instalar
-`gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu`. Para que el paquete arranque
-en cualquier distribución de Linux, compílalo en un contenedor con glibc 2.28
-(p. ej. `almalinux:8`). En Windows, el paquete de Linux se puede hacer en un
-contenedor. No hay CI en la nube: los cuatro paquetes (`darwin-x64`,
+`gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu` (en un contenedor
+`ubuntu:20.04` tarda unos 3 min y el binario pide glibc 2.30+: Ubuntu 20.04+,
+Debian 11+ o RHEL 9+). Para que el paquete x64 arranque en cualquier
+distribución de Linux, compílalo en un contenedor con glibc 2.28 (p. ej.
+`almalinux:8`); si necesitas glibc 2.28 en arm64, usa `almalinux:8` con
+`--platform linux/arm64` (emulado con qemu, mucho más lento). En Windows, los
+paquetes de Linux se pueden hacer en un contenedor Linux con Docker Desktop
+(no hace falta toolchain de Windows). No hay CI en la nube: los
+cuatro paquetes (`darwin-x64`,
 `darwin-arm64`, `linux-x64` y `linux-arm64`) se compilan en tus equipos y
 `npm run release` los toma de `dist/host` (o `--host-packages`), comprueba que
 están todos y verifica su SHA-256 antes de publicar (ver
