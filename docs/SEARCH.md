@@ -274,26 +274,39 @@ El CLI imprime el texto de la tool (JSON compacto) o el error por stderr.
 ## Tarjeta en el transcript
 
 `crates/native-code-gpui/src/transcript/tools/web.rs` dibuja una tarjeta
-nativa para `web_search` y `web_fetch`, también en chats de Bot y en el
-fallback CLI, que no se pliega con el trabajo del turno:
+nativa premium para `web_search`, `web_fetch` y `web_docs`, también en chats
+de Bot y en el fallback CLI, que no se pliega con el trabajo del turno:
 
-- Cabecera con icono (búsqueda o globo), título de estado (**Searching the
-  web…**, **Searched the web**, **Web search failed**, **Web search
+- Cabecera con icono (búsqueda, globo o nota), título de estado (**Searching
+  the web…**, **Searched the web**, **Web search failed**, **Web search
   cancelled**; **Reading the page…**, **Read the page**, **Page read failed**,
-  **Reading cancelled**), chips de proveedor (nombre legible: DuckDuckGo,
-  Brave Search, Built-in HTTP, Exa MCP…), número de resultados o palabras,
-  tipo de contenido, excerpt/página y duración; icono de estado y spinner con
-  respeto a `reduce-motion`.
-- Búsqueda completada: consulta y lista de resultados; cada fila muestra
-  título, host/fecha y snippet (2 líneas) y abre la URL en el navegador del
-  sistema con clic o teclado (solo `http`/`https`). Si no hay resultados, un
-  panel lo indica; si hay `next_offset`, se muestra al pie.
-- Lectura completada: título y URL final clicables (abren la URL final),
-  vista previa acotada del Markdown (texto plano, nunca HTML), total de
-  caracteres, `next_offset` cuando está truncada y notas (por ejemplo, poco
-  texto legible).
-- Error: panel de error con el mensaje saneado y redactado; cancelado: panel
-  neutro.
+  **Reading cancelled**; guía web), subtítulo con la consulta o la página,
+  chips de proveedor (nombre legible: DuckDuckGo, Brave Search, Built-in
+  HTTP, Exa MCP…), número de resultados o palabras, tipo de contenido,
+  excerpt/offset y duración; icono de estado y spinner con respeto a
+  `reduce-motion`.
+- Búsqueda completada: consulta, contador y lista de resultados con glifo del
+  sitio, título, URL legible, fecha y snippet (hasta 3 líneas); cada fila abre
+  la URL en el navegador del sistema con clic o teclado (solo `http`/`https`).
+  Por defecto muestra 3 resultados y un botón **Show N more results** pliega o
+  expande listas largas; si hay `next_offset`, se muestra al pie. Sin
+  resultados: panel humano con proveedor, consulta y **Open Settings → Web**.
+- Lectura completada: cabecera de página clicable con título, dominio/URL
+  final, descripción y botón **Open page**; chips de formato, palabras,
+  excerpt y offset; vista previa real del Markdown (encabezados, listas,
+  negritas, tablas, código; nunca HTML) con **Show more**/**Show less**;
+  rango de caracteres, metadatos, notas y `next_offset`.
+- `web_docs`: tarjeta mínima con resumen y botón **Show guide** que despliega
+  la guía renderizada.
+- Estados de carga con consulta/URL visibles y esqueleto animado (estático con
+  `reduce-motion`), vacío, error y cancelado. Los errores se humanizan (clave
+  API requerida/rechazada, límite, URL bloqueada, timeout, red) y ofrecen
+  **Open Settings → Web** cuando el problema es de clave o proveedor.
+- El parser acepta el JSON del core, alias camelCase, CLI envuelto
+  (`{"tool","text"}`), `content` MCP, JSON-RPC, strings doblemente
+  codificados, objetos de error y resultados en texto numerado; si la salida
+  no es estructurada muestra un extracto de texto legible, nunca un mensaje
+  críptico.
 - El cuerpo del mensaje para el modelo sigue siendo el JSON completo de la
   tool; la tarjeta solo resume la salida.
 

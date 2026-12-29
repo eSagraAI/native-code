@@ -278,6 +278,7 @@ fn main() {
         visual_fixture,
         artifact_fixture,
         todo_fixture,
+        web_fixture,
         use_desktop,
         desktop_db,
         check_data,
@@ -480,6 +481,13 @@ fn main() {
         db.write_rows(s.id, 0, &fixtures::todo_thread().rows)
             .unwrap();
         fixtures::todos(&db, &s);
+    }
+    if web_fixture {
+        for (title, transcript) in fixtures::web() {
+            let s = db.create("codex", &cwd).expect("create web fixture");
+            db.title(s.id, title).unwrap();
+            db.write_rows(s.id, 0, &transcript.rows).unwrap();
+        }
     }
     #[cfg(debug_assertions)]
     if dock_fixture && !sessions.iter().any(|s| s.title.starts_with("Dock ")) {
@@ -694,6 +702,7 @@ fn main() {
                         shell.onboarding_if_first_run(window, cx);
                         shell.perf_settings(window, cx);
                         shell.perf_marketplace(window, cx);
+                        shell.perf_web(window, cx);
                         #[cfg(debug_assertions)]
                         if dock_fixture {
                             shell.seed_dock_fixture(cx);
