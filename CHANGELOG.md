@@ -245,6 +245,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- La app ya no se cierra cuando llega un parche del transcript más allá de las
+  filas cargadas (un turno fallido, paralelo o una ventana reemplazada): el
+  parche se descarta con aviso y la conversación recarga la transcripción desde
+  la base de datos.
 - Un thread remoto cuya máquina no responde se reintentaba sin pausa al abrirlo;
   ahora lo hace cada tres segundos.
 - **Projects & threads**: un hilo que espera una aprobación aparece como
