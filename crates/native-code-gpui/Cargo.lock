@@ -185,7 +185,7 @@ dependencies = [
  "rustix",
  "rustix-openpty",
  "serde",
- "signal-hook",
+ "signal-hook 0.4.4",
  "unicode-width",
  "vte",
  "windows-sys 0.59.0",
@@ -279,6 +279,12 @@ checksum = "516b6b4f0e40d50dcda9365d53964ec74560ad4284da2e7fc97122cd83174516"
 dependencies = [
  "stable_deref_trait",
 ]
+
+[[package]]
+name = "ascii"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
 name = "ash"
@@ -1012,6 +1018,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "chunked_transfer"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca88cad621b9f8599c2654cdff6ac6b9bf737c51afbc9170b2c5be8665ba7658"
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1450,6 +1462,7 @@ dependencies = [
  "hkdf",
  "num",
  "once_cell",
+ "openssl",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -3476,6 +3489,7 @@ dependencies = [
  "dbus-secret-service",
  "linux-keyutils",
  "log",
+ "openssl",
  "secret-service",
  "security-framework 2.11.1",
  "security-framework 3.7.0",
@@ -3592,6 +3606,7 @@ version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
 dependencies = [
+ "cc",
  "pkg-config",
 ]
 
@@ -4100,6 +4115,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "mimalloc",
  "native-code-core",
+ "native-code-host",
  "notify",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
@@ -4139,6 +4155,32 @@ dependencies = [
  "tree-sitter-zig",
  "unicode-segmentation",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "native-code-host"
+version = "0.8.3"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "hostname",
+ "keyring",
+ "libc",
+ "native-code-core",
+ "openssl",
+ "plist",
+ "rand 0.9.5",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-hook 0.3.18",
+ "tempfile",
+ "tiny_http",
+ "ureq",
+ "uuid",
 ]
 
 [[package]]
@@ -4860,6 +4902,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "openssl-src"
+version = "400.1.0+4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beb32669a3bd9a4c093f25e7a91a39e6ccc8cf66f60e5acc3c6e1dbd5140ee0e"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "openssl-sys"
 version = "0.9.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4867,6 +4918,7 @@ checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
 dependencies = [
  "cc",
  "libc",
+ "openssl-src",
  "pkg-config",
  "vcpkg",
 ]
@@ -6494,6 +6546,16 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2a0c28ca5908dbdbcd52e6fdaa00358ab88637f8ab33e1f188dd510eb44b53d"
@@ -7056,6 +7118,18 @@ dependencies = [
  "arrayref",
  "bytemuck",
  "strict-num",
+]
+
+[[package]]
+name = "tiny_http"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22826deb6e42ee87fd85d2a0a786edcfe5038beadc483f9ad4b5c51dba37e215"
+dependencies = [
+ "ascii",
+ "chunked_transfer",
+ "httpdate",
+ "log",
 ]
 
 [[package]]

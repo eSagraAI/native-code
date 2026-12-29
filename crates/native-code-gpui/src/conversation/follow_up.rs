@@ -477,6 +477,7 @@ impl Conversation {
             || self.account_switching
             || self.settings.bot.is_some()
             || !self.loaded
+            || (!self.busy && !self.remote_ready())
             || self.preparing_worktree
             || (self.follow_ups.state.paused && self.follow_ups.requested.is_none())
             || self.follow_ups.sending.is_some()

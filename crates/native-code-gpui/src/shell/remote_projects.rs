@@ -9,6 +9,8 @@ use serde_json::json;
 pub(super) struct Open {
     picker: Entity<RemoteProjectPicker>,
     restore: Option<FocusHandle>,
+    /// The Bot that gets the folder, instead of the workspace.
+    bot: Option<String>,
     _events: Subscription,
 }
 
@@ -39,6 +41,8 @@ fn browse_arguments(path: Option<String>) -> serde_json::Value {
 struct RemoteProjectPicker {
     remote: Arc<Connections>,
     store: Database,
+    /// The only machine to choose folders of.
+    environment: Option<String>,
     machines: Vec<Machine>,
     loaded: bool,
     machine: Option<String>,
@@ -58,7 +62,12 @@ impl Focusable for RemoteProjectPicker {
     }
 }
 impl RemoteProjectPicker {
-    fn new(remote: Arc<Connections>, store: Database, cx: &mut Context<Self>) -> Self {
+    fn new(
+        remote: Arc<Connections>,
+        store: Database,
+        environment: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let path = cx.new(|cx| {
             let mut input = input::Input::field(
                 "Folder path on the machine",
@@ -77,6 +86,7 @@ impl RemoteProjectPicker {
             focus: cx.focus_handle(),
             remote,
             store,
+            environment,
             machines: vec![],
             loaded: false,
             machine: None,
@@ -107,7 +117,10 @@ impl RemoteProjectPicker {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loaded = true;
                 match result {
-                    Ok(machines) => {
+                    Ok(mut machines) => {
+                        if let Some(environment) = &this.environment {
+                            machines.retain(|one| &one.environment_id == environment);
+                        }
                         this.machines = machines;
                         this.browse(None, cx);
                         if !this.machines.is_empty() {
@@ -280,7 +293,11 @@ impl Render for RemoteProjectPicker {
             }))
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("Open folder on a machine"))
             .child(div().text_size(px(12.)).line_height(px(17.)).text_color(content(0.55))
-                .child("Sessions in this project run on that machine, using its checkout and its Codex or Claude Code sign-in. They keep running when you close Native Code here."));
+                .child(if self.environment.is_some() {
+                    "The Bot can see and work on this folder, on the machine it runs on."
+                } else {
+                    "Sessions in this project run on that machine, using its checkout and its Codex or Claude Code sign-in. They keep running when you close Native Code here."
+                }));
         if !self.loaded {
             view = view.child(
                 div()
@@ -454,6 +471,27 @@ impl Render for RemoteProjectPicker {
 
 impl Shell {
     pub(super) fn open_remote_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_remote_folder(None, None, window, cx);
+    }
+
+    /// Chooses a folder for a Bot on the machine it runs on.
+    pub(crate) fn pick_bot_folder(
+        &mut self,
+        bot: String,
+        environment: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_remote_folder(Some(bot), Some(environment), window, cx);
+    }
+
+    fn pick_remote_folder(
+        &mut self,
+        bot: Option<String>,
+        environment: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let restore = self
             .remote_project_picker
             .as_ref()
@@ -461,11 +499,21 @@ impl Shell {
             .or_else(|| window.focused(cx));
         self.close_menu(cx);
         self.close_preview(cx);
-        let picker =
-            cx.new(|cx| RemoteProjectPicker::new(self.remote.clone(), self.store.clone(), cx));
+        let picker = cx.new(|cx| {
+            RemoteProjectPicker::new(self.remote.clone(), self.store.clone(), environment, cx)
+        });
         let events = cx.subscribe_in(&picker, window, |this, _, event: &Picked, window, cx| {
+            let bot = this
+                .remote_project_picker
+                .as_ref()
+                .and_then(|open| open.bot.clone());
             this.close_remote_project(window, cx);
             match event {
+                Picked::Open(key) if bot.is_some() => {
+                    if let (Some(bot), Some(bots)) = (bot, &this.bots) {
+                        bots.update(cx, |bots, cx| bots.add_project(&bot, key.clone(), cx));
+                    }
+                }
                 Picked::Open(key) => {
                     this.workspace.add_project(key);
                     this.select_project(key.clone(), window, cx);
@@ -482,6 +530,7 @@ impl Shell {
         self.remote_project_picker = Some(Open {
             picker,
             restore,
+            bot,
             _events: events,
         });
         cx.notify();

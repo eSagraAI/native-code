@@ -971,9 +971,11 @@ impl SettingsView {
             "computer-advanced",
             "backup-scope",
             "mobile-away",
+            "machine-guide",
         ] {
             self.disclosures.insert(id, open);
         }
+        self.open_first_machine(open, cx);
         cx.notify();
     }
 

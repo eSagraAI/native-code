@@ -275,38 +275,26 @@ móvil, y verificar los proveedores de agentes en Windows.
 
 **Punto de partida:**
 
-- El cliente SSH, el túnel y el protocolo remoto viven en
-  `crates/native-code-core/src/remote/`. El bootstrap descarga paquetes del host
-  desde los releases del proyecto original (`hardbeat920/monocode`) y espera
-  rutas `~/.monocode-host` y el binario `monocode-host`.
-- `host/` se recuperó como fuente TypeScript, pero depende de módulos
-  compartidos de la antigua app web (`../src/`) y no compila de forma autónoma.
+- **Remoto y host: hecho.** `crates/native-code-host` sustituye al host
+  heredado, se instala por SSH desde los releases propios en macOS y Linux, y
+  los Bots pueden vivir en esas máquinas. Decisión en el
+  [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md), guía en
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - `crates/mobile-link` (QUIC + TLS mutuo) y `mobile/` (Expo/React Native) se
   conservan; la app móvil usa identificadores y textos heredados y su suite de
   tests incluye una prueba que dependía del escritorio React eliminado.
-- `scripts/test-remote-ssh.py` no está en el repositorio; hay que recuperarlo y
-  adaptarlo.
 - Los 11 proveedores tienen transporte nativo, pero las pruebas en vivo son
   históricas (macOS/octubre) y no se han repetido en esta base Windows.
 
 **Tareas (remoto y host):**
 
-1. Decidir en un ADR el futuro de `host/`: (A) hacerlo autónomo extrayendo a un
-   paquete propio el *harness*/protocolo TypeScript que necesita, o (B)
-   reescribirlo en Rust para eliminar Node también en la máquina remota. La
-   opción elegida debe permitir compilar, empaquetar y probar el host desde el
-   repositorio, preferiblemente en Windows y en los sistemas remotos que se
-   quieran soportar.
-2. Sustituir la URL de descarga de releases del proyecto original en
-   `ssh.rs` por un mecanismo propio (releases de Native Code o instalación
-   firmada), con verificación de integridad y actualización.
-3. Renombrar rutas, binarios y comandos del host según F0 y planificar la
-   migración de instalaciones existentes.
-4. Recuperar/adaptar `scripts/test-remote-ssh.py` y ejecutar la prueba de túnel
-   loopback (`remote::ssh::tests::loopback_transport_preserves_host_and_reconnects`
-   con sus variables de entorno) en Windows.
-5. Documentar y verificar el flujo completo: emparejar, conectar por SSH,
-   reconectar, revocar y desinstalar.
+1. ~~Decidir en un ADR el futuro del host.~~ Reescrito en Rust.
+2. ~~Descargar de releases propios con verificación de integridad.~~
+3. ~~Renombrar rutas, binarios y comandos, y migrar instalaciones.~~
+4. ~~Probar la instalación por SSH.~~ `scripts/test-host-ssh.sh`.
+5. Completar en un MacBook la
+   [lista de comprobación](REMOTE_ACCESS.md#4-lista-de-comprobación-en-tu-macbook):
+   agentes reales, navegador y Computer Use con los permisos concedidos.
 
 **Tareas (móvil):**
 
@@ -338,10 +326,7 @@ móvil, y verificar los proveedores de agentes en Windows.
 - Matriz de proveedores verificada en vivo en Windows o con limitaciones
   claras documentadas.
 
-**Riesgos:** el host es la pieza más acoplada al frontend eliminado; la opción
-(B) es más trabajo inicial pero elimina Node del host; la opción (A) es más
-rápida pero mantiene deuda TypeScript. La app móvil iOS no se puede compilar en
-Windows.
+**Riesgos:** la app móvil iOS no se puede compilar en Windows.
 
 ---
 

@@ -1,0 +1,109 @@
+name: Native Code Host
+
+on:
+  pull_request:
+    paths: &sources
+      - .github/workflows/host.yml
+      - scripts/package-host.sh
+      - crates/native-code-host/**
+      - crates/native-code-core/**
+      - crates/native-code-gpui/Cargo.toml
+      - crates/native-code-gpui/Cargo.lock
+  push:
+    branches: [main]
+    paths: *sources
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  host:
+    name: ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: darwin-x64
+            runner: macos-15-intel
+          - package: darwin-arm64
+            runner: macos-15
+          # glibc 2.28, so the package runs on every distribution still supported.
+          - package: linux-x64
+            runner: ubuntu-24.04
+            container: almalinux:8
+          - package: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools
+        if: matrix.container
+        run: dnf install -y -q gcc gcc-c++ make perl git tar gzip procps-ng openssh-clients
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --all-targets -- -D warnings
+      - name: Test the host
+        run: cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host
+      - name: Test the connection to it
+        run: cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-host --lib -- --test-threads=1 remote computer::driver bridge_cli
+      - name: Package
+        run: scripts/package-host.sh --out dist/host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-code-host-${{ matrix.package }}
+          path: dist/host/*
+          if-no-files-found: error
+      - name: Build the SSH test
+        if: matrix.package == 'linux-x64'
+        run: |
+          cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --test ssh --no-run --color never 2>&1 | tee build.log
+          mkdir -p dist/ssh
+          strip -o dist/ssh/ssh-test "$(sed -n 's/.*Executable tests\/ssh.rs (\(.*\))/\1/p' build.log)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.package == 'linux-x64'
+        with:
+          name: ssh-test
+          path: dist/ssh/ssh-test
+          if-no-files-found: error
+          retention-days: 1
+
+  ssh:
+    name: add machines over SSH
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-code-host-linux-x64
+          path: dist/host
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ssh-test
+          path: dist/ssh
+      - name: Add, update, revoke and uninstall
+        run: |
+          chmod +x dist/ssh/ssh-test
+          scripts/test-host-ssh.sh dist/ssh/ssh-test dist/host

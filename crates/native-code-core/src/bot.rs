@@ -10,6 +10,7 @@ pub mod diary;
 pub mod files;
 pub mod habits;
 pub mod heartbeat;
+pub mod machine;
 pub mod memory;
 pub mod proactivity;
 pub mod room;
@@ -17,6 +18,7 @@ pub mod template;
 pub mod threads;
 pub mod work;
 pub(crate) use desktop::codex_home;
+pub use machine::{BotMachine, ParkedChat};
 pub use proactivity::{Proactivity, QuietHours};
 pub use room::{BotGroup, MessageRoom, RoomRequest, RoomRequestStatus};
 pub use threads::{BotThread, ThreadFolder, ThreadStatus, MAIN_THREAD};
@@ -154,6 +156,13 @@ pub struct Bot {
         skip_serializing_if = "crate::desktops::BotWorkplace::is_default"
     )]
     pub workplace: crate::desktops::BotWorkplace,
+    /// The paired machine it runs on; `None` is this computer. Only the user
+    /// sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<machine::BotMachine>,
+    /// Its conversations at the places it does not run in now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked: Vec<machine::ParkedChat>,
     /// Skills hidden from this Bot's picker and prompt expansion, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
@@ -250,6 +259,8 @@ impl Default for Bot {
             fallback: None,
             capabilities: Default::default(),
             workplace: Default::default(),
+            machine: None,
+            parked: Vec::new(),
             disabled_skills: Vec::new(),
             threads: Vec::new(),
             active_thread: None,
@@ -290,51 +301,58 @@ impl Bot {
             });
         format!("Bot{name}")
     }
-    /// The projects assigned to this Bot. Its own workspace is always
-    /// available as a working directory even without assigned projects.
+    /// The projects assigned to this Bot, on the computer it runs on. Its own
+    /// workspace there is always available even without assigned projects.
     pub fn works_on(&self, root: &Path, project: &str) -> bool {
         let key = crate::files::path_key(project);
-        self.projects
-            .iter()
+        self.reachable_projects()
             .any(|p| crate::files::path_key(p) == key)
-            || key == crate::files::path_key(&self.workspace(root).to_string_lossy())
+            || self
+                .home(root)
+                .is_some_and(|home| crate::files::path_key(&home) == key)
     }
     /// Resolves the project a session or tool call should use. A Bot with
     /// assigned projects keeps its previous contract; without any, its own
     /// workspace is the default target.
     pub fn project(&self, root: &Path, requested: Option<&str>) -> Result<String, String> {
-        let workspace = self.workspace(root);
-        let workspace_path = workspace.to_string_lossy().into_owned();
-        let workspace_key = crate::files::path_key(&workspace_path);
+        let home = || {
+            self.home(root).ok_or_else(|| {
+                "This Bot's machine has not opened its workspace yet. Connect it and try again."
+                    .to_owned()
+            })
+        };
+        let projects: Vec<&String> = self.reachable_projects().collect();
         if let Some(requested) = requested {
             let key = crate::files::path_key(requested);
-            if key == workspace_key || requested.trim().eq_ignore_ascii_case("workspace") {
-                return Ok(workspace_path);
+            if requested.trim().eq_ignore_ascii_case("workspace")
+                || self
+                    .home(root)
+                    .is_some_and(|home| crate::files::path_key(&home) == key)
+            {
+                return home();
             }
-            if let Some(path) = self
-                .projects
+            if let Some(path) = projects
                 .iter()
                 .find(|path| crate::files::path_key(path) == key)
             {
-                return Ok(path.clone());
+                return Ok(path.to_string());
             }
-            let named: Vec<_> = self
-                .projects
+            let named: Vec<_> = projects
                 .iter()
                 .filter(|p| {
-                    Path::new(p)
+                    Path::new(p.as_str())
                         .file_name()
                         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(requested))
                 })
                 .collect();
             if named.len() == 1 {
-                return Ok(named[0].clone());
+                return Ok(named[0].to_string());
             }
             return Err("Choose one of this Bot's assigned projects by full path".into());
         }
-        match self.projects.as_slice() {
-            [project] => Ok(project.clone()),
-            [] => Ok(workspace_path),
+        match projects.as_slice() {
+            [project] => Ok(project.to_string()),
+            [] => home(),
             _ => Err("This Bot has several projects; include project with its path".into()),
         }
     }
@@ -403,6 +421,7 @@ impl Bot {
             .take()
             .and_then(crate::agent::FallbackTarget::normalized);
         self.normalize_threads();
+        self.normalize_machine();
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -711,6 +730,7 @@ impl Roster {
             m.thread_of_session(id).is_some()
                 || m.launches.iter().any(|l| l.session_id == id)
                 || m.habit_sessions.contains(&id)
+                || m.parked.iter().any(|chat| chat.session_id == id)
         })
     }
     pub fn category(&self, id: &str) -> Option<&BotCategory> {

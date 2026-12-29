@@ -2231,9 +2231,7 @@ impl Bots {
                     continue;
                 }
                 self.card_refresh.insert(id.clone(), now);
-                let cwd = bot
-                    .project(&self.root, None)
-                    .unwrap_or_else(|_| bot.workspace(&self.root).to_string_lossy().into_owned());
+                let cwd = machine::local_folder(&bot, &self.root);
                 let repo = value["repo"].as_str().map(str::to_owned);
                 let number = value["number"].as_u64().unwrap_or(0);
                 let view = chat.clone();

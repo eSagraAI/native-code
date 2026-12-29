@@ -1,0 +1,20 @@
+//! Native Code Host: the part of Native Code that lives on another computer.
+//! It owns the sessions and Bots that run there and answers paired desktops
+//! over loopback. macOS and Linux differ only in `service` and `machine`.
+pub mod attachments;
+pub mod cli;
+pub mod command;
+pub mod engine;
+pub mod home;
+pub mod http;
+pub mod log;
+pub mod machine;
+pub mod policy;
+pub mod proxy;
+pub mod rpc;
+pub mod service;
+pub mod store;
+pub mod tools;
+pub mod transfer;
+pub mod turn;
+pub mod workspace;

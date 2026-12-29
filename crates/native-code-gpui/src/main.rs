@@ -60,6 +60,7 @@ mod inbox;
 mod ink_field;
 mod input;
 mod interaction_ui;
+mod machines;
 mod markdown;
 mod markdown_model;
 mod marketplace;

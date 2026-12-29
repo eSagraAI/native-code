@@ -14,7 +14,74 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-28**.
+Última actualización: **2026-12-29**.
+
+## Máquinas remotas y Bots en un Mac o Linux (2026-12-29)
+
+Host propio (`crates/native-code-host`), Settings → Connections y **Runs on** de
+los Bots. Diseño en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y
+[ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md).
+
+### En un MacBook Pro Intel real (macOS 15.8.5)
+
+- Compilado allí con Rust 1.101.0: 11 pruebas del host y 179 de core
+  (`computer::`, `remote::`, `bot::`) pasan. Paquete `darwin-x64` de 8,6 MB.
+- Bootstrap de instalación y actualización con el servicio en marcha: 0,9 s,
+  agente de launchd activo en `127.0.0.1:3774`, archivos 0600, carpetas 0700 y
+  la misma identidad tras actualizar y reiniciar.
+- Desde Windows, por un túnel: emparejamiento, código rechazado al repetirlo,
+  token falso rechazado, permisos denegados por defecto, proyecto con espacios y
+  acentos, y revocación efectiva.
+- Turno real con OpenCode 2.6.7: ejecutó `uname`, creó un archivo y terminó. Con
+  el túnel cortado a mitad de otro, el trabajo acabó en el Mac y al reconectar
+  no se repitió.
+- Un Bot movido al Mac por el código de la app trabajó en su carpeta y ejecutó
+  `todos.list` a través del puente, respondido desde Windows.
+- Computer Use: driver 0.87.0 descargado, verificado y ejecutado en 18 s; el
+  estado indica bien que faltan Accesibilidad y Grabación de pantalla.
+- La app de Windows, con datos aislados, mostró el Mac conectado y sus detalles.
+- Todo lo instalado en ese Mac se retiró después.
+
+### En Linux (contenedores)
+
+- 11 pruebas del host pasan en el contenedor de compilación. Paquete `linux-x64`
+  de 10 MB.
+- `scripts/test-host-ssh.sh`: alta, reconexión, repetición, actualización,
+  revocación y desinstalación por SSH real en Debian 12 con systemd, y en
+  AlmaLinux 8 con systemd sin servicios de usuario y sin systemd. Las tres pasan.
+- El mismo recorrido con el cliente OpenSSH de Windows contra Debian 12,
+  aceptando la huella y con contraseña: alta en 2,4 s.
+
+### En Windows
+
+- `cargo fmt --check`, `cargo check --all-targets` y Clippy `-D warnings` en todo
+  el workspace: sin avisos.
+- `native-code-core`: 1511 pasan, 6 omitidas. Las dos de
+  `{telegram,webhooks}_bridge::…need_app_capability` solo pasan con una sesión
+  de la app en el entorno, y así pasan.
+- `native-code-host`: 11 pasan.
+- `native-code-gpui`: las 1389 ejecutadas en siete procesos con
+  `--test-threads=1`; pasan todas salvo las cinco de abajo.
+- `npm run check:fast` → OK (24 pruebas de scripts, 2 omitidas por plataforma).
+
+Fallan igual en `dev` sin estos cambios, comprobado con un binario de `dev`:
+`transcript::phases::…a_failed_job_stands_out_once…`,
+`shell::sidebar_list::…focused_new_button…`,
+`runtime::attachment_tests::bot_chat_turns_send_their_images…` y
+`usage_footer::resets::…banked_cards…`. `terminal::…a_login_shell…` falla solo si
+las pruebas se lanzan desde Git Bash, por su variable `SHELL`.
+
+### No comprobado
+
+- **Add machine** por SSH contra el Mac: exigía autorizar una clave o escribir la
+  contraseña. Se probaron por separado el mismo script en el Mac y el mismo
+  cliente contra Linux.
+- Uso de la pantalla del Mac con los permisos concedidos.
+- Navegador en el Mac: no tenía Chrome, Edge, Brave ni Chromium.
+- Claude Code o Codex reales en la máquina remota.
+- Descarga desde una release publicada: la primera con paquetes del host será la
+  siguiente a este cambio.
+- Equipos arm64 reales; solo los compila y prueba la CI.
 
 ## Telegram por Bot con @BotFather (2026-12-28)
 

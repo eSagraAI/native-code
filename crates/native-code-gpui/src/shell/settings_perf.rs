@@ -161,10 +161,27 @@ async fn tour(
                 }
             })
             .ok()?;
-        // Pages that read the disk or a CLI show what they found.
+        // Pages that read the disk, a CLI or a machine show what they found.
+        let settling = if section == Section::Connections {
+            3_000
+        } else {
+            900
+        };
         cx.background_executor()
-            .timer(Duration::from_millis(900))
+            .timer(Duration::from_millis(settling))
             .await;
+        if open {
+            shell
+                .update_in(cx, |shell, _, cx| {
+                    if let Some(settings) = &shell.settings {
+                        settings.update(cx, |view, cx| view.open_disclosures(true, cx));
+                    }
+                })
+                .ok()?;
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+        }
         // A notice about this computer would hide part of the page.
         shell
             .update(cx, |shell, cx| {

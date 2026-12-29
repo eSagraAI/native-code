@@ -640,7 +640,18 @@ fn catalog(request: &Request, cancel: &AtomicBool, v2: bool) -> Result<Value, St
     if v2 {
         let (mut client, _) = connect(request, cancel, true)?;
         client.directory.clear();
-        let raw = client.request("GET", &client.path("/model"), None)?;
+        let started = Instant::now();
+        // A server that has just started lists nothing until it has loaded them.
+        let raw = loop {
+            let raw = client.request("GET", &client.path("/model"), None)?;
+            if raw.as_array().is_none_or(|models| !models.is_empty())
+                || started.elapsed() >= Duration::from_secs(10)
+                || cancel.load(Ordering::Relaxed)
+            {
+                break raw;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
         let providers = client.request("GET", &client.path("/provider"), None)?;
         let raw_agents = client
             .request("GET", &client.path("/agent"), None)

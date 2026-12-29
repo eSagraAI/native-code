@@ -1,0 +1,372 @@
+//! What an agent can use while it works here. The browser, the web and this
+//! machine's desktop run on this machine; the app, questions, mail, connected
+//! apps and artifacts belong to the desktop and go through [`crate::proxy`].
+use crate::{engine::Engine, proxy, turn::Job};
+use native_code_core::{
+    agent::Settings,
+    bot::proactivity::{self, NoteInbox, Proactivity, Refusal},
+    browser_bridge, computer, computer_bridge, connectors_bridge, email_bridge, interact,
+    provider::Kind,
+    visual_bridge, web_bridge,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Weak, mpsc},
+    time::Duration,
+};
+
+/// The agent's own client gives up after 60 seconds.
+const APP_WAIT: Duration = Duration::from_secs(55);
+const SERVICE_WAIT: Duration = Duration::from_secs(110);
+/// People answer when they can; the turn's end is what stops the wait.
+const PERSON_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The number bridges and the process list know a session by.
+pub fn handle(session: &str) -> i64 {
+    let digest = Sha256::digest(session.as_bytes());
+    let number = i64::from_be_bytes(digest[..8].try_into().unwrap());
+    (number & ((1 << 53) - 1)).max(1)
+}
+
+pub fn platform_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// Tells a Bot where it is, so it does not reach for tools that are elsewhere.
+pub fn machine_note(job: &Job) -> String {
+    let mut lines = vec![format!(
+        "You run on {}, a {} machine the user connected to Native Code. Your shell, files, Git and web tools act on this machine. The app itself stays on the user's computer: app actions, questions, mail and connected apps work only while it is online, so carry on without them when they are unavailable.",
+        crate::machine::name(),
+        platform_name()
+    )];
+    lines.push(if job.policy.computer && job.send.tools.computer {
+        "You may use this machine's desktop through your Computer Use tools.".into()
+    } else {
+        "You have no permission to control this machine's desktop. Do not work around that with scripts such as osascript or xdotool.".into()
+    });
+    lines.push(
+        "The encrypted Vault, cloud sandboxes and image generation are not available here.".into(),
+    );
+    format!("<machine>\n{}\n</machine>", lines.join("\n"))
+}
+
+#[derive(Default)]
+pub struct Tools {
+    pub hints: Vec<String>,
+    pub notes: NoteInbox,
+    visual: Option<visual_bridge::Server>,
+    artifacts: Option<Artifacts>,
+    _interact: Option<interact::Server>,
+    _browser: Option<browser_bridge::Server>,
+    _computer: Option<computer_bridge::Server>,
+    _web: Option<web_bridge::Server>,
+    _email: Option<email_bridge::Server>,
+    _connectors: Option<connectors_bridge::Server>,
+}
+
+pub struct Card {
+    pub role: &'static str,
+    pub text: String,
+    pub value: Value,
+    pub reply: mpsc::Sender<Result<Value, String>>,
+}
+
+/// Artifacts live in the desktop's library. Publishing one waits for it on
+/// its own thread, so the reply keeps streaming.
+struct Artifacts {
+    engine: Weak<Engine>,
+    device: String,
+    session: String,
+    ready: mpsc::Receiver<Card>,
+    done: mpsc::Sender<Card>,
+}
+
+impl Artifacts {
+    fn publish(
+        &self,
+        draft: &native_code_core::artifacts::ArtifactDraft,
+        reply: mpsc::Sender<Result<Value, String>>,
+    ) {
+        let (engine, device, session, done) = (
+            self.engine.clone(),
+            self.device.clone(),
+            self.session.clone(),
+            self.done.clone(),
+        );
+        let draft = json!(draft);
+        std::thread::spawn(move || {
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let result = engine.proxy.request(proxy::Request {
+                device: &device,
+                session: &session,
+                kind: "artifact",
+                payload: json!({"draft":draft}),
+                repeatable: false,
+                wait: SERVICE_WAIT,
+            });
+            match result {
+                Ok(saved) => {
+                    let _ = done.send(Card {
+                        role: native_code_core::artifacts::ROLE,
+                        text: saved["card"].to_string(),
+                        value: saved["result"].clone(),
+                        reply,
+                    });
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        });
+    }
+}
+
+fn text(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        value => value.to_string(),
+    }
+}
+
+impl Tools {
+    pub fn start(
+        engine: &Arc<Engine>,
+        job: &Job,
+        kind: Kind,
+        resuming: bool,
+        settings: &mut Settings,
+    ) -> Result<Self, String> {
+        let session = job.session.session.id.clone();
+        let id = handle(&session);
+        let executable = engine.home.executable.clone();
+        let executable: &Path = &executable;
+        // These cannot refresh their tool servers for every turn.
+        let hinted = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
+            || (resuming && matches!(kind, Kind::Grok | Kind::Fx));
+        let serves = |name: &str| job.send.bridges.iter().any(|bridge| bridge == name);
+        let forward = |kind: &'static str, repeatable: bool| {
+            let engine = Arc::downgrade(engine);
+            let (device, session) = (job.device.clone(), session.clone());
+            Arc::new(move |tool: &str, arguments: &Value| {
+                let engine = engine.upgrade().ok_or("Host is stopping")?;
+                engine
+                    .proxy
+                    .request(proxy::Request {
+                        device: &device,
+                        session: &session,
+                        kind,
+                        payload: json!({"tool":tool,"arguments":arguments}),
+                        repeatable,
+                        wait: if tool == "ask_user" {
+                            PERSON_WAIT
+                        } else {
+                            SERVICE_WAIT
+                        },
+                    })
+                    .map(text)
+            })
+        };
+        let mut tools = Self::default();
+        let mut hints = Vec::new();
+
+        let visual = visual_bridge::Server::start(id)?;
+        settings.environment.extend(visual.environment(executable));
+        tools.visual = Some(visual);
+        if serves("artifact") {
+            let (done, ready) = mpsc::channel();
+            tools.artifacts = Some(Artifacts {
+                engine: Arc::downgrade(engine),
+                device: job.device.clone(),
+                session: session.clone(),
+                ready,
+                done,
+            });
+        }
+        if serves("interact") {
+            let mut bridge = interact::Server::start_with(id, forward("interact", true))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(interact::cli_hint(executable));
+            tools._interact = Some(bridge);
+        }
+        if job.send.tools.browser {
+            let bridge = browser_bridge::Server::start(id)?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(browser_bridge::cli_hint(executable));
+            tools._browser = Some(bridge);
+        }
+        if job.send.tools.computer && job.policy.computer {
+            let audit = Arc::downgrade(engine);
+            let owner = json!({"session":session,"bot":job.session.bot});
+            let bridge = computer_bridge::Server::start_with(
+                id,
+                Arc::new(move |tool, arguments| {
+                    let engine = audit.upgrade().ok_or("Host is stopping")?;
+                    // The owner may withdraw the permission while a turn runs.
+                    {
+                        let store = engine.store();
+                        if !crate::policy::Policy::load(&store)?.computer {
+                            return Err("Computer Use is not allowed on this machine".into());
+                        }
+                        let mut detail = owner.clone();
+                        detail["tool"] = tool.into();
+                        store.audit("computer", &detail)?;
+                    }
+                    computer::execute_tool(id, tool, arguments)
+                }),
+            )?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(computer_bridge::cli_hint(executable));
+            tools._computer = Some(bridge);
+        }
+        if native_code_core::web::available() {
+            let bridge = web_bridge::Server::start(id)?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(web_bridge::cli_hint(executable));
+            tools._web = Some(bridge);
+        }
+        if serves("email") {
+            let bridge = email_bridge::Server::start_with(id, forward("email", false))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(email_bridge::cli_hint(executable));
+            tools._email = Some(bridge);
+        }
+        if serves("connectors") {
+            let bridge = connectors_bridge::Server::start_with(id, forward("connectors", false))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(connectors_bridge::cli_hint(executable));
+            tools._connectors = Some(bridge);
+        }
+        if let Some(bot) = &job.send.bot
+            && serves("app")
+        {
+            settings.environment.extend(engine.app_environment(id));
+            if let Some(active) = engine.active().get_mut(&session) {
+                active.app = Some(AppAccess {
+                    notes: tools.notes.clone(),
+                    limit: match bot.proactivity {
+                        Proactivity::Off => 0,
+                        _ => bot.notes_per_turn,
+                    },
+                });
+            }
+        }
+        if hinted {
+            tools.hints = hints;
+        }
+        Ok(tools)
+    }
+
+    /// Cards that are ready to join the conversation.
+    pub fn cards(&self) -> Vec<Card> {
+        let mut cards = Vec::new();
+        for publication in self.visual.iter().flat_map(|visual| visual.drain()) {
+            if let Some(document) = &publication.document {
+                cards.push(Card {
+                    role: "visual",
+                    text: json!(document).to_string(),
+                    value: json!({"id":document.id,"title":document.title,"saved":true}),
+                    reply: publication.reply,
+                });
+            } else if let Some(draft) = &publication.artifact {
+                match &self.artifacts {
+                    Some(artifacts) => artifacts.publish(draft, publication.reply),
+                    None => {
+                        let _ = publication.reply.send(Err(
+                            "Artifacts need Native Code on the desktop, which does not offer them to this turn".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        cards.extend(self.artifacts.iter().flat_map(|held| held.ready.try_iter()));
+        cards
+    }
+}
+
+/// A Bot turn's right to act in the app, for as long as the turn runs.
+pub(crate) struct AppAccess {
+    notes: NoteInbox,
+    limit: u32,
+}
+
+impl AppAccess {
+    fn note(&self, input: &Value) -> Result<Value, String> {
+        let card = proactivity::note_card(input, native_code_core::time::now_ms())?;
+        let id = card["id"].clone();
+        match self.notes.push(card, self.limit) {
+            Ok(count) => {
+                Ok(json!({"posted":true,"note":id,"remaining":self.limit.saturating_sub(count)}))
+            }
+            Err(Refusal::Full) => Ok(json!({
+                "posted": false,
+                "reason": "No more progress notes are allowed in this turn; just reply when you are done.",
+            })),
+            Err(Refusal::Closed) => {
+                Err("Progress notes can only be posted while a turn is running".into())
+            }
+        }
+    }
+}
+
+/// Hands app calls to the desktop that started each turn.
+pub(crate) fn serve_app(
+    engine: Weak<Engine>,
+    calls: async_channel::Receiver<native_code_core::bot::bridge::Call>,
+) {
+    std::thread::spawn(move || {
+        while let Ok(call) = calls.recv_blocking() {
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let owner = engine
+                .active()
+                .iter()
+                .find(|(session, _)| handle(session) == call.session)
+                .and_then(|(session, active)| {
+                    let app = active.app.as_ref()?;
+                    let note = (call.action == "chat.note").then(|| app.note(&call.input));
+                    Some((session.clone(), active.device.clone(), note))
+                });
+            let Some((session, device, note)) = owner else {
+                let _ = call
+                    .reply
+                    .send(Err("App access ends with the Bot's turn".into()));
+                continue;
+            };
+            if let Some(note) = note {
+                let _ = call.reply.send(note);
+                continue;
+            }
+            std::thread::spawn(move || {
+                let result = engine.proxy.request(proxy::Request {
+                    device: &device,
+                    session: &session,
+                    kind: "app",
+                    payload: json!({"action":call.action,"input":call.input,"requestId":call.request_id}),
+                    repeatable: true,
+                    wait: APP_WAIT,
+                });
+                let _ = call.reply.send(result);
+            });
+        }
+    });
+}
+
+impl Engine {
+    fn app_environment(&self, id: i64) -> HashMap<String, String> {
+        self.app
+            .get()
+            .map(|app| app.environment(id))
+            .unwrap_or_default()
+    }
+}

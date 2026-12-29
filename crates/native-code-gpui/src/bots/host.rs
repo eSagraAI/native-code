@@ -2,6 +2,7 @@
 use super::*;
 use native_code_core::bot::template as bot_template;
 use native_code_core::bot::{Document, Launch, bridge::Call, diary, files, memory};
+use native_code_core::remote::REMOTE_PATH_PREFIX;
 use native_code_core::skills::library;
 use native_code_core::{
     app_access as app, automations::DueAutomationRun, session_groups::Groups, time::now_ms,
@@ -80,6 +81,7 @@ pub(super) fn bot_view(bot: &Bot, roster: &bot::Roster) -> Value {
         "capabilities": bot.capabilities,
         // Read-only: where a Bot works and what it may do here is the user's call.
         "workplace": bot.workplace,
+        "machine": bot.machine.as_ref().map(|machine| &machine.name),
     })
 }
 pub(super) fn category_view(roster: &bot::Roster, category: &bot::BotCategory) -> Value {
@@ -251,11 +253,11 @@ fn session_id(store: &Database, v: &Value, key: &str) -> Result<i64, String> {
             .parse::<i64>()
             .ok()
             .or_else(|| locked(store).ok()?.resolve_session_id(raw).ok())
-            .filter(|id| *id > 0)
+            .filter(|id| *id != 0)
             .ok_or_else(|| format!("Provide {key}")),
         Some(value) => value
             .as_i64()
-            .filter(|id| *id > 0)
+            .filter(|id| *id != 0)
             .ok_or_else(|| format!("Provide {key}")),
         None => Err(format!("Provide {key}")),
     }
@@ -579,7 +581,7 @@ impl Bots {
                                 });
                             }
                         }
-                        Effect::Start(summary, settings, _prompt, draft, placement) => {
+                        Effect::Start(summary, settings, prompt, draft, placement) => {
                             let id = summary.id;
                             let caller = call.session;
                             let origin = this
@@ -616,7 +618,7 @@ impl Bots {
                             let settings = *settings;
                             window.defer(cx, move |window, cx| {
                                 let _ = owner.update(cx, |shell, cx| {
-                                    shell.bot_install_app(summary, settings, draft, cx);
+                                    shell.bot_install_app(summary, settings, prompt, draft, cx);
                                     // Like Tauri, Bot launches stay in the
                                     // background even if the agent asks to
                                     // reveal a tab. Only an explicit split
@@ -1015,21 +1017,22 @@ impl Bots {
                     call,
                     target,
                     move |store| {
-                        let workspace = bot::ensure_workspace(&workspace_root, &workspace_id)?;
-                        if native_code_core::files::path_key(&project)
-                            == native_code_core::files::path_key(&workspace.to_string_lossy())
-                        {
-                            std::fs::create_dir_all(&workspace)
-                                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+                        let remote = project.starts_with(REMOTE_PATH_PREFIX);
+                        if !remote {
+                            bot::ensure_workspace(&workspace_root, &workspace_id)?;
                         }
                         let explicit = input.get("model").is_some()
                             || input.get("modelSettings").is_some()
                             || input.get("effort").is_some();
-                        let models = native_code_core::catalog::launch_models_for(
-                            &provider,
-                            &settings.account,
-                            explicit,
-                        )?;
+                        let models = if remote {
+                            native_code_core::catalog::remote_models(&project, &provider)?
+                        } else {
+                            native_code_core::catalog::launch_models_for(
+                                &provider,
+                                &settings.account,
+                                explicit,
+                            )?
+                        };
                         let mut settings = app::launch_settings_for(
                             &input,
                             &source_provider,
@@ -1047,7 +1050,9 @@ impl Bots {
                         let db = locked(&store)?;
                         db.title(summary.id, &summary.title)?;
                         db.configure_agent(summary.id, &provider, &settings)?;
-                        db.prepare_app_prompt(summary.id, &request, &prompt)?;
+                        if !remote {
+                            db.prepare_app_prompt(summary.id, &request, &prompt)?;
+                        }
                         summary.has_messages = true;
                         let model = settings.model.clone();
                         Ok((
@@ -1123,7 +1128,7 @@ impl Bots {
                     call,
                     target,
                     move |store| {
-                        let db = locked(&store)?;
+                        let mut db = locked(&store)?;
                         let session = match input["sessionId"].as_str() {
                             Some(raw) => raw
                                 .parse::<i64>()
@@ -1131,7 +1136,7 @@ impl Bots {
                                 .or_else(|| db.resolve_session_id(raw).ok()),
                             None => input["sessionId"].as_i64(),
                         }
-                        .filter(|id| *id > 0)
+                        .filter(|id| *id != 0)
                         .ok_or("Provide sessionId")?;
                         let summary = db
                             .sessions()?
@@ -1151,6 +1156,18 @@ impl Bots {
                         }
                         let busy = views.iter().any(|v| v.id == session && v.busy);
                         let draft = db.draft_sessions()?.contains(&session);
+                        if let Some(remote) = db.remote_session(session)? {
+                            // The machine is asked without holding the store.
+                            drop(db);
+                            let snapshot = remote.snapshot()?.unwrap_or_default();
+                            let blocks = snapshot["session"]["blocks"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default();
+                            db = locked(&store)?;
+                            let value = db.app_blocks(session, &blocks, &input, busy, draft)?;
+                            return Ok((value, Effect::None));
+                        }
                         let value = db.app_conversation(session, &input, busy, draft)?;
                         Ok((value, Effect::None))
                     },
@@ -1357,8 +1374,7 @@ impl Bots {
                 };
                 let cwd = view.read(cx).summary.cwd.clone();
                 let assigned = bot
-                    .projects
-                    .iter()
+                    .reachable_projects()
                     .find(|p| {
                         native_code_core::files::path_key(p)
                             == native_code_core::files::path_key(&cwd)
@@ -1490,9 +1506,7 @@ impl Bots {
                     });
                 }
                 if card["type"] == "pr" {
-                    let cwd = bot
-                        .project(&root, None)
-                        .unwrap_or_else(|_| bot.workspace(&root).to_string_lossy().into_owned());
+                    let cwd = machine::local_folder(&bot, &root);
                     self.call_work(
                         call,
                         target,
@@ -2245,16 +2259,19 @@ impl Bots {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = bot.projects.clone();
-                let workspace_root = self.root.clone();
-                let workspace_id = bot.id.clone();
+                let home = bot.home(&self.root);
                 let todos_mutation = action.starts_with("todos.")
                     && !matches!(action.as_str(), "todos.list" | "todos.read");
                 self.call_work(call,target.clone(),move|store|{
-                    let workspace = bot::workspace(&workspace_root, &workspace_id);
-                    let in_workspace = native_code_core::files::path_key(&project)
-                        == native_code_core::files::path_key(&workspace.to_string_lossy());
-                    if action.starts_with("worktrees.") && in_workspace {
-                        std::fs::create_dir_all(&workspace)
+                    let in_workspace = home.is_some_and(|home| {
+                        native_code_core::files::path_key(&project)
+                            == native_code_core::files::path_key(&home)
+                    });
+                    if action.starts_with("worktrees.")
+                        && in_workspace
+                        && !project.starts_with(REMOTE_PATH_PREFIX)
+                    {
+                        std::fs::create_dir_all(&project)
                             .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
                     }
                     let value=match action.as_str(){

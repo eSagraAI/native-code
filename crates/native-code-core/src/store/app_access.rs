@@ -133,7 +133,19 @@ impl Store {
             }
             blocks
         };
-        let mut page = crate::app_access::conversation_page(&blocks, input)?;
+        self.app_blocks(id, &blocks, input, busy, has_draft)
+    }
+
+    /// The same page, from blocks that were read somewhere else.
+    pub fn app_blocks(
+        &self,
+        id: i64,
+        blocks: &[Value],
+        input: &Value,
+        busy: bool,
+        has_draft: bool,
+    ) -> Result<Value, String> {
+        let mut page = crate::app_access::conversation_page(blocks, input)?;
         page["sessionId"] = json!(id);
         page["busy"] = json!(busy);
         page["hasDraft"] = json!(has_draft || blocks.iter().any(|b| b["draft"] == true));

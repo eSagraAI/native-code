@@ -101,6 +101,7 @@ function readBlockVersion(text, header, file) {
 const LOCK_PACKAGES = [
   "native-code-core",
   "native-code-gpui",
+  "native-code-host",
   "native-code-mobile-link",
 ];
 

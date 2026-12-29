@@ -69,8 +69,9 @@ impl PanelView {
         self
     }
 }
-/// Where "Where Ada works" comes among the children of the General settings.
-pub(super) const WORKPLACE_HEADING: usize = 4;
+/// Where each heading comes among the children of the General settings.
+pub(super) const RUNS_ON_HEADING: usize = 4;
+pub(super) const WORKPLACE_HEADING: usize = 6;
 
 impl Bots {
     pub(super) fn remember_panel_view(&mut self) {
@@ -1386,7 +1387,10 @@ impl Bots {
                     })),
             )
             .child(div().flex_1())
-            .child(self.workplace_chip(bot, cx))
+            .child(match self.machine_chip(bot, cx) {
+                Some(chip) => chip,
+                None => self.workplace_chip(bot, cx),
+            })
             .child(
                 div()
                     .id("bot-topbar-workers")
@@ -2250,7 +2254,11 @@ impl Bots {
             if self.settings_scroll.bounds().size.height > px(0.) {
                 self.settings_to_workplace = false;
                 self.settings_scroll
-                    .scroll_to_top_of_item(WORKPLACE_HEADING);
+                    .scroll_to_top_of_item(if bot.machine.is_some() {
+                        RUNS_ON_HEADING
+                    } else {
+                        WORKPLACE_HEADING
+                    });
             } else {
                 let this = cx.entity();
                 window.defer(cx, move |_, cx| this.update(cx, |_, cx| cx.notify()));
@@ -2620,21 +2628,26 @@ impl Bots {
                         .child(mode.label()).child(icon("chevron-down",12.))
                         .on_click(cx.listener(|this,_,w,cx|this.open_access_picker(w,cx))).into_any_element())
                     .border_t_1().border_color(content(0.04))))
-            .child(heading(&format!("Where {} works",bot.label()),Some("The screen it uses when a task needs one. Its chats and project files stay where they are.")))
-            .child(self.workplace_card(bot,cx))
+            .child(heading("Runs on",Some("The computer it lives on. Move it when it is idle: its soul, memory and habits come along.")))
+            .child(self.runs_on_card(bot,cx))
+            .when(bot.machine.is_none(),|d|d
+                .child(heading(&format!("Where {} works",bot.label()),Some("The screen it uses when a task needs one. Its chats and project files stay where they are.")))
+                .child(self.workplace_card(bot,cx)))
             .child(heading("Projects",Some("It can see every session, note and folder in these.")))
             .child(card()
                 .children(bot.projects.iter().enumerate().map(|(ix,project)| {
                     let remove=project.clone();
                     let appearance=self.owner.upgrade().and_then(|o|o.read(cx).workspace.project_appearance.get(project).cloned()).unwrap_or_default();
                     let label=appearance.label(project);
-                    let pretty=std::env::var("HOME").ok().and_then(|home|project.strip_prefix(&home).map(|rest|format!("~{rest}"))).unwrap_or_else(||project.clone());
+                    let place=machine::project_place(project,cx);
+                    let out_of_reach=!bot.reaches(project);
+                    let pretty=if let Some((name,path))=&place {format!("{name} · {path}")} else if out_of_reach {format!("This computer · {project}")} else {std::env::var("HOME").ok().and_then(|home|project.strip_prefix(&home).map(|rest|format!("~{rest}"))).unwrap_or_else(||project.clone())};
                     let group:SharedString=format!("bot-project-{ix}").into();
                     div().id(("bot-project",ix)).group(group.clone()).min_h(px(48.)).flex().items_center().gap_3().px_3().py_2()
                         .when(ix>0,|d|d.border_t_1().border_color(content(0.04)))
                         .child(div().size(px(32.)).flex_shrink_0().rounded_lg().bg(content(0.05)).flex().items_center().justify_center()
                             .child(crate::project_settings::project_icon(&appearance,project,16.)))
-                        .child(div().flex_1().min_w_0()
+                        .child(div().flex_1().min_w_0().when(out_of_reach,|d|d.opacity(0.5))
                             .child(div().text_size(px(13.)).line_height(px(20.)).text_color(content(0.9)).truncate().child(label))
                             .child(div().text_size(px(11.)).line_height(px(16.)).text_color(content(0.4)).truncate().child(pretty)))
                         .child(icon_button("bot-remove-project","Remove project","close").opacity(0.).group_hover(group,|s|s.opacity(1.))
@@ -3708,31 +3721,56 @@ impl Bots {
             .upgrade()
             .map(|owner| owner.read(cx).workspace.projects.clone())
             .unwrap_or_default();
+        // Only folders of the computer it runs on are any use to it.
+        let runs = self.roster.get(id).cloned().unwrap_or_default();
+        let projects: Vec<String> = projects
+            .into_iter()
+            .filter(|path| runs.reaches(path))
+            .collect();
         let bot = id.to_string();
         let paths = projects.clone();
         let mut items: Vec<MenuItem> = projects
             .into_iter()
             .enumerate()
-            .map(|(ix, path)| MenuAction::new(format!("project:{ix}"), path).into())
+            .map(|(ix, path)| {
+                let label = native_code_core::remote::parse_remote_path(&path)
+                    .map_or(path, |remote| remote.host_path);
+                MenuAction::new(format!("project:{ix}"), label).into()
+            })
             .collect();
         items.push(MenuItem::Separator);
-        items.push(MenuAction::new("browse", "Open project…").into());
+        items.push(
+            MenuAction::new(
+                "browse",
+                match &runs.machine {
+                    Some(machine) => format!("Open folder on {}…", machine.name),
+                    None => "Open project…".into(),
+                },
+            )
+            .into(),
+        );
         let menu = cx.new(|cx| Menu::new("Add project", items, window, cx).width(300.));
-        let picked = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
-            this.picker = None;
-            if let MenuEvent::Picked(action, _) = event {
-                if action == "browse" {
-                    this.browse_project(&bot, cx);
-                } else if let Some(path) = action
-                    .strip_prefix("project:")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|ix| paths.get(ix))
-                {
-                    this.add_project(&bot, path.clone(), cx);
+        let picked = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, _, event: &MenuEvent, window, cx| {
+                this.picker = None;
+                if let MenuEvent::Picked(action, _) = event {
+                    if action == "browse" && runs.machine.is_some() {
+                        this.browse_machine(&bot, window, cx);
+                    } else if action == "browse" {
+                        this.browse_project(&bot, cx);
+                    } else if let Some(path) = action
+                        .strip_prefix("project:")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|ix| paths.get(ix))
+                    {
+                        this.add_project(&bot, path.clone(), cx);
+                    }
                 }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         self.picker = Some(OpenPicker {
             menu,
             anchor: Anchor::Slot(self.projects_anchor.clone()),
@@ -3742,7 +3780,7 @@ impl Bots {
         });
         cx.notify();
     }
-    fn add_project(&mut self, id: &str, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn add_project(&mut self, id: &str, path: String, cx: &mut Context<Self>) {
         if let Some(m) = self.roster.get_mut(id) {
             m.projects.push(path);
             m.normalize();

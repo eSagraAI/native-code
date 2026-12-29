@@ -5,6 +5,9 @@ impl Store {
     /// Look up an existing Bot conversation independently of the sidebar.
     /// Hidden sessions are valid conversations and must never be replaced.
     pub fn bot_session(&self, id: i64) -> Result<Option<Session>, String> {
+        if let Some(remote) = self.remote_session(id)? {
+            return Ok(Some(remote.summary));
+        }
         if !self.uses_desktop_schema() {
             return Ok(self
                 .sessions()?
@@ -56,7 +59,7 @@ impl Store {
     }
     /// Cheap freshness token; the blocks themselves are loaded only on change.
     pub fn bot_work_revision(&self, id: i64) -> Result<Option<(u64, u64, u64)>, String> {
-        if !self.uses_desktop_schema() {
+        if !self.uses_desktop_schema() || self.remote_session(id)?.is_some() {
             return Ok(None);
         }
         let original = self.persisted_session_id(id)?;
@@ -137,7 +140,7 @@ impl Store {
     /// Metadata comes from the saved conversation, in both indexed Bot history
     /// and older sessions.blocks_json. No provider rollout is opened here.
     pub fn bot_work(&self, id: i64) -> Result<Option<crate::bot::Work>, String> {
-        if !self.uses_desktop_schema() {
+        if !self.uses_desktop_schema() || self.remote_session(id)?.is_some() {
             return Ok(None);
         }
         let original = self.persisted_session_id(id)?;

@@ -826,18 +826,7 @@ impl Store {
     }
     pub fn load(&self, session: i64) -> Result<Transcript, String> {
         if let Some(remote) = self.remote_session(session)? {
-            let Some(id) = remote.session_id.as_deref() else {
-                return Ok(Transcript::default());
-            };
-            let client = crate::remote::default_connections()?;
-            let machine = remote.machine(&client)?;
-            let mut snapshot = client.load_session(&machine.id, id, None)?;
-            crate::remote::attachments::qualify_snapshot(
-                &mut snapshot,
-                &remote.project.environment_id,
-                id,
-            );
-            return Self::project_remote_history(&snapshot).map(|(history, _)| history);
+            return remote.transcript();
         }
         if self.shared.is_some() {
             return self.shared_load(session);
@@ -895,7 +884,7 @@ impl Store {
         message_id: Option<&str>,
     ) -> Result<(), String> {
         if self.remote_session(session)?.is_some() {
-            return Err("Remote transcripts are owned by the host".into());
+            return self.post_remote_rows(session, rows);
         }
         if self.shared.is_some() {
             return self.shared_write_rows(session, start, rows, message_id);

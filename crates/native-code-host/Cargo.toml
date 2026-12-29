@@ -1,0 +1,50 @@
+[package]
+workspace = "../native-code-gpui"
+name = "native-code-host"
+description = "Runs Native Code sessions and Bots on a remote macOS or Linux machine"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "native_code_host"
+
+[[bin]]
+name = "native-code-host"
+path = "src/main.rs"
+
+[[test]]
+name = "ssh"
+harness = false
+
+[dependencies]
+native-code-core = { path = "../native-code-core" }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+async-channel = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hostname = "0.4"
+rand = "0.9"
+regex = "1"
+sha2 = "0.10"
+tiny_http = "0.12"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
+# Release packages must start on any distribution: no system OpenSSL or D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+keyring = { version = "3.6", default-features = false, features = ["vendored"] }
+
+[dev-dependencies]
+ureq = "2"
+tempfile = "3"

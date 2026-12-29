@@ -9,6 +9,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Máquinas remotas: añade tu Mac o un Linux**
+  ([`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md)): **Settings → Connections →
+  Add machine** instala por SSH un host propio, escrito en Rust y sin Node.js,
+  desde los releases de Native Code y con SHA-256 comprobado. Muestra sistema,
+  versión, agentes y estado, y permite reconectar, actualizar, desconectar y
+  revocar. Funciona en macOS (Intel y Apple Silicon) y Linux (x64 y arm64).
+- **Bots que viven en otra máquina** ([`docs/BOTS.md`](docs/BOTS.md)): el nuevo
+  ajuste **Runs on** lleva un Bot a tu Mac o Linux. Trabaja allí con su propia
+  carpeta, shell, archivos, Git, web y navegador, y sigue aunque cierres el PC.
+  Las acciones de la app siguen pasando por este PC con los mismos permisos.
+- **Computer Use en un Mac remoto**
+  ([`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md)): con permiso de la máquina y
+  del Bot, ambos apagados al principio, y guía para Accesibilidad y Grabación de
+  pantalla.
 - **Telegram por Bot con @BotFather** ([`docs/TELEGRAM.md`](docs/TELEGRAM.md),
   [`docs/BOTS.md`](docs/BOTS.md)): cada Bot puede vincular su propio bot de
   Telegram desde **Settings → Telegram** con token enmascarado validado con

@@ -1381,7 +1381,7 @@ impl Conversation {
         cx.notify();
     }
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
-        if self.is_remote() && self.remote_send_guard(cx) {
+        if self.is_remote() && self.settings.bot.is_none() && self.remote_send_guard(cx) {
             return;
         }
         if self.needs_history_restore() {
@@ -1536,7 +1536,7 @@ impl Conversation {
         cx: &gpui::App,
     ) -> Option<(&'static str, &'static str)> {
         // Stop and provider switches send the message as the next turn.
-        if self.is_remote()
+        if (self.is_remote() && !self.remote_follow_ups())
             || self.stopping
             || self.settings.pending_provider_switch.is_some()
             || !self.sends_as_follow_up()
@@ -1707,7 +1707,8 @@ impl Conversation {
             settings.operator = false;
             self.settings.orchestrator = false;
         }
-        if self.settings.handoff.take().is_some() {
+        // On another machine it stays until the message is known to be there.
+        if !self.is_remote() && self.settings.handoff.take().is_some() {
             self.save_settings(cx);
         }
         let (controls, control_rx) = std::sync::mpsc::channel();
@@ -1888,7 +1889,9 @@ impl Conversation {
                             this.follow_ups.ready = true;
                         }
                         for id in update.follow_up_delivered {
-                            if this.settings.bot.is_some() {
+                            if this.is_remote() && this.settings.bot.is_some() {
+                                this.bot_accepted(std::iter::once(id.as_str()), cx);
+                            } else if this.settings.bot.is_some() {
                                 this.bot_message_delivered(id, cx);
                             } else {
                                 this.follow_up_delivered(&id, cx);
@@ -1902,6 +1905,9 @@ impl Conversation {
                             }
                         }
                         if let Some(id) = update.delivered {
+                            if this.is_remote() && this.settings.handoff.take().is_some() {
+                                this.save_settings(cx);
+                            }
                             if this.settings.bot.is_some() {
                                 this.bot_message_delivered(id, cx);
                             } else {
@@ -1957,6 +1963,9 @@ impl Conversation {
                             if this.is_remote() {
                                 this.settings.remote_action = None;
                                 this.remote_state.refreshing = false;
+                                if native_code_core::remote::unreachable(&this.status) {
+                                    this.remote_state.online = false;
+                                }
                             }
                             this.summary.updated_at = native_code_core::time::now_ms();
                             this.busy = false;
@@ -2126,10 +2135,13 @@ impl Conversation {
         self.model = settings.model.clone();
         self.settings = settings;
         self.attach_account(cx);
-        self.loaded = true;
-        self.status = "Ready".into();
-        self.refresh_catalog(cx);
-        self.refresh_git(cx);
+        // A remote conversation is ready when its machine says so.
+        if !self.is_remote() || self.remote_state.online {
+            self.loaded = true;
+            self.status = "Ready".into();
+            self.refresh_catalog(cx);
+            self.refresh_git(cx);
+        }
         if let Some(prompt) = prompt {
             self.input.update(cx, |i, cx| i.set_text(prompt, cx));
             self.send(cx);

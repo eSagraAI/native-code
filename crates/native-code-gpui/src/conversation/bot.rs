@@ -87,6 +87,27 @@ impl Conversation {
         }
         cx.emit(SessionChanged);
     }
+    /// A session a Bot starts on its machine, where the host keeps the drafts.
+    pub(crate) fn install_remote_launch(
+        &mut self,
+        settings: Settings,
+        prompt: String,
+        send: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history_ready() {
+            self.defer_history_action(
+                move |this, cx| this.install_remote_launch(settings, prompt, send, cx),
+                cx,
+            );
+            return;
+        }
+        self.install_transfer(settings, None, cx);
+        self.settings.remote_action =
+            Some(serde_json::json!({"type":if send { "send" } else { "draft" }}));
+        self.launch_prompt(prompt, cx);
+        cx.emit(SessionChanged);
+    }
     pub(crate) fn save_app_draft(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.input
             .update(cx, |input, cx| input.set_text(prompt, cx));
@@ -343,6 +364,7 @@ impl Conversation {
             && !self.stopping
             && self.loaded
             && self.history_ready()
+            && self.remote_ready()
             && self.settings.usage_limit.is_none()
             && !self.account_switching
     }
@@ -370,6 +392,7 @@ impl Conversation {
         }
         if self.stopping
             || !self.loaded
+            || (!self.busy && !self.remote_ready())
             || self.settings.usage_limit.is_some()
             || self.account_switching
         {
@@ -381,7 +404,11 @@ impl Conversation {
             {
                 return false;
             }
-            let prepared = self.completion.read(cx).prepare_prompt(&message.text);
+            let prepared = if self.is_remote() {
+                message.text.clone()
+            } else {
+                self.completion.read(cx).prepare_prompt(&message.text)
+            };
             let steer = native_code_core::follow_up::Message {
                 id: message.id.clone(),
                 text: message.text.clone(),
@@ -699,6 +726,18 @@ impl Conversation {
         }
         self.bot_ui.delivered.insert(id);
         self.sync_bot_pending(cx);
+    }
+    /// Marks the queued messages its machine already has.
+    pub(super) fn bot_accepted<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a str>,
+        cx: &mut Context<Self>,
+    ) {
+        for id in ids {
+            if self.bot_ui.pending.iter().any(|message| message.id == id) {
+                self.bot_message_delivered(id.into(), cx);
+            }
+        }
     }
     pub(super) fn bot_message_failed(&mut self, id: String, error: String) {
         if self.bot_ui.sending.as_ref() == Some(&id) {

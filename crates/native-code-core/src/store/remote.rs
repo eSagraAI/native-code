@@ -5,7 +5,7 @@ use super::{shared, Session, Store};
 use crate::{
     agent::{Settings, TurnInfo},
     remote::{Connections, Machine},
-    transcript::Transcript,
+    transcript::{Row, Transcript},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -63,6 +63,40 @@ impl RemoteSession {
             .ok_or_else(|| {
                 "Machine is no longer connected. Reconnect in Settings → Connections.".into()
             })
+    }
+}
+impl RemoteSession {
+    /// The conversation as its machine has it now. It waits for the network,
+    /// so call it without holding the store.
+    pub fn snapshot(&self) -> Result<Option<Value>, String> {
+        let Some(id) = self.session_id.as_deref() else {
+            return Ok(None);
+        };
+        let client = crate::remote::default_connections()?;
+        let machine = self.machine(&client)?;
+        client.load_session(&machine.id, id, None).map(Some)
+    }
+    pub fn transcript(&self) -> Result<Transcript, String> {
+        let Some(mut snapshot) = self.snapshot()? else {
+            return Ok(Transcript::default());
+        };
+        crate::remote::attachments::qualify_snapshot(
+            &mut snapshot,
+            &self.project.environment_id,
+            self.session_id.as_deref().unwrap_or_default(),
+        );
+        Store::project_remote_history(&snapshot).map(|(history, _)| history)
+    }
+    /// Asks its machine for a change or removal, without holding the store.
+    pub fn tell(&self, method: &str, mut params: Value) -> Result<(), String> {
+        let Some(id) = &self.session_id else {
+            return Ok(());
+        };
+        let client = crate::remote::default_connections()?;
+        let machine = self.machine(&client)?;
+        params["sessionId"] = json!(id);
+        params["projectId"] = json!(self.project.project_id);
+        client.request(&machine.id, method, params).map(|_| ())
     }
 }
 fn host_settings(project: &RemoteProject, host: &Value) -> Settings {
@@ -234,6 +268,53 @@ impl Store {
             SESSIONS,
             &serde_json::to_string(&sessions).map_err(|e| e.to_string())?,
         )
+    }
+    /// Changes what is saved about a session, keeping whatever another writer
+    /// added since the caller last read it.
+    pub fn update_remote_session<T>(
+        &self,
+        id: i64,
+        change: impl FnOnce(&mut RemoteSession) -> T,
+    ) -> Result<(RemoteSession, T), String> {
+        let mut session = self
+            .remote_session(id)?
+            .ok_or("Remote session no longer exists")?;
+        let value = change(&mut session);
+        self.save_remote_session(&session)?;
+        Ok((session, value))
+    }
+    /// The app's own rows in a Bot's chat travel to the host like any command,
+    /// so they are kept while its machine is away.
+    pub(super) fn post_remote_rows(&self, id: i64, rows: &[Row]) -> Result<(), String> {
+        let mut commands: Vec<Value> = Vec::new();
+        for row in rows {
+            let id = uuid::Uuid::new_v4().to_string();
+            if row.role == "bot-card" {
+                let card: Value = serde_json::from_str(&row.text).map_err(|e| e.to_string())?;
+                commands.push(json!({"type":"card","commandId":id,"card":card}));
+                continue;
+            }
+            let row = json!(row);
+            match commands.last_mut().filter(|last| last["type"] == "post") {
+                Some(last) => last["rows"].as_array_mut().unwrap().push(row),
+                None => commands.push(json!({"type":"post","commandId":id,"rows":[row]})),
+            }
+        }
+        self.update_remote_session(id, |session| {
+            for mut command in commands {
+                if let Some(host) = &session.session_id {
+                    command["sessionId"] = json!(host);
+                }
+                if command["type"] == "card" {
+                    session.outbox.retain(|held| {
+                        held["type"] != "card" || held["card"]["id"] != command["card"]["id"]
+                    });
+                }
+                session.outbox.push(command);
+            }
+            session.summary.has_messages = true;
+        })
+        .map(|_| ())
     }
     pub fn sessions(&self) -> Result<Vec<Session>, String> {
         let hidden = self.hidden_legacy_remote_sessions()?;
@@ -431,6 +512,19 @@ impl Store {
         )?;
         Ok(summary)
     }
+    /// Applies display rows to a host transcript's source blocks, as saving a
+    /// local conversation does.
+    pub fn merge_remote_rows(
+        blocks: Vec<Value>,
+        start: usize,
+        rows: &[crate::transcript::Row],
+    ) -> Result<Vec<Value>, String> {
+        shared::blocks::merge(blocks, start, rows)
+    }
+    /// The display rows a host transcript's source blocks read as.
+    pub fn remote_rows(blocks: &[Value]) -> Result<Vec<crate::transcript::Row>, String> {
+        shared::blocks::project(blocks)
+    }
     pub fn project_remote_history(
         snapshot: &Value,
     ) -> Result<(Transcript, HashMap<usize, TurnInfo>), String> {
@@ -458,14 +552,7 @@ impl Store {
         let mut remote = self
             .remote_session(id)?
             .ok_or("Remote session no longer exists")?;
-        if let Some(session_id) = &remote.session_id {
-            let client = crate::remote::default_connections()?;
-            let machine = remote.machine(&client)?;
-            let mut params = patch.clone();
-            params["sessionId"] = json!(session_id);
-            params["projectId"] = json!(remote.project.project_id);
-            client.request(&machine.id, "sessions.update", params)?;
-        }
+        remote.tell("sessions.update", patch.clone())?;
         if let Some(title) = patch["title"].as_str() {
             remote.summary.title = title.into();
         }
@@ -484,15 +571,11 @@ impl Store {
         let remote = self
             .remote_session(id)?
             .ok_or("Remote session no longer exists")?;
-        if let Some(session_id) = &remote.session_id {
-            let client = crate::remote::default_connections()?;
-            let machine = remote.machine(&client)?;
-            client.request(
-                &machine.id,
-                "sessions.delete",
-                json!({"sessionId": session_id,"projectId": remote.project.project_id}),
-            )?;
-        }
+        remote.tell("sessions.delete", json!({}))?;
+        self.forget_remote_session(id)
+    }
+    /// Drops this desktop's record of a conversation its machine deleted.
+    pub fn forget_remote_session(&self, id: i64) -> Result<(), String> {
         let mut sessions = self.remote_sessions()?;
         sessions.remove(&id);
         self.hide_legacy_remote_sessions([id])?;

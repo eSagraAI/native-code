@@ -1,5 +1,6 @@
 //! The host owns agent execution. Desktop disconnection never cancels it.
 use super::*;
+mod bridge;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use native_code_core::{
     agent::{Decision, Question, QuestionItem, QuestionOption},
@@ -124,33 +125,63 @@ pub(crate) fn configure_saved(store: Database, id: i64) -> Result<(), String> {
     {
         return Ok(());
     }
-    binding.outbox.push(next);
-    journal(&store, &binding)?;
-    dispatch_outbox(&client, &machine.id, &store, &mut binding)
+    commit(&store, &mut binding, |saved| saved.outbox.push(next))?;
+    dispatch_outbox(&client, &machine.id, &store, &mut binding).map(|_| ())
 }
 
-fn journal(store: &Database, binding: &RemoteSession) -> Result<(), String> {
-    locked(store)?.save_remote_session(binding)
-}
-/// Commit durable state before changing the worker's view of pending commands.
+/// Changes the saved session and the worker's view of it together. The app may
+/// have queued commands of its own since the worker last looked.
 fn commit(
     store: &Database,
     binding: &mut RemoteSession,
-    next: RemoteSession,
+    change: impl FnOnce(&mut RemoteSession),
 ) -> Result<(), String> {
-    journal(store, &next)?;
-    *binding = next;
+    *binding = locked(store)?
+        .update_remote_session(binding.summary.id, change)?
+        .0;
     Ok(())
 }
+/// The host said no, so repeating the same request would change nothing.
+fn rejected(error: &str) -> bool {
+    error.starts_with("Host rejected request:")
+}
+/// Commands whose refusal says nothing about the ones queued after them.
+fn stands_alone(command: &Value) -> bool {
+    matches!(
+        command["type"].as_str(),
+        Some("post" | "card" | "steer" | "cancel" | "approve" | "answer")
+    )
+}
+/// Whether this conversation is a Bot's, whose messages wait in its own queue.
+fn by_bot(binding: &RemoteSession) -> bool {
+    binding
+        .outbox
+        .iter()
+        .any(|command| command["bot"].is_object() || command["botId"].is_string())
+}
+/// A person decides whether to repeat their own message.
+pub(crate) fn awaits_retry(binding: &RemoteSession) -> bool {
+    !by_bot(binding) && binding.outbox.iter().any(|command| !stands_alone(command))
+}
+type Refused = Vec<(Value, String)>;
 /// Commands are written before I/O. A lost response leaves the original ID for
 /// Retry or restart recovery; the host's receipt is the only commit boundary.
+/// Returns the commands that were refused without stopping the others.
 fn dispatch_outbox(
     client: &native_code_core::remote::Connections,
     machine: &str,
     store: &Database,
     binding: &mut RemoteSession,
-) -> Result<(), String> {
-    while let Some(mut next) = binding.outbox.first().cloned() {
+) -> Result<Refused, String> {
+    let mut refused = Refused::new();
+    loop {
+        *binding = locked(store)?
+            .remote_session(binding.summary.id)?
+            .ok_or("Remote session no longer exists")?;
+        let Some(mut next) = binding.outbox.first().cloned() else {
+            return Ok(refused);
+        };
+        let command_id = next["commandId"].clone();
         if next["type"] != "create" && next["sessionId"].is_null() {
             next["sessionId"] = json!(
                 binding
@@ -158,9 +189,15 @@ fn dispatch_outbox(
                     .as_deref()
                     .ok_or("Remote session creation has not been confirmed")?
             );
-            let mut durable = binding.clone();
-            durable.outbox[0] = next.clone();
-            commit(store, binding, durable)?;
+            commit(store, binding, |saved| {
+                if let Some(held) = saved
+                    .outbox
+                    .iter_mut()
+                    .find(|held| held["commandId"] == command_id)
+                {
+                    *held = next.clone();
+                }
+            })?;
         }
         if binding
             .uploads
@@ -171,18 +208,22 @@ fn dispatch_outbox(
         }
         let receipt = match client.request(machine, "commands.dispatch", next.clone()) {
             Ok(receipt) => receipt,
-            Err(error) => {
-                if error.starts_with("Host rejected request:") {
-                    let mut durable = binding.clone();
-                    durable.rejected = Some(
-                        json!({"error":error,"commands":binding.outbox,"uploads":binding.uploads}),
+            Err(error) if rejected(&error) => {
+                if stands_alone(&next) {
+                    commit(store, binding, |saved| {
+                        saved.outbox.retain(|held| held["commandId"] != command_id);
+                    })?;
+                    log::warn!(
+                        "A machine refused {}: {error}",
+                        next["type"].as_str().unwrap_or("a command")
                     );
-                    durable.outbox.clear();
-                    durable.uploads.clear();
-                    commit(store, binding, durable)?;
+                    refused.push((next, error));
+                    continue;
                 }
+                discard(store, binding, &error)?;
                 return Err(error);
             }
+            Err(error) => return Err(error),
         };
         let id = receipt["sessionId"]
             .as_str()
@@ -197,14 +238,99 @@ fn dispatch_outbox(
         if receipt["revision"].as_u64().is_none() {
             return Err("Host command receipt has no revision".into());
         }
-        let mut durable = binding.clone();
-        if next["type"] == "create" {
-            durable.session_id = Some(id.into());
-        }
-        durable.outbox.remove(0);
-        commit(store, binding, durable)?;
+        commit(store, binding, |saved| {
+            if next["type"] == "create" {
+                saved.session_id = Some(id.into());
+            }
+            saved.outbox.retain(|held| held["commandId"] != command_id);
+        })?;
     }
-    Ok(())
+}
+/// Gives up on a message and what depends on it. A Bot still has its message
+/// in its own queue; a person gets theirs back through Restore.
+fn discard(store: &Database, binding: &mut RemoteSession, error: &str) -> Result<(), String> {
+    let bot = by_bot(binding);
+    commit(store, binding, |saved| {
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.outbox)
+            .into_iter()
+            .partition(stands_alone);
+        saved.outbox = kept;
+        let uploads = std::mem::take(&mut saved.uploads);
+        if !bot {
+            saved.rejected = Some(json!({"error":error,"commands":dropped,"uploads":uploads}));
+        }
+    })
+}
+/// Settles the commands a machine had not confirmed, now that it is back.
+pub(crate) fn settle(
+    client: &native_code_core::remote::Connections,
+    machine: &str,
+    store: &Database,
+    id: i64,
+) -> Result<(), String> {
+    let lock = operation_lock(store, id);
+    let _guard = lock.lock().map_err(|_| "Remote session is unavailable")?;
+    let binding = locked(store)?
+        .remote_session(id)?
+        .ok_or("Remote session no longer exists")?;
+    flush(client, machine, store, binding)
+}
+fn flush(
+    client: &native_code_core::remote::Connections,
+    machine: &str,
+    store: &Database,
+    mut binding: RemoteSession,
+) -> Result<(), String> {
+    if binding.outbox.is_empty() || awaits_retry(&binding) {
+        return Ok(());
+    }
+    if by_bot(&binding) {
+        // A Bot's message either arrived, and the conversation shows it, or
+        // its queue sends it again with everything it needs by then.
+        if let Some(session) = binding.session_id.clone() {
+            client.load_session(machine, &session, None)?;
+        }
+        commit(store, &mut binding, |saved| {
+            saved
+                .outbox
+                .retain(|command| stands_alone(command) || command["type"] == "create");
+            saved
+                .uploads
+                .retain(|upload| upload.command_id.contains(':'));
+        })?;
+    }
+    let sent = upload_pending(client, machine, store, &mut binding)
+        .and_then(|()| dispatch_outbox(client, machine, store, &mut binding));
+    match sent {
+        Err(error) if !native_code_core::remote::unreachable(&error) => {
+            discard(store, &mut binding, &error)
+        }
+        sent => sent.map(|_| ()),
+    }
+}
+/// A steered message keeps its identity in front of the run it was meant for.
+pub(crate) fn message_id(command: &str) -> &str {
+    command.split(':').next().unwrap_or(command)
+}
+pub(crate) fn user_messages(snapshot: &Value) -> impl Iterator<Item = &str> {
+    snapshot["session"]["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["role"] == "user" && block["draft"] != true)
+        .filter_map(|block| block["id"].as_str().map(message_id))
+}
+/// How the last run ended, when it did not end well.
+fn failure(snapshot: &Value) -> Option<String> {
+    let blocks = snapshot["session"]["blocks"].as_array()?;
+    blocks
+        .iter()
+        .rev()
+        .take_while(|block| block["role"] != "user")
+        .find(|block| !block["botCard"].is_object())
+        .filter(|block| block["role"] == "error" || block["notice"] == "error")
+        .and_then(|block| block["text"].as_str())
+        .map(str::to_owned)
 }
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 const ATTACHMENT_CHUNK_BYTES: usize = 512 * 1024;
@@ -356,9 +482,9 @@ fn upload_pending(
         if offset != upload.size {
             return Err("Attachment changed during upload".into());
         }
-        let mut durable = binding.clone();
-        durable.uploads.remove(0);
-        commit(store, binding, durable)?;
+        commit(store, binding, |saved| {
+            saved.uploads.retain(|held| held.id != upload.id);
+        })?;
     }
     Ok(())
 }
@@ -530,7 +656,27 @@ pub(crate) fn run_with_client(
                 .into());
         }
         let machine = binding.machine(&client)?;
+        let environment = binding.project.environment_id.clone();
+        let capabilities = {
+            let store = locked(&store)?;
+            store.resolve_session_capabilities(
+                summary.id,
+                settings.bot.as_ref().map(|context| &context.bot),
+            )
+        };
+        let services = bridge::Context::new(
+            store.clone(),
+            summary.clone(),
+            environment.clone(),
+            &settings,
+            capabilities,
+        );
+        let mut delivered = None;
         if !attaching && !retrying {
+            flush(&client, &machine.id, &store, binding.clone())?;
+            binding = locked(&store)?
+                .remote_session(summary.id)?
+                .ok_or("Remote session no longer exists")?;
             if !binding.outbox.is_empty() {
                 return Err("A remote command needs confirmation. Choose Retry before sending another message.".into());
             }
@@ -538,6 +684,18 @@ pub(crate) fn run_with_client(
                 return Err(
                     "Operator and orchestration are not available on remote projects".into(),
                 );
+            }
+            let described = client.request(&machine.id, "environment.describe", json!({}));
+            if settings.bot.is_some() {
+                // Its message stays in the Bot's queue until the machine is here.
+                let descriptor = described.as_ref().map_err(Clone::clone)?;
+                available(descriptor, &summary.provider)?;
+                if !offers(descriptor, "bots") {
+                    return Err(
+                        "Update Native Code on this machine in Settings → Connections to run Bots there."
+                            .into(),
+                    );
+                }
             }
             if settings
                 .model
@@ -563,6 +721,7 @@ pub(crate) fn run_with_client(
                     }
                 }
             }
+            let mut commands = Vec::new();
             if binding.session_id.is_none() {
                 let mut create = command("create", None);
                 create["projectId"] = json!(binding.project.project_id);
@@ -570,22 +729,28 @@ pub(crate) fn run_with_client(
                 create["model"] = json!(host_model(&summary.provider, settings.model.as_deref())?);
                 create["modelSettings"] = json!(model_settings(&summary.provider, &settings));
                 create["runtimeMode"] = json!(settings.access.id());
+                if let Some(context) = &settings.bot {
+                    create["botId"] = json!(context.bot.id);
+                }
+                if !binding.summary.title.starts_with("New ") {
+                    create["title"] = json!(binding.summary.title);
+                }
                 if let Some(path) = &settings.worktree_cwd {
                     let remote = native_code_core::remote::parse_remote_path(path)
                         .ok_or("Invalid remote worktree")?;
-                    if remote.environment_id != binding.project.environment_id {
+                    if remote.environment_id != environment {
                         return Err("Worktree belongs to another machine".into());
                     }
                     create["worktreeCwd"] = json!(remote.host_path);
                 }
-                binding.outbox.push(create);
+                commands.push(create);
             } else {
                 let mut configure = command("configure", binding.session_id.as_deref());
                 configure["model"] =
                     json!(host_model(&summary.provider, settings.model.as_deref())?);
                 configure["modelSettings"] = json!(model_settings(&summary.provider, &settings));
                 configure["runtimeMode"] = json!(settings.access.id());
-                binding.outbox.push(configure);
+                commands.push(configure);
             }
             let operation = action["type"].as_str().unwrap_or("send");
             let operation = if prompt.trim() == "/compact" {
@@ -594,19 +759,39 @@ pub(crate) fn run_with_client(
                 operation
             };
             let mut send = command(operation, binding.session_id.as_deref());
+            let mut uploads = Vec::new();
+            if matches!(operation, "send" | "compact")
+                && let Some(id) = &settings.bot_message_id
+            {
+                send["commandId"] = json!(id);
+                if let Some(context) = &settings.bot {
+                    send["bot"] = json!({"id":context.bot.id});
+                }
+                delivered = Some(id.clone());
+            }
             if matches!(operation, "send" | "draft") {
+                if operation == "send"
+                    && described
+                        .as_ref()
+                        .is_ok_and(|descriptor| offers(descriptor, "bridge"))
+                {
+                    send["bridges"] = json!(services.services);
+                }
                 send["text"] = json!(prompt);
-                let (references, uploads) = prepare_for_session(
+                if operation == "send" {
+                    grant(&mut send, &settings, capabilities, &environment)?;
+                }
+                let (references, pending) = prepare_for_session(
                     &client,
                     &machine.id,
-                    &binding.project.environment_id,
+                    &environment,
                     &settings.attachments,
                     send["commandId"]
                         .as_str()
                         .ok_or("Remote command identity is missing")?,
                 )?;
                 send["attachments"] = json!(references);
-                binding.uploads.extend(uploads);
+                uploads = pending;
                 if settings.plan {
                     send["intent"] = json!("plan");
                 }
@@ -618,56 +803,88 @@ pub(crate) fn run_with_client(
             } else if operation == "removeDraft" {
                 send["draftBlockId"] = action["draftBlockId"].clone();
             }
-            binding.outbox.push(send);
-            binding.rejected = None;
-            binding.summary.has_messages = true;
-            binding.summary.updated_at = native_code_core::time::now_ms();
-            journal(&store, &binding)?;
-            let descriptor = client.request(&machine.id, "environment.describe", json!({}))?;
-            if !descriptor["providers"].as_array().is_some_and(|providers| {
-                providers
-                    .iter()
-                    .any(|provider| provider.as_str() == Some(&summary.provider))
-            }) {
-                return Err(format!(
-                    "{} is not installed on this machine",
-                    summary.provider
-                ));
-            }
+            commands.push(send);
+            commit(&store, &mut binding, |saved| {
+                saved.outbox.extend(commands);
+                saved.uploads.extend(uploads);
+                saved.rejected = None;
+                saved.summary.has_messages = true;
+                saved.summary.updated_at = native_code_core::time::now_ms();
+            })?;
+            available(&described?, &summary.provider)?;
         }
         if !attaching {
-            upload_pending(&client, &machine.id, &store, &mut binding)?;
-            dispatch_outbox(&client, &machine.id, &store, &mut binding)?;
+            let sent = upload_pending(&client, &machine.id, &store, &mut binding).and_then(|()| {
+                dispatch_outbox(&client, &machine.id, &store, &mut binding).map(|_| ())
+            });
+            if let Err(error) = sent {
+                if settings.bot.is_some() && !native_code_core::remote::unreachable(&error) {
+                    discard(&store, &mut binding, &error)?;
+                }
+                return Err(error);
+            }
         }
         drop(guard);
         let id = binding
             .session_id
             .clone()
             .ok_or("No remote session has been started")?;
+        let _bridge = bridge::serve(client.clone(), &machine.id, &id, services);
         let mut known = None;
         let mut seen_approvals = HashSet::new();
         let mut seen_questions = HashSet::new();
+        let mut seen_messages = HashSet::<String>::new();
+        let mut steers = HashSet::<String>::new();
         let mut last_revision = None;
         let mut control_commands = Vec::<Value>::new();
         let mut stopping_run = None::<String>;
+        let mut steerable = false;
         loop {
             // Cancel is explicit Stop. Dropping the desktop receiver simply
             // ends observation, leaving the host process and run untouched.
             if tx.is_closed() {
                 return Ok(());
             }
-            let snapshot = client.load_session(&machine.id, &id, known.as_ref())?;
+            let snapshot = match client.load_session(&machine.id, &id, known.as_ref()) {
+                Ok(snapshot) => snapshot,
+                Err(error) if native_code_core::remote::unreachable(&error) => {
+                    // The run goes on without this desktop; so does the wait.
+                    if cancel.load(Ordering::Relaxed) {
+                        if let Some(run) = known.as_ref().and_then(run_id)
+                            && stopping_run.is_none()
+                        {
+                            let stop = stop(&id, run);
+                            commit(&store, &mut binding, |saved| saved.outbox.push(stop))?;
+                        }
+                        return Err(format!(
+                            "Stopped. {} is offline, so the turn ends there when it reconnects.",
+                            machine.name
+                        ));
+                    }
+                    let mut next = update(format!("Reconnecting to {}…", machine.name), false);
+                    next.start = latest_rows.len();
+                    tx.send_blocking(next).map_err(|_| "Window closed")?;
+                    pause(Duration::from_secs(3), &tx, &cancel);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let revision = snapshot["revision"].as_u64();
             let running = snapshot["status"] == "running";
             let current_approvals = approvals(&snapshot);
             let current_question = question(&snapshot);
             let mut next = update(if running { "Working…" } else { "Ready" }, !running);
+            if !running && let Some(error) = failure(&snapshot) {
+                next.status = error;
+            }
             next.start = latest_rows.len();
+            next.delivered = delivered.take();
+            next.turn_ready = running && !std::mem::replace(&mut steerable, running);
             if revision != last_revision {
                 let mut projected = snapshot.clone();
                 native_code_core::remote::attachments::qualify_snapshot(
                     &mut projected,
-                    &binding.project.environment_id,
+                    &environment,
                     &id,
                 );
                 let (history, _) =
@@ -680,6 +897,22 @@ pub(crate) fn run_with_client(
                 next.start = prefix;
                 next.rows = history.rows[prefix..].to_vec();
                 latest_rows = history.rows;
+                for message in user_messages(&snapshot) {
+                    if seen_messages.insert(message.into())
+                        && (steers.remove(message) || settings.bot.is_some())
+                    {
+                        next.follow_up_delivered.push(message.into());
+                    }
+                }
+                for refused in snapshot["refusedSteers"].as_array().into_iter().flatten() {
+                    let message = message_id(refused["id"].as_str().unwrap_or_default());
+                    if steers.remove(message) {
+                        next.follow_up_errors.push((
+                            message.into(),
+                            refused["error"].as_str().unwrap_or("Refused").into(),
+                        ));
+                    }
+                }
             }
             next.provider_id = snapshot["session"]["providerSessionId"]
                 .as_str()
@@ -701,10 +934,6 @@ pub(crate) fn run_with_client(
                 .cloned()
                 .collect();
             seen_questions = question_ids;
-            // Keep the selected desktop handle when creation's receipt binds a
-            // new host session. Metadata refreshes find this binding by host ID.
-            binding.running = running;
-            binding.needs_input = !seen_approvals.is_empty() || !seen_questions.is_empty();
             let title = snapshot["session"]["title"]
                 .as_str()
                 .unwrap_or(&binding.summary.title)
@@ -713,28 +942,39 @@ pub(crate) fn run_with_client(
             if binding.summary.title != title {
                 next.title = Some(title.clone());
             }
-            binding.summary.title = title;
-            binding.summary.provider_id = next.provider_id.clone();
-            binding.summary.updated_at = snapshot["updatedAt"]
-                .as_u64()
-                .unwrap_or(binding.summary.updated_at);
-            journal(&store, &binding)?;
+            // Keep the selected desktop handle when creation's receipt binds a
+            // new host session. Metadata refreshes find this binding by host ID.
+            commit(&store, &mut binding, |saved| {
+                saved.running = running;
+                saved.needs_input = !seen_approvals.is_empty() || !seen_questions.is_empty();
+                saved.summary.title = title;
+                saved.summary.provider_id = next.provider_id.clone();
+                saved.summary.updated_at = snapshot["updatedAt"]
+                    .as_u64()
+                    .unwrap_or(saved.summary.updated_at);
+            })?;
             tx.send_blocking(next).map_err(|_| "Window closed")?;
             last_revision = revision;
             if !running {
                 break;
             }
             if cancel.load(Ordering::Relaxed) && stopping_run.is_none() {
-                let run_id = snapshot["runId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or("Running host session has no run identity")?;
-                let mut stop = command("cancel", Some(&id));
-                stop["runId"] = json!(run_id);
-                control_commands.push(stop);
-                stopping_run = Some(run_id.into());
+                let run = run_id(&snapshot).ok_or("Running host session has no run identity")?;
+                control_commands.push(stop(&id, run));
+                stopping_run = Some(run.into());
             }
             while let Ok(control) = controls.try_recv() {
+                if let Decision::Steer(message) = control.decision {
+                    match steer(&client, &machine.id, &environment, &snapshot, &id, &message) {
+                        Ok((command, uploads)) => {
+                            steers.insert(message.id);
+                            commit(&store, &mut binding, |saved| saved.uploads.extend(uploads))?;
+                            control_commands.push(command);
+                        }
+                        Err(error) => refuse(&tx, latest_rows.len(), message.id, error)?,
+                    }
+                    continue;
+                }
                 let mut next = command("approve", Some(&id));
                 next["runId"] = snapshot["runId"].clone();
                 next["requestId"] = json!(
@@ -755,35 +995,46 @@ pub(crate) fn run_with_client(
                     }
                     Decision::Deny => next["decision"] = json!("deny"),
                     Decision::Answer(answers) => {
-                        let question = current_question
-                            .as_ref()
-                            .filter(|q| q.id == control.id)
-                            .ok_or("Host question is no longer pending")?;
+                        let Some(question) =
+                            current_question.as_ref().filter(|q| q.id == control.id)
+                        else {
+                            continue;
+                        };
                         next["type"] = json!("answer");
                         next["reply"] = reply(question, answers);
                     }
-                    Decision::KeepOpen => continue,
-                    Decision::Steer(_) => {
-                        return Err("Steering is not supported by this remote host".into());
-                    }
+                    Decision::KeepOpen | Decision::Steer(_) => continue,
                 }
                 control_commands.push(next);
             }
-            for command in control_commands.drain(..) {
-                binding.outbox.push(command);
-                journal(&store, &binding)?;
-                dispatch_outbox(&client, &machine.id, &store, &mut binding)?;
+            if !control_commands.is_empty() {
+                let commands = std::mem::take(&mut control_commands);
+                commit(&store, &mut binding, |saved| saved.outbox.extend(commands))?;
+            }
+            if binding.outbox.first().is_some_and(stands_alone) {
+                let sent = upload_pending(&client, &machine.id, &store, &mut binding)
+                    .and_then(|()| dispatch_outbox(&client, &machine.id, &store, &mut binding));
+                match sent {
+                    Ok(refused) => {
+                        for (command, error) in refused {
+                            let message = message_id(command["commandId"].as_str().unwrap_or(""));
+                            if steers.remove(message) {
+                                refuse(&tx, latest_rows.len(), message.into(), error)?;
+                            }
+                        }
+                    }
+                    Err(error) if native_code_core::remote::unreachable(&error) => {}
+                    Err(error) => return Err(error),
+                }
             }
             known = Some(snapshot);
-            for _ in 0..15 {
-                if tx.is_closed() {
-                    return Ok(());
-                }
-                if cancel.load(Ordering::Relaxed) && stopping_run.is_none() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            let stopping = AtomicBool::new(false);
+            let stop = if stopping_run.is_some() {
+                &stopping
+            } else {
+                &*cancel
+            };
+            pause(Duration::from_millis(750), &tx, stop);
         }
         Ok(())
     })();
@@ -796,5 +1047,112 @@ pub(crate) fn run_with_client(
     }
 }
 
+fn run_id(snapshot: &Value) -> Option<&str> {
+    snapshot["runId"].as_str().filter(|id| !id.is_empty())
+}
+fn stop(session: &str, run: &str) -> Value {
+    let mut stop = command("cancel", Some(session));
+    stop["runId"] = json!(run);
+    stop
+}
+fn pause(length: Duration, tx: &async_channel::Sender<Update>, cancel: &AtomicBool) {
+    let started = std::time::Instant::now();
+    while started.elapsed() < length && !tx.is_closed() && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+fn refuse(
+    tx: &async_channel::Sender<Update>,
+    at: usize,
+    message: String,
+    error: String,
+) -> Result<(), String> {
+    let mut next = update("Working…", false);
+    next.start = at;
+    next.follow_up_errors.push((message, error));
+    tx.send_blocking(next).map_err(|_| "Window closed".into())
+}
+fn steer(
+    client: &native_code_core::remote::Connections,
+    machine: &str,
+    environment: &str,
+    snapshot: &Value,
+    session: &str,
+    message: &native_code_core::follow_up::Message,
+) -> Result<(Value, Vec<RemoteUpload>), String> {
+    let run = run_id(snapshot).ok_or("Running host session has no run identity")?;
+    let mut steer = command("steer", Some(session));
+    let id = format!("{}:{run}", message.id);
+    let (references, uploads) =
+        prepare_for_session(client, machine, environment, &message.attachments, &id)?;
+    steer["commandId"] = json!(id);
+    steer["runId"] = json!(run);
+    steer["text"] = json!(message.text);
+    steer["attachments"] = json!(references);
+    Ok((steer, uploads))
+}
+fn offers(descriptor: &Value, capability: &str) -> bool {
+    descriptor["capabilities"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|one| one == capability))
+}
+fn available(descriptor: &Value, provider: &str) -> Result<(), String> {
+    if descriptor["providers"]
+        .as_array()
+        .is_some_and(|providers| providers.iter().any(|one| one == provider))
+    {
+        Ok(())
+    } else {
+        Err(format!("{provider} is not installed on this machine"))
+    }
+}
+/// What this turn may use on the machine, and who a Bot is while it runs there.
+fn grant(
+    send: &mut Value,
+    settings: &Settings,
+    capabilities: native_code_core::capabilities::EffectiveCapabilities,
+    environment: &str,
+) -> Result<(), String> {
+    let computer = settings.bot.as_ref().is_some_and(|context| {
+        capabilities.computer && context.bot.may_use_machine_desktop(settings.unattended)
+    });
+    send["tools"] = json!({"browser":capabilities.browser,"computer":computer});
+    if let Some(handoff) = &settings.handoff {
+        send["prepared"] = json!(native_code_core::response::wrap_handoff_prompt(
+            &handoff.from,
+            &handoff.brief,
+            send["text"].as_str().unwrap_or_default(),
+        ));
+    }
+    let Some(context) = &settings.bot else {
+        return Ok(());
+    };
+    let bot = &context.bot;
+    let files = native_code_core::bot::load_files(&context.root, bot)?;
+    let projects: Vec<String> = bot
+        .reachable_projects()
+        .filter_map(|path| native_code_core::remote::parse_remote_path(path))
+        .filter(|path| path.environment_id == environment)
+        .map(|path| path.host_path)
+        .collect();
+    send["bot"] = json!({
+        "id": bot.id,
+        "name": bot.label(),
+        "projects": projects,
+        "context": native_code_core::bot::context(
+            bot, &context.root, &files, &context.executable, true,
+        ),
+        "disabledSkills": bot.disabled_skills,
+        "proactivity": bot.proactivity,
+        "notesPerTurn": bot.notes_per_turn,
+        "unattended": settings.unattended,
+        "internal": settings.internal_message,
+        "fallback": settings.fallback.as_ref().or(bot.fallback.as_ref()),
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod live;
 #[cfg(test)]
 mod tests;

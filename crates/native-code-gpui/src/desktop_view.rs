@@ -364,10 +364,21 @@ pub(crate) fn tile(
     selected: bool,
     state: Option<(SharedString, Hsla)>,
 ) -> gpui::Stateful<gpui::Div> {
+    choice_tile(id, place.label(), place_icon(place), selected, state)
+}
+
+pub(crate) fn choice_tile(
+    id: String,
+    label: &str,
+    glyph: &'static str,
+    selected: bool,
+    state: Option<(SharedString, Hsla)>,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.to_owned().into();
     let selector = id.clone();
     let spoken = match &state {
-        Some((state, _)) => format!("{}, {state}", place.label()),
-        None => place.label().to_owned(),
+        Some((state, _)) => format!("{label}, {state}"),
+        None => label.to_string(),
     };
     div()
         .id(SharedString::from(id))
@@ -392,7 +403,7 @@ pub(crate) fn tile(
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .child(icon(place_icon(place), 18.).text_color(content(if selected { 0.95 } else { 0.55 })))
+        .child(icon(glyph, 18.).text_color(content(if selected { 0.95 } else { 0.55 })))
         .child(
             div()
                 .max_w_full()
@@ -400,7 +411,7 @@ pub(crate) fn tile(
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(content(if selected { 1. } else { 0.75 }))
-                .child(place.label()),
+                .child(label),
         )
         .child(
             div()
