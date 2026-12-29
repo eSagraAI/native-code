@@ -15,6 +15,13 @@ de sus herramientas (`sessions.*`, `folders.*`, `worktrees.*`) cuando no tienen
 proyectos; los proyectos del usuario se añaden después desde el perfil, los
 ajustes o `bots.update`. Los chats ya existentes conservan su `cwd` guardado.
 
+**Runs on.** Un Bot vive por defecto en este PC. En su perfil se puede elegir un
+Mac o un Linux añadido en Settings → Connections: allí tiene su carpeta
+(`~/Native Code/Bots/<id>/workspace`), corre su agente y sigue trabajando con el
+PC apagado. Al moverlo conserva identidad, alma, memoria y hábitos; cada
+conversación se queda donde ocurrió y vuelve si el Bot regresa. Guía, permisos y
+límites en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
+
 ## Identidad y archivos
 
 El roster (`bot-roster` en ajustes del store) guarda identidad, proyectos,

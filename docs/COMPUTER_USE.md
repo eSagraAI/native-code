@@ -18,6 +18,10 @@ Settings → Computer Use.
 > y solo llega a este PC si se le permite: ver
 > [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md).
 
+> **Mac remoto.** Un Bot que vive en un Mac usa este mismo Computer Use sobre el
+> escritorio de ese Mac, a través de Native Code Host. Ver
+> [«En un Mac remoto»](#en-un-mac-remoto).
+
 ## Decisión arquitectónica (2026-12-16)
 
 ### Versión, licencia y procedencia verificadas
@@ -410,10 +414,24 @@ manifiesto actualizado), escritorio Linux real en Docker con la imagen
 conservados, cola), fmt, Clippy, tests dirigidos y build `native-dev`.
 Capturas locales no versionadas en el repositorio.
 
+## En un Mac remoto
+
+`crates/native-code-host` usa el mismo servicio `computer` del core en macOS:
+
+- Descarga `cua-driver-rs` 0.87.0 para darwin x86_64 o arm64 de su release
+  oficial y verifica el SHA-256 fijado en `computer/driver.rs`.
+- El driver corre como la app **CuaDriver**, que es la que recibe los permisos
+  de Accesibilidad y Grabación de pantalla. Mientras falte alguno, la página
+  Connections indica cuál y ofrece **Ask on the Mac**.
+- Hacen falta el permiso de la máquina y el del Bot, ambos apagados por defecto.
+  Retirar el de la máquina corta el uso también a mitad de un turno, y cada
+  llamada queda en `native-code-host audit`.
+- El modo Bounded es solo para Windows; en el Mac se usa Standard.
+
 ## Limitaciones conocidas
 
-- Solo Windows 10/11 x64 en esta entrega; el toggle queda deshabilitado en otras
-  plataformas y el puente no se inyecta.
+- El escritorio local solo se controla en Windows 10/11 x64, y el remoto solo en
+  un Mac. En un Linux remoto no se ofrece.
 - No hay copia aislada tipo VM/virtual display; ver arriba. El escritorio real
   se observa y las acciones background van dirigidas a una ventana; las toolkits
   que ignoran input postado requieren habilitar foreground.

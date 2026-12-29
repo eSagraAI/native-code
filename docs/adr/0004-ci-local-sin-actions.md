@@ -1,6 +1,7 @@
 # ADR 0004 — CI 100 % local sin GitHub Actions
 
-- **Estado:** Aceptada
+- **Estado:** Aceptada; el [ADR 0008](0008-host-propio-para-maquinas-remotas.md)
+  añade una excepción para el host remoto
 - **Fecha:** 2026-12-15
 - **Decisores:** proyecto Native Code
 - **Fase relacionada:** base / F5 / F6

@@ -25,7 +25,8 @@ resume el estado real; el registro de verificaciones está en
   instantánea `gpui-pre*` 0.3.9 fijada (ver [`GPUI_FORK.md`](GPUI_FORK.md)). Los
   parches de macOS/Linux se conservan y compilan cuando se aborden esos ports,
   pero no se ejecutan en Windows.
-- **Sin GitHub Actions**: la CI es local (`npm run check`). El proceso de
+- **CI local**: la verificación es `npm run check`. GitHub Actions solo compila
+  y prueba el host de máquinas remotas en macOS y Linux (`host.yml`). El proceso de
   release es local y reproducible (`npm run release`, con `--dry-run`), con feed
   `latest.json` firmado con clave propia y updater nativo. La primera release
   firmada real (con clave privada y, si procede, certificado Authenticode del
@@ -42,11 +43,9 @@ resume el estado real; el registro de verificaciones está en
   TLS/QUIC, pero la app no se compila ni se prueba en `npm run check` y tiene
   identificadores y pruebas heredados pendientes de F4. Ver
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
-- **Conexiones remotas no operativas**: la fuente del host (`host/`) se
-  recuperó, pero **no compila de forma autónoma** porque importa ~202 módulos
-  TypeScript de la antigua app web eliminada; el código SSH del motor aún apunta
-  a releases del proyecto original. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y
-  F4.
+- **Máquinas remotas**: solo Mac y Linux, con los límites de
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md#límites-conocidos). Instalar por SSH
+  exige una release publicada que incluya los paquetes del host.
 
 ## Computer Use y capacidades (Windows)
 
@@ -136,7 +135,7 @@ Advertencias:
 | To-dos | Comprobaciones visuales de plataforma/IME, fechas de vencimiento o recordatorios propios (no incluidos) y sincronización móvil. La tabla y las herramientas `notes.*` heredadas siguen disponibles sin pérdida; las notas creadas después de la migración no se copian solas a To-dos. |
 | Automatizaciones | Comprobaciones de planificador, proveedor y recuperación; la implementación actual solo tiene revisión de código. |
 | Bots | Comprobaciones con datos existentes, heartbeat y delegación en segundo plano en vivo, accesibilidad de visuales/documentos nativos, interacciones de documentos flotantes y recuperación duradera de orquestación. |
-| Conexiones remotas | Instalación/actualización en máquina real, restauración de datos existentes y comprobaciones multiplataforma; además, el host (`host/`) es una fuente heredada que aún no compila de forma autónoma (F4). |
+| Conexiones remotas | Turnos con proveedores reales y navegador en un Mac, Computer Use con los permisos de macOS concedidos y máquinas arm64 reales. Ver la lista de [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md#4-lista-de-comprobación-en-tu-macbook). |
 | Integraciones | Notificaciones de finalización/aprobación, sonidos y badges del Dock; adjuntos y atajos de Quick Composer; MCP/skills y endpoints restantes de control de la app. La entrega de recordatorios de macOS y el enrutado al hacer clic pasaron el 22 oct. |
 | Datos compartidos | El uso concurrente con la app original (Tauri) y tareas programadas o conexiones de teléfono activas sigue sin verificar; además, la app original ya no está en este repositorio. |
 
