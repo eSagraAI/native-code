@@ -54,6 +54,28 @@ pub fn wire_model_settings(
     values
 }
 
+/// The host's side of [`wire_model_settings`].
+pub fn apply_wire_settings(
+    provider: &str,
+    values: &HashMap<String, String>,
+    settings: &mut crate::agent::Settings,
+) {
+    for (key, value) in values {
+        match key.as_str() {
+            "effort" | "reasoningEffort" => settings.effort = Some(value.clone()),
+            "serviceTier" if provider == "codex" => {
+                settings.fast = value == "fast";
+                settings.service_tier = (value != "default").then(|| value.clone());
+            }
+            "fast" => settings.fast = value == "true",
+            "thinking" => settings.thinking = value.parse().ok(),
+            _ => {
+                settings.model_settings.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 /// Canonical configuration used to distinguish a local unsent choice from a
 /// host update made by another desktop.
 pub fn settings_configuration(provider: &str, settings: &crate::agent::Settings) -> Value {
@@ -222,6 +244,29 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_settings_survive_the_trip_to_the_host() {
+        for provider in ["codex", "claude"] {
+            let sent = crate::agent::Settings {
+                effort: Some("high".into()),
+                fast: true,
+                thinking: Some(true),
+                model_settings: HashMap::from([("context".into(), "1m".into())]),
+                ..Default::default()
+            };
+            let mut received = crate::agent::Settings::default();
+            apply_wire_settings(
+                provider,
+                &wire_model_settings(provider, &sent),
+                &mut received,
+            );
+            assert_eq!(received.effort, sent.effort);
+            assert!(received.fast);
+            assert_eq!(received.thinking, sent.thinking);
+            assert_eq!(received.model_settings, sent.model_settings);
+        }
+    }
 
     fn known() -> Value {
         json!({ "projectId": "project", "revision": 4, "status": "running", "updatedAt": 0,

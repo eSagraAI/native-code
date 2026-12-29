@@ -563,7 +563,7 @@ fn project_block_firsts(block: &Value) -> Result<Vec<bool>, String> {
 /// Apply a row delta to owned source blocks. Untouched history before the
 /// delta is counted without projecting its text or tool outputs, and the
 /// affected tail is projected once and moved without cloning.
-pub(super) fn merge(
+pub(crate) fn merge(
     mut blocks: Vec<Value>,
     start: usize,
     delta: &[Row],

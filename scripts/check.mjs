@@ -118,6 +118,8 @@ run("Rust · Clippy estricto", "cargo", [
   "native-code-core",
   "-p",
   "native-code-gpui",
+  "-p",
+  "native-code-host",
   "--all-targets",
   "--profile",
   "native-dev",
@@ -132,6 +134,16 @@ run("Rust · tests de native-code-core", "cargo", [
   ...common,
   "-p",
   "native-code-core",
+  "--profile",
+  "native-dev",
+]);
+
+run("Rust · tests de native-code-host", "cargo", [
+  "test",
+  "--locked",
+  ...common,
+  "-p",
+  "native-code-host",
   "--profile",
   "native-dev",
 ]);

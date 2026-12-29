@@ -1,83 +1,225 @@
 # Conexiones remotas y enlace móvil
 
-Native Code tiene dos vías de acceso complementarias al escritorio:
+Native Code llega a otros equipos por dos vías:
 
-1. **Conexiones remotas por SSH** hacia una máquina remota donde corre un
-   proceso *host* (fuente heredada no incluida en este repositorio).
-2. **Enlace móvil** entre el escritorio y la app Expo/React Native (no incluida
-   en este repositorio), usando el protocolo y cifrado de `crates/mobile-link`.
+1. **Máquinas remotas**: un Mac o un Linux con *Native Code Host*, que la app
+   instala y usa por SSH. Sus sesiones, archivos y Git se manejan desde aquí y
+   los Bots pueden vivir allí.
+2. **Enlace móvil** entre el escritorio y la app Expo/React Native heredada
+   (no incluida en este repositorio), con el protocolo de `crates/mobile-link`.
 
-> **Estado actual (base inicial, foco Windows).** Ninguna de las dos vías está
-> verificada de extremo a extremo en esta base. El cliente SSH del motor y
-> `crates/mobile-link` se conservan y compilan; el host remoto y la app móvil
-> heredados se han excluido del árbol público (`.gitignore`) y su adaptación se
-> aborda en la fase **F4** de [`ROADMAP.md`](ROADMAP.md).
+## Add a machine
 
-## 1. Conexiones remotas (SSH + host)
+Guía para añadir un MacBook o un Linux y crear un Bot que viva en él.
 
-### Qué hay en el repositorio
+### 1. Prepara el equipo
 
-- `crates/native-code-core/src/remote/`: cliente SSH, detección de plataforma
-  remota, bootstrap, túnel de puertos, protocolo y almacén de máquinas
-  (`remote-machines.json` en el directorio de datos).
-- `crates/native-code-gpui/` y `crates/native-code-core/src/store/remote*`: UI y
-  persistencia de conexiones remotas heredadas.
-- `host/` (excluido del repositorio público): instantánea completa del host
-  remoto original en TypeScript/Node.js, pendiente de adaptar en F4.
+**En un Mac** (macOS 12 o posterior, Intel o Apple Silicon):
 
-### Estado real del host
+1. Abre **Ajustes del Sistema → General → Compartir** (*System Settings →
+   General → Sharing*), activa **Sesión remota** (*Remote Login*) y permite tu
+   usuario.
+2. Deja la sesión iniciada en el escritorio del Mac: el host es un agente de tu
+   sesión. Mientras un agente trabaja, el host evita el reposo por inactividad;
+   cerrar la tapa sí duerme el Mac.
 
-`host/` **no es compilable de forma autónoma todavía**:
+**En un Linux** (glibc 2.28 o posterior, x64 o arm64; por ejemplo Debian 10,
+Ubuntu 20.04 o RHEL 8 en adelante; Alpine no vale):
 
-- Importa alrededor de doscientos módulos TypeScript de la antigua aplicación
-  web (`../src/integrations/harness/...`, `../src/features/connections/...`,
-  `../src/features/sessions/...`, `../src/platform/...`, etc.), que se retiraron
-  al crear la base nativa. Sin esos módulos, `tsc`/esbuild no resuelven las
-  importaciones.
-- Los scripts `host:build`, `host:package`, `host` y `test:host` del
-  `package.json` original no están en la raíz de Native Code, y las
-  dependencias npm de herramientas (`typescript`, `esbuild`, `vitest`,
-  `@types/node`) no están instaladas en la raíz (que es libre de dependencias).
-- `host/build.mjs` y `host/package.mjs` asumen la raíz del repositorio y leen la
-  versión del `package.json` raíz.
-- El motor de escritorio todavía **descarga el host de los releases del proyecto
-  original**: `crates/native-code-core/src/remote/ssh.rs` construye una URL
-  `https://github.com/hardbeat920/monocode/releases/download/v{version}/...`.
-  Eso no es aceptable para una instalación propia y debe sustituirse en F4.
-- El bootstrap y los comandos esperan rutas y nombres heredados
-  (`~/.monocode-host`, `monocode-host`, `monocode-host.mjs`, servicio
-  `monocode-host.service`, tarea/ACL de Windows, etc.).
-- `scripts/test-remote-ssh.py`, la prueba de integración con un `sshd`
-  desechable, no se recuperó en la limpieza inicial; hay que adaptarla y
-  devolverla en F4.
+1. Instala y arranca un servidor SSH, por ejemplo
+   `sudo apt install openssh-server`. Hacen falta también `tar`, y `curl` o
+   `wget`.
+2. Sirven un PC, un servidor o un contenedor con `sshd` y una carpeta personal
+   persistente. Con systemd, el host arranca con la máquina. Sin él, por ejemplo
+   en un contenedor, funciona como proceso separado y hay que volver a pulsar
+   **Reconnect** después de cada reinicio.
 
-El snapshot del host se conserva fuera del árbol público hasta su adaptación
-en F4.
+**En ambos:** instala allí al menos un agente (Claude Code, Codex…) e inicia su
+sesión. Native Code no copia cuentas ni claves de este PC. Git es necesario para
+los proyectos, y Chrome, Edge, Brave o Chromium para el navegador de los Bots.
 
-### Qué habría que hacer (F4)
+**Red:** los dos equipos en la misma red local, o en una privada como Tailscale.
+La prueba es sencilla: si `ssh usuario@equipo` funciona en una terminal de este
+PC, funcionará en Native Code. No hay que abrir ningún puerto más.
 
-La decisión está planificada en F4 y debe quedar en un ADR:
+### 2. Añádelo
 
-- **Opción A — host TypeScript autónomo**: extraer a un paquete propio los
-  módulos compartidos que necesita `host/` (protocolo, *harness* de
-  proveedores, modelos), añadir su `package.json`/`tsconfig`/lockfile,
-  reincorporar los scripts de build/empaquetado y las pruebas. Mantiene Node en
-  la máquina remota, pero no en el escritorio.
-- **Opción B — reescribir el host en Rust**: elimina Node también en remoto y
-  reutiliza tipos/protocolo del motor, a cambio de más trabajo inicial.
+1. **Settings → Connections → Add machine → Connect over SSH.**
+2. **SSH target**: `usuario@equipo`, una IP o un alias de `~/.ssh/config`. El
+   nombre, el puerto y la clave privada son opcionales; sin ellos se usan tu
+   configuración y tu agente SSH.
+3. La primera vez se muestra la huella del equipo. Compruébala en él con
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` antes de aceptarla.
+   Después se piden la contraseña, la frase de la clave o el segundo factor si
+   hacen falta. Nada de eso se guarda.
+4. Native Code detecta el sistema, descarga el host de la release de su misma
+   versión, comprueba su SHA-256, lo instala en `~/.native-code-host`, arranca
+   el servicio y empareja este PC.
 
-En cualquiera de las dos:
+La máquina aparece como **Connected** con su sistema, la versión del host y sus
+agentes. Desde su menú se puede reconectar, actualizar o reparar, desconectar y
+quitar.
 
-1. Publicar el host desde infraestructura propia (releases de Native Code o
-   instalación firmada), con verificación de integridad; eliminar la URL
-   heredada de `ssh.rs`.
-2. Aplicar los nombres de F0 a rutas, binarios y servicios, con plan de
-   migración para instalaciones existentes.
-3. Adaptar `scripts/test-remote-ssh.py` y ejecutar en Windows la prueba de túnel
-   loopback (`remote::ssh::tests::loopback_transport_preserves_host_and_reconnects`,
-   marcada para requerir variables `NATIVE_CODE_TEST_*`).
-4. Verificar el flujo completo (emparejar, conectar, reconectar, revocar,
-   desinstalar) y documentarlo.
+**Alternativa sin SSH desde la app.** Si ya tienes el host y un túnel o un proxy
+HTTPS propio, ejecuta allí `~/.native-code-host/bin/native-code-host pair --name
+"Mi PC"` y usa **Connect by URL** con la URL y el código. El código vale una vez
+y caduca a los 10 minutos. Solo se aceptan `https://` o `http://127.0.0.1`.
+
+### 3. Da permiso a los Bots
+
+En los detalles de la máquina hay dos permisos, ambos apagados al principio:
+
+- **Let Bots live and work here**: los Bots asignados pueden usar allí shell,
+  archivos, Git, web y navegador con tu usuario.
+- **Allow Computer Use**: los Bots a los que además se lo permitas uno a uno
+  pueden ver la pantalla y usar ratón, teclado y apps.
+
+Para Computer Use en un Mac:
+
+1. Pulsa **Install driver**. El host descarga Cua Driver 0.87.0 y verifica su
+   SHA-256.
+2. Pulsa **Ask on the Mac** y, delante del Mac, activa **CuaDriver** en
+   **Ajustes del Sistema → Privacidad y seguridad → Accesibilidad** y en
+   **Grabación de pantalla**. macOS no permite conceder esto a distancia.
+3. Pulsa **Check again** hasta ver **Ready**.
+
+### 4. Crea el Bot
+
+1. En el perfil de un Bot nuevo o existente, **Runs on** → elige la máquina.
+2. Su carpeta es `~/Native Code/Bots/<id>/workspace`. Para que trabaje en otras,
+   abre la carpeta como proyecto de esa máquina y asígnasela en **Projects**.
+3. Si quieres que use el escritorio, activa **See and control its desktop**, y
+   **Also when nobody is there** si también debe hacerlo en hábitos,
+   *heartbeats* o encargos de otros Bots.
+4. Pruébalo: «Ejecuta `uname -a` y dime en qué carpeta estás», «Abre
+   example.com y dime el título», «Abre Calculadora y suma 2 y 2».
+
+### 5. Quítalo
+
+- **Disconnect** cierra el túnel. Lo que corre allí sigue.
+- **Remove** revoca el acceso de este PC y lo quita de la lista. Si la máquina
+  no responde se avisa y no se quita a ciegas; el acceso se puede retirar allí
+  con `native-code-host devices` y `native-code-host devices revoke ID`.
+- Para desinstalar el host, en la máquina:
+
+  ```sh
+  ~/.native-code-host/bin/native-code-host service uninstall
+  rm -rf ~/.native-code-host
+  ```
+
+  Borra también sus conversaciones. Las carpetas de `~/Native Code/Bots` se
+  conservan; bórralas aparte si ya no las quieres. En un Mac, retira CuaDriver
+  de Privacidad y seguridad si lo activaste.
+
+## 1. Cómo funciona
+
+La decisión y sus alternativas están en el
+[ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md).
+
+| Pieza | Dónde |
+| --- | --- |
+| Host (macOS y Linux) | `crates/native-code-host` |
+| Cliente SSH, túnel, instalación y almacén de máquinas | `crates/native-code-core/src/remote.rs` y `remote/` |
+| Sesiones remotas y puentes en el escritorio | `crates/native-code-gpui/src/runtime/remote.rs` y `remote/bridge.rs` |
+| Dónde corre cada Bot | `crates/native-code-core/src/bot/machine.rs`, `crates/native-code-gpui/src/bots/machine.rs` |
+| Página Connections | `crates/native-code-gpui/src/settings/pages/connections.rs` |
+
+```text
+Windows                                 Mac o Linux
+Native Code ── túnel SSH ──► 127.0.0.1:3774  native-code-host
+   │  POST /rpc con token                     ├─ sesiones en host.db
+   │                                          ├─ agentes (Claude Code, Codex…)
+   ◄── llamadas a la app (puentes) ───────────┴─ shell, Git, navegador, Cua Driver
+```
+
+### Protocolo
+
+- `POST /pair {code}` cambia un código de un solo uso por un token.
+- `POST /rpc` recibe `{version, environmentId, method, params}` con
+  `Authorization: Bearer`. El `environmentId` identifica la instalación: si
+  cambia, el escritorio se niega a seguir.
+- Los métodos cubren entorno, proyectos, modelos, sesiones, adjuntos, Git,
+  procesos, Bots, permisos, auditoría, Computer Use y revocación. La lista está
+  en `crates/native-code-host/src/rpc.rs`.
+- `sessions.sync` devuelve solo lo cambiado desde la última revisión; lo grande
+  llega por partes.
+- Cada orden lleva un identificador. Repetirla tras un corte no la ejecuta dos
+  veces.
+
+### Con el PC apagado
+
+Las sesiones pertenecen al host, así que un turno empezado sigue sin el PC, y al
+volver se sincroniza. Un mensaje escrito sin conexión espera en este PC y se
+entrega una sola vez. Si el host se reinicia a mitad de un turno, ese turno se
+marca como interrumpido; no se repite solo.
+
+### Qué puede usar un Bot en una máquina
+
+| | |
+| --- | --- |
+| En la máquina | Shell, archivos, Git, procesos, web, navegador (con Chrome, Edge, Brave o Chromium) y Computer Use con los dos permisos. |
+| En este PC, por el puente | Acciones de la app con las mismas reglas que el Bot tiene aquí, preguntas, tarjetas, To-dos, artefactos, correo e integraciones. Necesitan la app abierta y conectada; sin ella el Bot recibe un error claro y sigue con lo demás. |
+| No disponible | Vault, sandboxes en la nube, generación de imágenes, el escritorio Docker del Bot y este PC. |
+
+Cambiar **Runs on** conserva la identidad, el alma, la memoria y los hábitos.
+Las conversaciones se quedan donde ocurrieron y vuelven si el Bot regresa; al
+continuar un hilo en otro sitio recibe un resumen de lo anterior.
+
+### Límites conocidos
+
+- Los hábitos, *heartbeats* y automatizaciones se programan en este PC: con la
+  app cerrada no empieza ninguno nuevo. Uno que ya corría termina en la máquina,
+  aunque aquí conste como interrumpido.
+- Con la máquina sin conexión no se ve su conversación guardada.
+- Si dejas una máquina sin conexión cuyo chat no se había abierto en esta
+  sesión, el Bot llega al nuevo sitio sin resumen.
+- Al agotar el límite de uso de un agente, el mensaje falla; no se reanuda solo.
+- El panel **Work** de un Bot no muestra documentos de chats remotos.
+- Computer Use en Linux no se ofrece por esta vía. Para eso está el
+  [escritorio Docker del Bot](BOT_DESKTOPS.md).
+- La máquina remota no puede ser Windows.
+
+### Datos y servicio en la máquina
+
+Todo está en `~/.native-code-host` (carpeta 0700, archivos 0600): `host.db`,
+`attachments/`, `host.log`, `runtime/<versión>/` y `bin/native-code-host`, que
+apunta a la versión activa.
+
+- **macOS**: agente `~/Library/LaunchAgents/ai.esagra.native-code-host.plist`.
+- **Linux**: `~/.config/systemd/user/native-code-host.service` con
+  `loginctl enable-linger`. Si no se puede activar, la app lo avisa y muestra la
+  orden que hay que ejecutar.
+
+Si existía el host heredado (`~/.monocode-host`), la instalación detiene su
+servicio y el nuevo añade sus proyectos la primera vez. Las conversaciones
+antiguas se quedan en sus archivos: esa carpeta no se toca ni se borra.
+
+```text
+native-code-host pair [--name NOMBRE] [--json]
+native-code-host connection-info
+native-code-host service install|status|restart|uninstall
+native-code-host devices [revoke ID]
+native-code-host allow|deny bots|computer
+native-code-host audit [N]
+native-code-host --version
+```
+
+### Compilar y probar sin una release
+
+`scripts/package-host.sh` compila y empaqueta en un Mac o un Linux; con
+`--arch arm64` o `--arch x64` un Mac compila para la otra arquitectura. En
+Windows, el paquete de Linux se puede hacer en un contenedor. Para que la app lo
+instale en vez de descargarlo, ábrela con la carpeta de los paquetes:
+
+```powershell
+$env:NATIVE_CODE_HOST_PACKAGE_DIR = 'C:\ruta\a\dist\host'
+```
+
+El paquete viaja entonces por la propia conexión SSH y se comprueba igual. Las
+pruebas del host son `cargo test --manifest-path crates/native-code-gpui/Cargo.toml
+-p native-code-host`; `scripts/test-host-ssh.sh` añade máquinas Linux reales por
+SSH en contenedores (con systemd, con systemd sin servicios de usuario y sin
+systemd).
 
 ## 2. Enlace móvil (`crates/mobile-link`)
 
@@ -128,22 +270,56 @@ En cualquiera de las dos:
 4. Revisar la seguridad del protocolo y del almacenamiento de claves con una
    pasada específica y actualizar esta guía.
 
-## 3. Seguridad y datos
+## 3. Seguridad
 
-- No guardes claves privadas, códigos de emparejamiento ni credenciales de
-  firma en el repositorio. Respeta [`SECURITY.md`](../SECURITY.md).
-- Las builds locales de escritorio no activan el *updater* ni servicios de
-  Native Code; las conexiones remotas y el host descargan código de terceros si
-  se usan hoy (URL heredada del upstream), por lo que **no deben considerarse
-  listas para producción** hasta completar F4.
-- Los nombres de archivos y rutas de datos remotos (`remote-machines.json`,
-  `~/.monocode-host`, etc.) son heredados; su renombrado y migración se
-  abordarán en F4.
+- **SSH**: se usa el `ssh` del sistema con verificación de la clave del equipo
+  siempre activa. No se reenvían ni el agente SSH ni X11. Las contraseñas se
+  piden en la app y no se guardan.
+- **Instalación**: solo desde los releases de `eSagraAI/native-code` por HTTPS.
+  Antes de ejecutar nada se comprueban el SHA-256 y la versión. El SHA-256 viaja
+  en la misma release: protege de descargas dañadas, no de una cuenta de GitHub
+  comprometida.
+- **Host**: escucha solo en `127.0.0.1` y rechaza peticiones de páginas web. Los
+  códigos de emparejamiento valen una vez, caducan a los 10 minutos y tienen
+  límite de intentos. Guarda solo el SHA-256 de códigos y tokens.
+- **Este PC**: el token de cada máquina está en `remote-machines.json`, en la
+  carpeta de datos privada de la app. No aparece en listados, registros ni
+  copias visibles.
+- **Bots**: hacen falta el permiso de la máquina y el del Bot. Los agentes corren
+  con tu usuario de allí y no están aislados del resto de tu cuenta: los
+  permisos limitan las herramientas que ofrece Native Code, no lo que un shell
+  puede leer. Usa una cuenta aparte del sistema si quieres esa barrera.
+- **Registro**: `native-code-host audit` muestra emparejamientos, revocaciones,
+  cambios de permisos y cada uso de Computer Use, sin el contenido.
+- Lo que llega de una máquina remota se trata como no fiable: sus respuestas se
+  validan y nunca amplían los permisos de un Bot.
 
-## 4. Referencias
+## 4. Lista de comprobación en tu MacBook
 
-- [`ROADMAP.md`](ROADMAP.md) — F4 y criterios de aceptación.
+- [ ] Sesión remota activada y `ssh usuario@mac` funciona desde Windows.
+- [ ] **Add machine → Connect over SSH**: la huella coincide con la del Mac y la
+      máquina queda en **Connected** con su versión de macOS.
+- [ ] En los detalles aparecen los agentes instalados e iniciados en el Mac.
+- [ ] **Disconnect** y **Reconnect**. Reinicia el Mac, inicia sesión y comprueba
+      que vuelve sin reinstalar nada.
+- [ ] Permite Bots, crea uno con **Runs on: tu Mac** y pídele `uname -a`, crear
+      un archivo y un `git status` en un proyecto asignado.
+- [ ] Encárgale algo de varios minutos, cierra Native Code, vuelve a abrirlo:
+      debe estar el resultado, una sola vez.
+- [ ] Pídele un To-do y una pregunta: aparecen en Windows.
+- [ ] Con Chrome en el Mac, pídele el título de una web.
+- [ ] Activa Computer Use, instala el driver, concede Accesibilidad y Grabación
+      de pantalla y pídele que use Calculadora.
+- [ ] Desactiva Computer Use: el Bot deja de poder usar la pantalla.
+- [ ] Devuelve el Bot a **This computer** y otra vez al Mac: sus chats siguen.
+- [ ] **Remove → Revoke and remove**, y `native-code-host devices` en el Mac ya no
+      muestra este PC.
+
+## 5. Referencias
+
+- [`adr/0008-host-propio-para-maquinas-remotas.md`](adr/0008-host-propio-para-maquinas-remotas.md)
+- [`BOTS.md`](BOTS.md) y [`COMPUTER_USE.md`](COMPUTER_USE.md)
+- [`RELEASES.md`](RELEASES.md) — paquetes del host en cada release.
+- [`ROADMAP.md`](ROADMAP.md) — F4 y lo que queda del enlace móvil.
 - [`ATTRIBUTION.md`](ATTRIBUTION.md) — procedencia y componentes excluidos.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — ubicación de los módulos.
-- [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md) —
-  qué está probado y qué no.
+- [`VERIFICATION.md`](VERIFICATION.md) — qué está probado y qué no.

@@ -1,7 +1,7 @@
 # Releases, instalador y actualizaciones (Windows)
 
 Guía del proceso propio de Native Code para empaquetar, firmar, publicar y
-actualizar la aplicación en Windows 10/11 x64 **sin GitHub Actions, sin Tauri y
+actualizar la aplicación en Windows 10/11 x64 **en local, sin Tauri y
 sin reutilizar el feed ni las claves del proyecto original**. Las builds
 locales de desarrollo quedan sin firma Authenticode y sin updater activo salvo
 que se configuren las variables indicadas.
@@ -43,6 +43,7 @@ El proceso local (`npm run release`) genera en `dist/v<versión>/`:
 | `NativeCode_<versión>_x64-setup.exe` | Instalador NSIS por usuario. |
 | `SHA256SUMS.txt` | SHA-256 de portable e instalador en formato `sha256sum` (`<hex>  <archivo>`). |
 | `latest.json` | Feed de actualizaciones JSON firmado (ver abajo). |
+| `native-code-host-{darwin,linux}-{x64,arm64}.tar.gz` y su `.sha256` | Native Code Host: lo que la app instala en un Mac o Linux al añadirlo. |
 | `RELEASE_NOTES.md` | Notas de la release para `gh release create --notes-file`. |
 
 Metadatos del ejecutable: `crates/native-code-gpui/build.rs` incrusta
@@ -214,7 +215,7 @@ reinstalar la nueva release.
 - **Configuración y CHANGELOG:** se conservan las claves `native-code.*` y el
   parser de `CHANGELOG.md`; no hay preferencias nuevas obligatorias.
 
-## Publicar una release (local, sin Actions)
+## Publicar una release (local)
 
 Requisitos: Windows 10/11 x64, Rust MSVC, Node 22+, `gh` autenticado, `makensis`
 en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
@@ -240,7 +241,9 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    `SHA256SUMS.txt`, `latest.json` y `RELEASE_NOTES.md`, y verifica el feed y el
    instalador con `cargo run … --example verify_native_update` (el mismo
    verificador Rust del cliente).
-5. Commit y push de los cambios de versión/CHANGELOG. Publica con:
+5. Commit y push de los cambios de versión/CHANGELOG. El push a `main` lanza el
+   workflow `host.yml`, que compila, prueba y empaqueta el host en macOS y Linux.
+   Espera a que termine bien (`gh run watch`) y publica con:
 
    ```powershell
    $env:NATIVE_CODE_UPDATE_SIGNING_KEY = "$env:USERPROFILE\.native-code\update-key.json"
@@ -250,7 +253,11 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    Sin `--dry-run` el script exige la clave privada, comprueba que el árbol
    esté limpio y el tag no exista, y ejecuta `gh release create vX.Y.Z` con el
    portable, el instalador, `SHA256SUMS.txt`, `latest.json`, las notas y
-   `--target <commit actual> --latest`. No usa workflows ni GitHub Actions.
+   `--target <commit actual> --latest`. Antes de compilar descarga los cuatro
+   paquetes del host de la ejecución de `host.yml` para ese mismo commit y
+   comprueba su SHA-256; si falta alguno se detiene, porque añadir una máquina
+   desde esa versión fallaría. Con `--host-packages <carpeta>` usa paquetes
+   hechos con `scripts/package-host.sh`.
 6. Comprueba la release publicada: assets descargables, SHA-256 de
    `SHA256SUMS.txt`, feed en `releases/latest/download/latest.json` y una
    instalación/actualización real desde la versión anterior.

@@ -5,6 +5,7 @@ use native_code_core::bot::Proactivity;
 use native_code_core::store::Store;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
+mod machine;
 mod workplace;
 
 struct Setup {

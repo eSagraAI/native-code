@@ -14,12 +14,14 @@ integración.
 - **Escritorio nativo**: la interfaz es GPUI y el motor es Rust. No se
   reintroduce webview, React, Tauri ni Node en el tiempo de ejecución del
   escritorio.
-- **Sin GitHub Actions**: las _Actions_ están desactivadas. La verificación es
-  local (`npm run check`) y, opcionalmente, el hook `pre-push`. No se añaden
-  workflows ni archivos en `.github/workflows/`.
+- **CI local**: la verificación es `npm run check` y, opcionalmente, el hook
+  `pre-push`. El único workflow es `.github/workflows/host.yml`, porque el host
+  de macOS y Linux no se puede compilar en Windows
+  ([ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)). No se añaden
+  otros.
 - **Raíz sin dependencias npm**: `package.json` en la raíz solo contiene scripts
-  Node.js con módulos integrados. Los componentes heredados sin adaptar (app
-  móvil y host remoto) quedan fuera de este repositorio hasta F4.
+  Node.js con módulos integrados. La app móvil heredada queda fuera de
+  este repositorio hasta que se adapte (F4).
 - **Cambios pequeños y verificables**: mejor varios PRs pequeños que uno grande
   que mezcle fases.
 

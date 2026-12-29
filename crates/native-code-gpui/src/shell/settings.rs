@@ -1007,31 +1007,9 @@ mod tests {
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
-        for (section, selector) in Section::ALL.into_iter().zip([
-            "settings-nav-general",
-            "settings-nav-appearance",
-            "settings-nav-keybindings",
-            "settings-nav-providers",
-            "settings-nav-chat",
-            "settings-nav-instructions",
-            "settings-nav-skills",
-            "settings-nav-mcp",
-            "settings-nav-images",
-            "settings-nav-bots",
-            "settings-nav-bot-desktops",
-            "settings-nav-computer-use",
-            "settings-nav-sandbox",
-            "settings-nav-inbox",
-            "settings-nav-email",
-            "settings-nav-webhooks",
-            "settings-nav-worktrees",
-            "settings-nav-archive",
-            "settings-nav-connections",
-            "settings-nav-usage",
-            "settings-nav-vault",
-            "settings-nav-backup",
-            "settings-nav-diagnostics",
-        ]) {
+        for section in Section::ALL {
+            let selector: &'static str =
+                Box::leak(format!("settings-nav-{}", section.id()).into_boxed_str());
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), Default::default());
             visual.run_until_parked();

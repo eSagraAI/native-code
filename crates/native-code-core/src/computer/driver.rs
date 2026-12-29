@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::LazyLock,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -19,17 +19,82 @@ pub const PINNED_VERSION: &str = "0.87.0";
 pub const LEGACY_MCP_SINCE: &str = "0.82.0";
 pub const MIN_VERSION: &str = "0.76.0";
 pub const RELEASE_TAG: &str = "cua-driver-rs-v0.87.0";
-pub const RELEASE_ZIP_URL: &str =
-    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-binary.zip";
-/// SHA-256 published in the release's checksums.txt for
-/// cua-driver-rs-0.87.0-windows-x86_64-binary.zip (27 014 034 bytes).
-pub const RELEASE_ZIP_SHA256: &str =
-    "5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78";
+/// The part of a release this computer installs.
+pub struct Release {
+    pub archive: &'static str,
+    /// As published in the release's checksums.txt.
+    pub sha256: &'static str,
+}
+
 /// SHA-256 reported by `cua-driver doctor --json` for the extracted
-/// cua-driver.exe of that archive (build 58fd2cf726de).
+/// cua-driver.exe of the Windows x64 archive (build 58fd2cf726de).
 pub const RELEASE_EXE_SHA256: &str =
     "4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57";
-pub const INSTALL_COMMAND: &str = "irm https://cua.ai/driver/install.ps1 | iex";
+/// macOS needs the archives with the signed app: privacy permissions belong
+/// to that app, so they outlive updates of whatever starts it.
+const RELEASES: &[(&str, &str, Release)] = &[
+    (
+        "windows",
+        "x86_64",
+        Release {
+            archive: "cua-driver-rs-0.87.0-windows-x86_64-binary.zip",
+            sha256: "5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78",
+        },
+    ),
+    (
+        "macos",
+        "x86_64",
+        Release {
+            archive: "cua-driver-rs-0.87.0-darwin-x86_64.tar.gz",
+            sha256: "d12c57f66c490ba14af30404c09e4d3b79ba720460600eecf5f55cbb6729266e",
+        },
+    ),
+    (
+        "macos",
+        "aarch64",
+        Release {
+            archive: "cua-driver-rs-0.87.0-darwin-arm64.tar.gz",
+            sha256: "41ecbd3418a905c92624c11514ace06728181fbd5d5fde3b46d3e68d311a435a",
+        },
+    ),
+    (
+        "linux",
+        "x86_64",
+        Release {
+            archive: "cua-driver-rs-0.87.0-linux-x86_64-binary.tar.gz",
+            sha256: "80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131",
+        },
+    ),
+    (
+        "linux",
+        "aarch64",
+        Release {
+            archive: "cua-driver-rs-0.87.0-linux-arm64-binary.tar.gz",
+            sha256: "3891e5b76ecb86f8247401942aecf3a82b31945206a0191abf8e8754fc104003",
+        },
+    ),
+];
+
+/// What to install on this computer, when Cua publishes a driver for it.
+pub fn release() -> Option<&'static Release> {
+    RELEASES
+        .iter()
+        .find(|(os, arch, _)| *os == std::env::consts::OS && *arch == std::env::consts::ARCH)
+        .map(|(_, _, release)| release)
+}
+
+fn release_url(release: &Release) -> String {
+    format!(
+        "https://github.com/trycua/cua/releases/download/{RELEASE_TAG}/{}",
+        release.archive
+    )
+}
+
+pub const INSTALL_COMMAND: &str = if cfg!(windows) {
+    "irm https://cua.ai/driver/install.ps1 | iex"
+} else {
+    "curl -fsSL https://cua.ai/driver/install.sh | bash"
+};
 pub const DOCS_URL: &str = "https://cua.ai/docs/cua-driver";
 const MAX_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_TOOL_OUTPUT: usize = 512 * 1024;
@@ -95,11 +160,31 @@ pub fn managed_driver_dir(root: &Path) -> PathBuf {
 }
 
 pub fn managed_driver_path(root: &Path) -> PathBuf {
-    managed_driver_dir(root).join(driver_file_name())
+    executable_in(&managed_driver_dir(root))
 }
 
+/// The driver inside an unpacked release.
+fn executable_in(directory: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        directory.join(MAC_EXECUTABLE)
+    } else {
+        directory.join(driver_file_name())
+    }
+}
+
+const MAC_EXECUTABLE: &str = "CuaDriver.app/Contents/MacOS/cua-driver";
+
 pub fn platform_supported() -> bool {
-    cfg!(target_os = "windows")
+    release().is_some()
+}
+
+/// How agents and people know this operating system.
+pub fn platform_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => "Windows",
+    }
 }
 
 fn path_lookup() -> Option<PathBuf> {
@@ -112,37 +197,24 @@ fn path_lookup() -> Option<PathBuf> {
 }
 
 fn system_install_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = PathBuf::from(local);
-            paths.push(
-                local
-                    .join("Programs")
-                    .join("Cua")
-                    .join("cua-driver")
-                    .join("bin")
-                    .join("cua-driver.exe"),
-            );
-            paths.push(
-                local
-                    .join("Programs")
-                    .join("trycua")
-                    .join("cua-driver-rs")
-                    .join("bin")
-                    .join("cua-driver.exe"),
-            );
-            paths.push(
-                local
-                    .join("Programs")
-                    .join("Cua")
-                    .join("cua-driver")
-                    .join("cua-driver.exe"),
-            );
-        }
+    if cfg!(target_os = "macos") {
+        return vec![Path::new("/Applications").join(MAC_EXECUTABLE)];
     }
-    paths
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let programs = PathBuf::from(local).join("Programs");
+    [
+        r"Cua\cua-driver\bin\cua-driver.exe",
+        r"trycua\cua-driver-rs\bin\cua-driver.exe",
+        r"Cua\cua-driver\cua-driver.exe",
+    ]
+    .iter()
+    .map(|path| programs.join(path))
+    .collect()
 }
 
 /// Finds the Cua Driver executable in priority order: explicit environment
@@ -650,15 +722,12 @@ pub fn driver_environment(mode: &str, manifest: Option<&Path>) -> Vec<(String, S
 /// Downloads the pinned Cua Driver release, verifies the archive and binary
 /// checksums, extracts it and replaces Native Code's managed copy.
 pub fn install_pinned(root: &Path) -> Result<PathBuf, String> {
-    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        return Err(
-            "Automatic installation is available on Windows x64. Use the official installer from https://cua.ai/docs/cua-driver on this platform."
-                .into(),
-        );
-    }
+    let release = release().ok_or(
+        "Cua Driver has no release for this computer. Computer Use is not available here.",
+    )?;
     fs::create_dir_all(root).map_err(|e| format!("Cannot create {}: {e}", root.display()))?;
     let nonce = format!("{}-{:x}", std::process::id(), rand::random::<u64>());
-    let archive = root.join(format!("cua-driver-{PINNED_VERSION}-{nonce}.zip"));
+    let archive = root.join(format!("cua-driver-{nonce}-{}", release.archive));
     let staging = root.join(format!("driver-staging-{nonce}"));
     let cleanup = |paths: &[&Path]| {
         for path in paths {
@@ -670,15 +739,15 @@ pub fn install_pinned(root: &Path) -> Result<PathBuf, String> {
         }
     };
     let result = (|| -> Result<PathBuf, String> {
-        download_verified(&archive)?;
+        download_verified(release, &archive)?;
         fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-        extract_zip(&archive, &staging)?;
-        let extracted = staging.join(driver_file_name());
+        extract(&archive, &staging)?;
+        let extracted = executable_in(&staging);
         if !extracted.is_file() {
-            return Err("The downloaded archive did not contain cua-driver.exe.".into());
+            return Err("The downloaded archive did not contain Cua Driver.".into());
         }
         let digest = sha256_file(&extracted)?;
-        if !digest.eq_ignore_ascii_case(RELEASE_EXE_SHA256) {
+        if cfg!(windows) && !digest.eq_ignore_ascii_case(RELEASE_EXE_SHA256) {
             return Err(format!(
                 "cua-driver.exe checksum mismatch: expected {RELEASE_EXE_SHA256}, got {digest}. Installation aborted."
             ));
@@ -708,13 +777,13 @@ pub fn install_pinned(root: &Path) -> Result<PathBuf, String> {
     result
 }
 
-fn download_verified(destination: &Path) -> Result<(), String> {
+fn download_verified(release: &Release, destination: &Path) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
         .build();
     let response = agent
-        .get(RELEASE_ZIP_URL)
+        .get(&release_url(release))
         .set("User-Agent", "NativeCode-ComputerUse")
         .set("Accept-Encoding", "identity")
         .call()
@@ -758,15 +827,18 @@ fn download_verified(destination: &Path) -> Result<(), String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if !digest.eq_ignore_ascii_case(RELEASE_ZIP_SHA256) {
+    if !digest.eq_ignore_ascii_case(release.sha256) {
         return Err(format!(
-            "Cua Driver archive checksum mismatch: expected {RELEASE_ZIP_SHA256}, got {digest}. Installation aborted."
+            "Cua Driver archive checksum mismatch: expected {}, got {digest}. Installation aborted.",
+            release.sha256
         ));
     }
     Ok(())
 }
 
-fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
+#[cfg(windows)]
+fn extraction(archive: &Path, destination: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut command = Command::new("powershell.exe");
     command
         .args([
@@ -779,20 +851,31 @@ fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
         ])
         .env("NC_CUA_ZIP", archive)
         .env("NC_CUA_DEST", destination)
+        .creation_flags(0x0800_0000);
+    command
+}
+
+/// The macOS archives keep everything inside one folder; the others do not.
+#[cfg(not(windows))]
+fn extraction(archive: &Path, destination: &Path) -> Command {
+    let mut command = Command::new("tar");
+    command.arg("-xzf").arg(archive).arg("-C").arg(destination);
+    if cfg!(target_os = "macos") {
+        command.arg("--strip-components=1");
+    }
+    command
+}
+
+fn extract(archive: &Path, destination: &Path) -> Result<(), String> {
+    let output = extraction(archive, destination)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command
+        .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("Cannot run PowerShell to extract Cua Driver: {e}"))?;
+        .map_err(|e| format!("Cannot unpack Cua Driver: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "Cannot extract Cua Driver archive: {}",
+            "Cannot unpack Cua Driver: {}",
             String::from_utf8_lossy(&output.stderr)
                 .trim()
                 .chars()
@@ -801,6 +884,96 @@ fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The driver as macOS needs it: a process of the signed app, answerable for
+/// itself, that MCP clients reach through a private socket. Its privacy
+/// permissions are the app's own and not those of whoever started it.
+pub struct Daemon {
+    program: PathBuf,
+    socket: PathBuf,
+    child: Child,
+}
+
+impl Daemon {
+    /// With `ask`, the app shows its own window to request what is missing.
+    pub fn start(
+        program: &Path,
+        environment: &[(String, String)],
+        ask: bool,
+    ) -> Result<Self, String> {
+        let owner = Sha256::digest(program.as_os_str().as_encoded_bytes());
+        let socket = std::env::temp_dir().join(format!(
+            "native-code-cua-{:02x}{:02x}{:02x}{:02x}.sock",
+            owner[0], owner[1], owner[2], owner[3]
+        ));
+        stop_daemon(program, &socket);
+        let mut command = Command::new(program);
+        command.args(["serve", "--no-automation-prompts", "--socket"]);
+        command.arg(&socket);
+        if !ask {
+            command.arg("--no-permissions-gate");
+        }
+        super::mcp::clear_inherited_authority(&mut command);
+        for (key, value) in environment {
+            command.env(key, value);
+        }
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Cannot start Cua Driver ({}): {e}", program.display()))?;
+        let mut daemon = Self {
+            program: program.to_owned(),
+            socket,
+            child,
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !daemon.answers() {
+            if let Ok(Some(status)) = daemon.child.try_wait() {
+                return Err(format!("Cua Driver stopped while starting ({status})."));
+            }
+            if Instant::now() >= deadline {
+                return Err("Cua Driver did not start in time.".into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(daemon)
+    }
+
+    fn answers(&self) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::net::UnixStream::connect(&self.socket).is_ok();
+        #[cfg(not(unix))]
+        false
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        stop_daemon(&self.program, &self.socket);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The app answers for itself, so it also outlives a killed parent: the
+/// socket is what finds it again.
+fn stop_daemon(program: &Path, socket: &Path) {
+    if socket.exists() {
+        let _ = run_command(
+            program,
+            &["stop", "--socket", &socket.to_string_lossy()],
+            &[],
+            Duration::from_secs(5),
+        );
+        let _ = fs::remove_file(socket);
+    }
 }
 
 #[cfg(test)]
@@ -832,14 +1005,20 @@ mod tests {
             format!("cua-driver-rs-v{PINNED_VERSION}"),
             "release tag must follow the pinned version"
         );
-        assert!(
-            RELEASE_ZIP_URL.contains(RELEASE_TAG)
-                && RELEASE_ZIP_URL.ends_with(&format!(
-                    "/cua-driver-rs-{PINNED_VERSION}-windows-x86_64-binary.zip"
-                )),
-            "unexpected pinned release URL: {RELEASE_ZIP_URL}"
-        );
-        for digest in [RELEASE_ZIP_SHA256, RELEASE_EXE_SHA256] {
+        for (os, arch, release) in RELEASES {
+            assert!(
+                release
+                    .archive
+                    .starts_with(&format!("cua-driver-rs-{PINNED_VERSION}-")),
+                "unexpected archive for {os} {arch}: {}",
+                release.archive
+            );
+        }
+        for digest in RELEASES
+            .iter()
+            .map(|(_, _, release)| release.sha256)
+            .chain([RELEASE_EXE_SHA256])
+        {
             assert_eq!(digest.len(), 64);
             assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
         }
@@ -988,19 +1167,19 @@ mod tests {
     #[test]
     #[ignore = "downloads the pinned release from GitHub"]
     fn real_install_pinned_downloads_verifies_and_installs_the_release() {
-        if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            return;
-        }
         let root = tempfile::tempdir().unwrap();
         let path = install_pinned(root.path()).unwrap();
         assert_eq!(path, managed_driver_path(root.path()));
         assert_eq!(
-            sha256_file(&path).unwrap().to_lowercase(),
-            RELEASE_EXE_SHA256
-        );
-        assert_eq!(
             driver_version(&path).unwrap(),
             Version::parse(PINNED_VERSION).unwrap()
+        );
+        if !cfg!(windows) {
+            return;
+        }
+        assert_eq!(
+            sha256_file(&path).unwrap().to_lowercase(),
+            RELEASE_EXE_SHA256
         );
         // 0.87.0 ships extra helper files beside the executable; all kept.
         let dir = managed_driver_dir(root.path());
@@ -1032,7 +1211,9 @@ mod tests {
         let archive = root.path().join("bad.zip");
         fs::write(&archive, b"not the pinned archive").unwrap();
         let digest = sha256_file(&archive).unwrap();
-        assert_ne!(digest, RELEASE_ZIP_SHA256);
+        assert!(RELEASES
+            .iter()
+            .all(|(_, _, release)| release.sha256 != digest));
         assert_eq!(digest.len(), 64);
     }
 }

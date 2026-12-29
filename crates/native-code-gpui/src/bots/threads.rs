@@ -441,7 +441,13 @@ impl Bots {
         let store = self.store.clone();
         cx.background_executor()
             .spawn(async move {
-                if let Ok(db) = locked(&store) {
+                let remote = locked(&store)
+                    .and_then(|db| db.remote_session(session))
+                    .ok()
+                    .flatten();
+                if let Some(remote) = remote {
+                    let _ = remote.tell("sessions.update", json!({"title":title}));
+                } else if let Ok(db) = locked(&store) {
                     let _ = db.title(session, &title);
                 }
             })

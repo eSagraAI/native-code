@@ -192,28 +192,34 @@ impl Bots {
             place == Workplace::Host || (place == Workplace::Automatic && bot.workplace.allow_host);
         if place == Workplace::Automatic {
             card = card.child(self.permission(
-                bot,
                 "bot-allow-host",
                 (
                     "Use this PC when no desktop is available",
                     "Only as a last resort, through Computer Use and in the background.",
                 ),
                 bot.workplace.allow_host,
-                |workplace, on| workplace.allow_host = on,
-                cx,
+                {
+                    let (id, on) = (bot.id.clone(), bot.workplace.allow_host);
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_workplace(&id, |workplace| workplace.allow_host = !on, cx);
+                    })
+                },
             ));
         }
         if host_choice {
             card = card.child(self.permission(
-                bot,
                 "bot-host-unattended",
                 (
                     "Also when nobody is there",
                     "Heartbeats, habits, automations, webhooks and other Bots could then use your apps and open windows.",
                 ),
                 bot.workplace.host_unattended,
-                |workplace, on| workplace.host_unattended = on,
-                cx,
+                {
+                    let (id, on) = (bot.id.clone(), bot.workplace.host_unattended);
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_workplace(&id, |workplace| workplace.host_unattended = !on, cx);
+                    })
+                },
             ));
         }
         if !inherited {
@@ -234,16 +240,13 @@ impl Bots {
         card.into_any_element()
     }
 
-    fn permission(
+    pub(super) fn permission(
         &self,
-        bot: &Bot,
         id: &'static str,
         (label, description): (&'static str, &'static str),
         on: bool,
-        change: fn(&mut BotWorkplace, bool),
-        cx: &mut Context<Self>,
+        toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let bot = bot.id.clone();
         div()
             .px_1()
             .flex()
@@ -298,9 +301,7 @@ impl Bots {
                                 gpui::white()
                             }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_workplace(&bot, |workplace| change(workplace, !on), cx);
-                    })),
+                    .on_click(toggle),
             )
             .into_any_element()
     }
@@ -451,13 +452,22 @@ impl Bots {
     }
 
     fn open_desktop_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_settings(crate::settings::Section::Desktops, window, cx);
+    }
+
+    pub(super) fn open_app_settings(
+        &mut self,
+        section: crate::settings::Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings = None;
         cx.notify();
         let owner = self.owner.clone();
         // The shell is the caller further up; it opens Settings afterwards.
         window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |shell, cx| {
-                shell.open_settings(crate::settings::Section::Desktops, window, cx);
+                shell.open_settings(section, window, cx);
             });
         });
     }
@@ -537,7 +547,7 @@ impl Bots {
     }
 
     /// Opens the settings already scrolled to the choice.
-    fn show_workplace(&mut self) {
+    pub(super) fn show_workplace(&mut self) {
         self.settings_scroll = gpui::ScrollHandle::new();
         self.settings_to_workplace = true;
     }

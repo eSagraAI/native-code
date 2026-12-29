@@ -49,6 +49,7 @@
 | --- | --- |
 | `crates/native-code-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
 | `crates/native-code-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
+| `crates/native-code-host/` | Host de máquinas remotas (macOS y Linux): sesiones, agentes y Bots que corren allí. Reutiliza `native-code-core`. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y el [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md). |
 | `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `native-code-core`. |
 | `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
@@ -113,8 +114,8 @@
 - **Releases:** `scripts/release-native.mjs` (`npm run release`) compila
   release con la clave pública, empaqueta, firma, calcula `SHA256SUMS.txt`,
   escribe `latest.json`, verifica con el ejemplo Rust `verify_native_update` y
-  publica con `gh release create` (`--dry-run` omite solo la publicación). No
-  usa GitHub Actions.
+  publica con `gh release create` (`--dry-run` omite solo la publicación). Los
+  paquetes del host remoto los compila `.github/workflows/host.yml`.
 
 ## Motores personalizados y transporte OpenAI-compatible
 
@@ -1831,11 +1832,8 @@ entidad `Bots`.
 
 - El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique
   el port de macOS (F6); el bundle actual usa el `icon.icns` propio.
-- El aprovisionamiento SSH del host remoto (`crates/native-code-core/src/remote/ssh.rs`)
-  descarga paquetes del host desde los releases del proyecto original. El host
-  remoto heredado (`host/`) y la app móvil (`mobile/`) no forman parte de este
-  repositorio público (excluidos en `.gitignore`); la función remota queda
-  pendiente de adaptarlos o reescribirlos en Rust (F4).
+- La app móvil heredada (`mobile/`) no forma parte de este repositorio público
+  (excluida en `.gitignore`) y queda pendiente de adaptar (F4).
 - Los identificadores heredados permitidos tras F0 están acotados en la
   allowlist del [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
 - Los bundles del editor y de ajustes se regeneran desde el proyecto Node

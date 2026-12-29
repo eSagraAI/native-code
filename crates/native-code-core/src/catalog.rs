@@ -99,6 +99,58 @@ pub fn remote_models(cwd: &str, provider: &str) -> Result<Vec<Model>, String> {
         .ok_or_else(|| format!("{} returned an empty model catalog", kind.label()))
 }
 
+/// A host's `models.list` rows for one provider, read back by
+/// [`remote_catalog`].
+pub fn wire_models(kind: Kind, models: &[Model]) -> Value {
+    let toggle = |id: &str| json!({"id":id,"kind":"toggle","value":"false","options":[]});
+    models
+        .iter()
+        .map(|model| {
+            let mut settings = Vec::new();
+            if !model.efforts.is_empty() {
+                settings.push(json!({
+                    "id": if kind == Kind::Codex { "reasoningEffort" } else { "effort" },
+                    "kind": "select",
+                    "value": model.default_effort,
+                    "options": model.efforts.iter().map(|value| json!({"value":value,"label":value})).collect::<Vec<_>>(),
+                }));
+            }
+            if !model.tiers.is_empty() {
+                settings.push(json!({
+                    "id": "serviceTier",
+                    "kind": "select",
+                    "value": "default",
+                    "options": model.tiers.iter().map(|(value, label)| json!({"value":value,"label":label})).collect::<Vec<_>>(),
+                }));
+            }
+            if model.fast {
+                settings.push(toggle("fast"));
+            }
+            if model.thinking {
+                settings.push(toggle("thinking"));
+            }
+            for control in &model.controls {
+                settings.push(json!({
+                    "id": control.id,
+                    "label": control.name,
+                    "kind": "select",
+                    "value": control.current,
+                    "options": control.choices.iter().map(|(value, label)| json!({"value":value,"label":label})).collect::<Vec<_>>(),
+                }));
+            }
+            json!({
+                "id": format!("{}:{}", kind.id(), model.id),
+                "nativeId": model.id,
+                "harness": kind.id(),
+                "name": model.name,
+                "isDefault": model.default,
+                "settings": settings,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
 fn remote_catalog_response(value: &Value, providers: Vec<Kind>) -> Result<RemoteCatalog, String> {
     if !value["models"].is_object() || !value["errors"].is_object() {
         return Err("Invalid remote model catalog".into());

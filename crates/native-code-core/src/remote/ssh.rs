@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -17,6 +18,24 @@ pub struct SshTarget {
     pub target: String,
     pub port: Option<u16>,
     pub remote_port: u16,
+    /// A private key to use instead of the agent and `~/.ssh/config`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<PathBuf>,
+}
+
+pub fn validate_identity(path: &str) -> Result<Option<PathBuf>, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let path = crate::scm::expand_home(Path::new(path));
+    if !path.is_absolute() || !path.is_file() {
+        return Err("Choose an existing private key file, or leave it empty.".into());
+    }
+    if path.extension().is_some_and(|extension| extension == "pub") {
+        return Err("That is the public half of the key. Choose the file without .pub.".into());
+    }
+    Ok(Some(path))
 }
 
 pub fn validate_target(target: &str, port: Option<u16>) -> Result<String, String> {
@@ -59,6 +78,11 @@ pub struct JobView {
 struct JobData {
     view: JobView,
     answer: Option<String>,
+    /// How many times this setup has started SSH.
+    runs: u32,
+    /// Answers given during this setup, and the run that last used each.
+    /// Adding one machine opens several connections in a row.
+    given: HashMap<String, (u32, String)>,
 }
 pub struct Job {
     inner: Mutex<JobData>,
@@ -77,6 +101,8 @@ impl Job {
                     machine: None,
                 },
                 answer: None,
+                runs: 0,
+                given: HashMap::new(),
             }),
             cancelled: AtomicBool::new(false),
         })
@@ -97,6 +123,7 @@ impl Job {
         inner.view.done = true;
         inner.view.prompt = None;
         inner.answer = None;
+        inner.given.clear();
         match result {
             Ok(machine) => {
                 inner.view.message = "Connected".into();
@@ -132,10 +159,19 @@ impl Job {
         let deadline = Instant::now() + Duration::from_secs(120);
         {
             let mut inner = self.inner.lock().unwrap();
+            let run = inner.runs;
+            // The same run asking again means that SSH refused the answer.
+            if let Some((used, answer)) = inner.given.get_mut(&message) {
+                if *used < run {
+                    *used = run;
+                    return Some(answer.clone());
+                }
+            }
+            inner.given.remove(&message);
             inner.answer = None;
             inner.view.prompt = Some(Prompt {
                 id: uuid::Uuid::new_v4().to_string(),
-                message,
+                message: message.clone(),
                 confirm,
             });
         }
@@ -151,11 +187,18 @@ impl Job {
             }
             if let Some(answer) = inner.answer.take() {
                 inner.view.prompt = None;
+                if !confirm {
+                    let run = inner.runs;
+                    inner.given.insert(message, (run, answer.clone()));
+                }
                 return Some(answer);
             }
             drop(inner);
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+    fn starts_ssh(&self) {
+        self.inner.lock().unwrap().runs += 1;
     }
     pub fn askpass(self: &Arc<Self>) -> Result<Askpass, String> {
         let job = self.clone();
@@ -167,6 +210,9 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
     let mut command = Command::new("ssh");
     command.args([
         "-T",
+        // OpenSSH before 8.7, as on Windows 10, has no such option to turn off.
+        "-o",
+        "IgnoreUnknown=ForkAfterAuthentication",
         "-o",
         "ConnectTimeout=15",
         "-o",
@@ -205,6 +251,12 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
     if let Some(port) = target.port {
         command.args(["-p", &port.to_string()]);
     }
+    if let Some(identity) = &target.identity {
+        command
+            .arg("-i")
+            .arg(identity)
+            .args(["-o", "IdentitiesOnly=yes"]);
+    }
     command
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
@@ -233,98 +285,42 @@ fn capture(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Ve
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostPlatform {
-    Unix,
-    Windows,
-}
-
 const PLATFORM_PROBE: &[&str] = &["echo", "NATIVE_CODE_PLATFORM", "$env:OS", "%OS%", "$OS"];
 
-fn parse_platform(output: &str) -> Result<HostPlatform, String> {
+fn check_platform(output: &str) -> Result<(), String> {
     let marker = output
         .rsplit_once("NATIVE_CODE_PLATFORM")
-        .ok_or("Could not identify the remote shell. Use cmd.exe, PowerShell, or a Unix shell.")?
+        .ok_or("Could not identify the remote shell. Connect to a Mac or a Linux machine.")?
         .1;
-    Ok(
-        if marker
-            .split_whitespace()
-            .any(|word| word.eq_ignore_ascii_case("Windows_NT"))
-        {
-            HostPlatform::Windows
-        } else {
-            HostPlatform::Unix
-        },
-    )
+    if marker
+        .split_whitespace()
+        .any(|word| word.eq_ignore_ascii_case("Windows_NT"))
+    {
+        return Err("Native Code Host runs on macOS and Linux. This machine runs Windows.".into());
+    }
+    Ok(())
 }
 
-pub fn detect_platform(
+/// Runs a script on the machine over SSH and returns what it printed.
+pub fn run_script(
     target: &SshTarget,
+    script: String,
     job: &Arc<Job>,
     askpass: &Askpass,
-) -> Result<HostPlatform, String> {
+) -> Result<String, String> {
+    run_remote_command(target, script, job, askpass, &["sh", "-l", "-s"])
+}
+
+/// Refuses machines the host cannot run on before anything is sent to them.
+pub fn probe(target: &SshTarget, job: &Arc<Job>, askpass: &Askpass) -> Result<(), String> {
     job.message("Checking the remote machine…");
-    let output = run_remote_command(
+    check_platform(&run_remote_command(
         target,
         String::new(),
         job,
         askpass,
-        command(target, true),
         PLATFORM_PROBE,
-    )?;
-    parse_platform(&output)
-}
-
-fn powershell_encoded(script: &str) -> String {
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-/// Keep the remote command below cmd.exe's length limit. The actual script is
-/// read from UTF-8 stdin as a single block, rather than evaluated line by line.
-fn powershell_reader() -> String {
-    // Prefer this shell's built-in modules if the SSH environment inherited
-    // PowerShell 7 module paths through an intermediate process.
-    powershell_encoded("$env:PSModulePath = $PSHOME + '\\Modules;' + $env:PSModulePath; $ErrorActionPreference = 'Stop'; [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); try { & ([ScriptBlock]::Create([Console]::In.ReadToEnd())) } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
-}
-
-pub fn run_script(
-    target: &SshTarget,
-    platform: HostPlatform,
-    script: String,
-    job: &Arc<Job>,
-    askpass: &Askpass,
-) -> Result<String, String> {
-    if platform == HostPlatform::Windows {
-        let encoded = powershell_reader();
-        run_remote_command(
-            target,
-            script,
-            job,
-            askpass,
-            command(target, true),
-            &[
-                "powershell.exe",
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &encoded,
-            ],
-        )
-    } else {
-        run_script_with_command(target, script, job, askpass, command(target, true))
-    }
-}
-
-fn run_script_with_command(
-    target: &SshTarget,
-    script: String,
-    job: &Arc<Job>,
-    askpass: &Askpass,
-    command: Command,
-) -> Result<String, String> {
-    run_remote_command(target, script, job, askpass, command, &["sh", "-l", "-s"])
+    )?)
 }
 
 fn run_remote_command(
@@ -332,13 +328,14 @@ fn run_remote_command(
     script: String,
     job: &Arc<Job>,
     askpass: &Askpass,
-    mut command: Command,
     remote: &[&str],
 ) -> Result<String, String> {
     if job.cancelled.load(Ordering::Relaxed) {
         return Err("Connection cancelled".into());
     }
+    let mut command = command(target, true);
     askpass.configure(&mut command)?;
+    job.starts_ssh();
     command.args(["--", &target.target]).args(remote);
     let mut child = command
         .spawn()
@@ -384,51 +381,95 @@ fn run_remote_command(
 pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
-fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+
+/// A locally built host package, for trying a version that has no release yet.
+pub struct Package {
+    file: PathBuf,
 }
 
-pub fn bootstrap_script(platform: HostPlatform) -> String {
-    let template = match platform {
-        HostPlatform::Unix => include_str!("remote_bootstrap.sh"),
-        HostPlatform::Windows => include_str!("remote_bootstrap.ps1"),
-    };
-    bootstrap_script_from_template(platform, template)
+impl Package {
+    /// The folder `scripts/package-host.sh` wrote to, when one is configured.
+    pub fn directory() -> Option<PathBuf> {
+        std::env::var_os("NATIVE_CODE_HOST_PACKAGE_DIR")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Picks the package for what `uname -sm` printed on the machine.
+    pub fn choose(directory: &Path, uname: &str) -> Result<Self, String> {
+        let mut words = uname.lines().last().unwrap_or_default().split_whitespace();
+        let os = match words.next() {
+            Some("Darwin") => "darwin",
+            Some("Linux") => "linux",
+            _ => return Err("Native Code Host supports macOS and Linux.".into()),
+        };
+        let arch = match words.next() {
+            Some("arm64" | "aarch64") => "arm64",
+            Some("x86_64" | "amd64") => "x64",
+            _ => return Err("Unsupported host architecture.".into()),
+        };
+        Ok(Self {
+            file: directory.join(format!("native-code-host-{os}-{arch}.tar.gz")),
+        })
+    }
 }
 
-fn bootstrap_script_from_template(platform: HostPlatform, template: &str) -> String {
+/// Installs the host when it is missing, starts it and prints how to reach it.
+pub fn bootstrap_script(package: Option<&Package>) -> Result<String, String> {
+    bootstrap_script_from_template(include_str!("remote_bootstrap.sh"), package)
+}
+
+fn bootstrap_script_from_template(
+    template: &str,
+    package: Option<&Package>,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
     let version = env!("CARGO_PKG_VERSION");
-    let url = format!("https://github.com/hardbeat920/monocode/releases/download/v{version}");
-    match platform {
-        // include_str! preserves checkout line endings, including Windows CRLF.
-        HostPlatform::Unix => template
-            .replace("\r\n", "\n")
-            .replace("@@VERSION@@", &shell_quote(version))
-            .replace("@@RELEASE@@", &shell_quote(&url)),
-        HostPlatform::Windows => template
-            .replace("@@VERSION@@", &powershell_quote(version))
-            .replace("@@RELEASE@@", &powershell_quote(&url))
-            .replace("@@ACL@@", include_str!("windows-acl.ps1")),
-    }
-}
-
-pub fn upgrade_script(platform: HostPlatform, port: u16) -> String {
-    let script = bootstrap_script(platform);
-    match platform {
-        HostPlatform::Unix => {
-            format!("NATIVE_CODE_HOST_FORCE_UPGRADE=1\nNATIVE_CODE_HOST_PORT={port}\n{script}")
+    let url = format!("https://github.com/eSagraAI/native-code/releases/download/v{version}");
+    let (checksum, content) = match package {
+        None => (String::new(), String::new()),
+        Some(package) => {
+            let bytes = std::fs::read(&package.file)
+                .map_err(|error| format!("Cannot read {}: {error}", package.file.display()))?;
+            let checksum: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let text = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let lines: Vec<&str> = (0..text.len())
+                .step_by(76)
+                .map(|at| &text[at..text.len().min(at + 76)])
+                .collect();
+            let content = format!(
+                "\n  base64 --decode <<'NATIVE_CODE_PACKAGE'\n{}\nNATIVE_CODE_PACKAGE",
+                lines.join("\n")
+            );
+            (checksum, content)
         }
-        HostPlatform::Windows => format!(
-            "$env:NATIVE_CODE_HOST_FORCE_UPGRADE = '1'\n$env:NATIVE_CODE_HOST_PORT = '{port}'\n{script}"
-        ),
-    }
+    };
+    // include_str! preserves checkout line endings, including Windows CRLF.
+    Ok(template
+        .replace("\r\n", "\n")
+        .replace("@@VERSION@@", &shell_quote(version))
+        .replace("@@RELEASE@@", &shell_quote(&url))
+        .replace("@@PACKAGE_SHA256@@", &shell_quote(&checksum))
+        .replace("@@PACKAGE@@", &content))
 }
 
-pub fn pairing_script(platform: HostPlatform, name: &str) -> String {
-    match platform {
-        HostPlatform::Unix => format!("set -eu\n\"$HOME/.monocode-host/bin/monocode-host\" pair --name {} --json\n", shell_quote(name)),
-        HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.monocode-host'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n& (Join-Path $runtime 'node.exe') (Join-Path $runtime 'host.mjs') pair --name {} --json\nif ($LASTEXITCODE -ne 0) {{ throw 'Host pairing failed.' }}\n", powershell_quote(name)),
-    }
+pub fn upgrade_script(package: Option<&Package>, port: u16) -> Result<String, String> {
+    Ok(format!(
+        "NATIVE_CODE_HOST_FORCE_UPGRADE=1\nNATIVE_CODE_HOST_PORT={port}\n{}",
+        bootstrap_script(package)?
+    ))
+}
+
+/// Prints a code that this desktop then redeems through its own tunnel, so
+/// the credential itself never crosses the SSH session's output.
+pub fn pairing_script(name: &str) -> String {
+    format!(
+        "\"$HOME/.native-code-host/bin/native-code-host\" pair --name {} --json\n",
+        shell_quote(name)
+    )
 }
 
 pub struct Tunnel {
@@ -451,15 +492,7 @@ impl Tunnel {
         job: Option<&Arc<Job>>,
         askpass: Option<&Askpass>,
     ) -> Result<Self, String> {
-        Self::start_with_command(target, job, askpass, command(target, askpass.is_some()))
-    }
-
-    fn start_with_command(
-        target: &SshTarget,
-        job: Option<&Arc<Job>>,
-        askpass: Option<&Askpass>,
-        mut command: Command,
-    ) -> Result<Self, String> {
+        let mut command = command(target, askpass.is_some());
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         if let Some(askpass) = askpass {
@@ -473,6 +506,9 @@ impl Tunnel {
             &target.target,
         ]);
         command.stdin(Stdio::null()).stdout(Stdio::null());
+        if let Some(job) = job {
+            job.starts_ssh();
+        }
         drop(listener);
         let mut child = command
             .spawn()
@@ -697,71 +733,6 @@ mod tests {
         assert!(newer.lock().unwrap().failure.is_none());
     }
     // scripts/test-remote-ssh.py creates an isolated sshd, host and keypair.
-    // This test uses the production tunnel lifecycle and shell transport.
-    #[test]
-    #[ignore = "requires the isolated loopback SSH fixture"]
-    fn loopback_transport_preserves_host_and_reconnects() {
-        let required = |key| std::env::var(key).expect("Run scripts/test-remote-ssh.py");
-        let target = SshTarget {
-            target: required("NATIVE_CODE_TEST_SSH_TARGET"),
-            port: Some(required("NATIVE_CODE_TEST_SSH_PORT").parse().unwrap()),
-            remote_port: required("NATIVE_CODE_TEST_HOST_PORT").parse().unwrap(),
-        };
-        let make_command = || {
-            let mut command = command(&target, false);
-            command.args([
-                "-F",
-                "/dev/null",
-                "-i",
-                &required("NATIVE_CODE_TEST_SSH_KEY"),
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                &format!(
-                    "UserKnownHostsFile={}",
-                    required("NATIVE_CODE_TEST_KNOWN_HOSTS")
-                ),
-            ]);
-            command
-        };
-        let job = Job::new();
-        let askpass = job.askpass().unwrap();
-        let detected = run_remote_command(
-            &target,
-            String::new(),
-            &job,
-            &askpass,
-            make_command(),
-            PLATFORM_PROBE,
-        )
-        .unwrap();
-        assert_eq!(parse_platform(&detected).unwrap(), HostPlatform::Unix);
-        let output = run_script_with_command(
-            &target,
-            "printf 'remote-script-ok\\n'\n".into(),
-            &job,
-            &askpass,
-            make_command(),
-        )
-        .unwrap();
-        assert_eq!(output.trim(), "remote-script-ok");
-        let environment = required("NATIVE_CODE_TEST_ENVIRONMENT");
-        for _ in 0..2 {
-            let tunnel = Tunnel::start_with_command(&target, None, None, make_command()).unwrap();
-            let response = ureq::post(&format!("http://127.0.0.1:{}/rpc", tunnel.port))
-                .set(
-                    "Authorization",
-                    &format!("Bearer {}", required("NATIVE_CODE_TEST_TOKEN")),
-                )
-                .send_string(r#"{"version":1,"method":"environment.describe"}"#)
-                .unwrap();
-            let value: serde_json::Value = serde_json::from_reader(response.into_reader()).unwrap();
-            assert_eq!(value["result"]["environmentId"], environment);
-            drop(tunnel);
-            // A client disappearing must not kill the independently owned host.
-            assert!(TcpStream::connect(("127.0.0.1", target.remote_port)).is_ok());
-        }
-    }
     #[test]
     fn ssh_targets_cannot_inject_options_or_shell_commands() {
         for target in [
@@ -789,101 +760,87 @@ mod tests {
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
     #[test]
-    fn unix_bootstrap_accepts_windows_checkout_line_endings() {
+    fn bootstrap_accepts_windows_checkout_line_endings() {
         let lf_template = include_str!("remote_bootstrap.sh").replace("\r\n", "\n");
         let crlf_template = lf_template.replace('\n', "\r\n");
-        let script = bootstrap_script_from_template(HostPlatform::Unix, &crlf_template);
+        let script = bootstrap_script_from_template(&crlf_template, None).unwrap();
         assert!(script.starts_with("set -eu\n"));
         assert!(!script.contains('\r'));
         assert_eq!(
             script,
-            bootstrap_script_from_template(HostPlatform::Unix, &lf_template)
+            bootstrap_script_from_template(&lf_template, None).unwrap()
         );
     }
     #[test]
-    fn bootstrap_is_versioned_and_only_explicit_upgrade_restarts_the_host() {
-        let script = bootstrap_script(HostPlatform::Unix);
-        assert!(!script.contains('\r'));
+    fn bootstrap_only_trusts_our_own_versioned_and_checked_releases() {
+        let script = bootstrap_script(None).unwrap();
         assert!(!script.contains("@@"));
+        assert_eq!(script.matches("https://").count(), 1);
+        assert!(script.contains(&format!(
+            "'https://github.com/eSagraAI/native-code/releases/download/v{}'",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(script.contains("--proto '=https'"));
         assert!(script.contains("checksum mismatch"));
-        assert!(script.contains("\"$FORCE_UPGRADE\" = 1"));
-        assert!(script.contains("service uninstall"));
-        assert!(upgrade_script(HostPlatform::Unix, 3774)
-            .starts_with("NATIVE_CODE_HOST_FORCE_UPGRADE=1"));
-        assert!(!upgrade_script(HostPlatform::Unix, 3774).contains('\r'));
-        assert!(upgrade_script(HostPlatform::Windows, 3774)
-            .starts_with("$env:NATIVE_CODE_HOST_FORCE_UPGRADE = '1'"));
+        assert!(script.contains("version mismatch"));
+        let upgrade = upgrade_script(None, 3774).unwrap();
+        assert!(upgrade.starts_with("NATIVE_CODE_HOST_FORCE_UPGRADE=1"));
+        assert!(pairing_script("Nick's $PC").contains("'Nick'\\''s $PC'"));
     }
     #[test]
-    fn remote_platform_probe_handles_cmd_powershell_and_unix() {
-        assert_eq!(
-            parse_platform("NATIVE_CODE_PLATFORM $env:OS Windows_NT $OS\r\n").unwrap(),
-            HostPlatform::Windows
-        );
-        assert_eq!(
-            parse_platform("NATIVE_CODE_PLATFORM\r\nWindows_NT\r\n%OS%\r\n").unwrap(),
-            HostPlatform::Windows
-        );
-        assert_eq!(
-            parse_platform("NATIVE_CODE_PLATFORM :OS %OS%\n").unwrap(),
-            HostPlatform::Unix
-        );
-        assert!(parse_platform("unrecognized shell").is_err());
-        assert!(powershell_reader().len() < 4096);
-        let script = bootstrap_script(HostPlatform::Windows);
-        assert!(!script.contains("@@"));
-        assert!(script.contains("checksum mismatch"));
-        assert!(script.contains("Protect-NativeCodeDirectory"));
-        assert!(pairing_script(HostPlatform::Windows, "Nick's $PC").contains("'Nick''s $PC'"));
+    fn a_local_package_travels_inside_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = Package::choose(dir.path(), "motd\nDarwin x86_64\n").unwrap();
+        assert!(package.file.ends_with("native-code-host-darwin-x64.tar.gz"));
+        assert!(bootstrap_script(Some(&package)).is_err());
+        std::fs::write(&package.file, vec![7; 200]).unwrap();
+        let script = bootstrap_script(Some(&package)).unwrap();
+        assert!(script.contains("base64 --decode <<'NATIVE_CODE_PACKAGE'\nBwcH"));
+        assert!(!script.contains("PACKAGE_SHA256=''"));
+        assert!(Package::choose(dir.path(), "FreeBSD amd64").is_err());
     }
-    #[cfg(windows)]
     #[test]
-    fn windows_shells_detect_the_platform_and_accept_utf8_scripts() {
-        for (program, args) in [
-            ("cmd.exe", vec!["/D", "/C"]),
-            (
-                "powershell.exe",
-                vec!["-NoProfile", "-NonInteractive", "-Command"],
-            ),
+    fn remote_platform_probe_refuses_windows_and_accepts_unix() {
+        for output in [
+            "NATIVE_CODE_PLATFORM $env:OS Windows_NT $OS\r\n",
+            "NATIVE_CODE_PLATFORM\r\nWindows_NT\r\n%OS%\r\n",
         ] {
-            let output = Command::new(program)
-                .env_remove("PSModulePath")
-                .args(args)
-                .arg(PLATFORM_PROBE.join(" "))
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            assert_eq!(
-                parse_platform(&String::from_utf8_lossy(&output.stdout)).unwrap(),
-                HostPlatform::Windows
-            );
+            assert!(check_platform(output).unwrap_err().contains("Windows"));
         }
-        let mut child = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &powershell_reader(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all("Write-Output '日本語 🖥'\n".as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+        assert!(check_platform("NATIVE_CODE_PLATFORM :OS %OS%\n").is_ok());
+        assert!(check_platform("unrecognized shell").is_err());
+    }
+    #[test]
+    fn a_password_is_asked_once_per_setup_unless_it_was_wrong() {
+        let job = Job::new();
+        let answer = |text: &'static str| {
+            let job = job.clone();
+            std::thread::spawn(move || {
+                while job.view().prompt.is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                job.answer(&job.view().prompt.unwrap().id, text.into())
+                    .unwrap();
+            })
+        };
+        job.starts_ssh();
+        let user = answer("wrong");
+        assert_eq!(
+            job.prompt("Unlock the key?".into(), false).unwrap(),
+            "wrong"
         );
-        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "日本語 🖥");
+        user.join().unwrap();
+        let user = answer("right");
+        assert_eq!(
+            job.prompt("Unlock the key?".into(), false).unwrap(),
+            "right"
+        );
+        user.join().unwrap();
+        job.starts_ssh();
+        assert_eq!(
+            job.prompt("Unlock the key?".into(), false).unwrap(),
+            "right"
+        );
     }
     #[test]
     fn device_names_are_bounded_single_lines() {

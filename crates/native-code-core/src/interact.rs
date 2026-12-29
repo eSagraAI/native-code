@@ -740,6 +740,34 @@ pub struct ToolContext<'a> {
     pub vault: Option<&'a VaultService>,
 }
 
+/// Runs a tool against the shared store, which is held only while a plan is
+/// read or written: a question may wait for hours.
+pub fn execute_stored(
+    store: &std::sync::Mutex<Store>,
+    session: i64,
+    provider: Option<&str>,
+    cwd: Option<&str>,
+    vault: Option<&VaultService>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<String, String> {
+    let store = matches!(tool, "update_plan" | "get_plan")
+        .then(|| store.lock())
+        .transpose()
+        .map_err(|_| "The Native Code store is unavailable".to_owned())?;
+    execute_tool(
+        tool,
+        arguments,
+        ToolContext {
+            session,
+            store: store.as_deref(),
+            provider,
+            cwd,
+            vault,
+        },
+    )
+}
+
 pub fn execute_tool(
     tool: &str,
     arguments: &Value,
@@ -1094,42 +1122,19 @@ impl Server {
         cwd: Option<PathBuf>,
     ) -> Result<Self, String> {
         let vault = crate::vault::global();
-        let cwd_string = cwd.as_ref().map(|path| path.to_string_lossy().into_owned());
-        let handler_store = store;
-        let handler_provider = provider;
-        let handler_cwd = cwd_string;
-        let handler_vault = vault;
+        let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
         Self::start_with(
             session,
             Arc::new(move |tool, arguments| {
-                if tool == "update_plan" || tool == "get_plan" {
-                    let store = handler_store
-                        .lock()
-                        .map_err(|_| "The Native Code store is unavailable".to_owned())?;
-                    execute_tool(
-                        tool,
-                        arguments,
-                        ToolContext {
-                            session,
-                            store: Some(&store),
-                            provider: handler_provider.as_deref(),
-                            cwd: handler_cwd.as_deref(),
-                            vault: handler_vault.as_deref(),
-                        },
-                    )
-                } else {
-                    execute_tool(
-                        tool,
-                        arguments,
-                        ToolContext {
-                            session,
-                            store: None,
-                            provider: handler_provider.as_deref(),
-                            cwd: handler_cwd.as_deref(),
-                            vault: handler_vault.as_deref(),
-                        },
-                    )
-                }
+                execute_stored(
+                    &store,
+                    session,
+                    provider.as_deref(),
+                    cwd.as_deref(),
+                    vault.as_deref(),
+                    tool,
+                    arguments,
+                )
             }),
         )
     }

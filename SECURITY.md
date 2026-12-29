@@ -17,10 +17,16 @@ vulnerabilidad o un problema de seguridad:
   adelante y nunca deben guardar secretos en el árbol de trabajo.
 - La aplicación ejecuta CLIs de agentes instalados por el usuario y reutiliza
   sus sesiones; trátalos como procesos de confianza del sistema del usuario.
+- Una máquina remota ejecuta agentes con el usuario con el que la añades por
+  SSH, y ese usuario es la frontera de seguridad. El host escucha solo en
+  loopback, exige un token revocable por equipo y no admite Bots ni Computer Use
+  hasta que se le permite. Detalles en
+  [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md#3-seguridad).
 - Los recursos de marca temporales en `assets/branding/` no son secretos.
 
 ## CI local
 
-Este repositorio **no usa GitHub Actions** para no consumir minutos. Las
-comprobaciones se ejecutan en local con `npm run check` (ver
+El único workflow de GitHub Actions es `.github/workflows/host.yml`: compila y
+prueba el host remoto en macOS y Linux, sin secretos y con permiso de solo
+lectura. El resto de comprobaciones se ejecuta en local con `npm run check` (ver
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) antes de abrir o integrar un PR.

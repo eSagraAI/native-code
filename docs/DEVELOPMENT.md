@@ -93,7 +93,8 @@ Scripts adicionales:
 
 1. `node scripts/check-repo.mjs` — higiene del repositorio:
    - existencia de documentos, plantillas, hooks y assets obligatorios;
-   - ausencia de `.github/workflows` y de YAML de workflow en `.github/`;
+   - ningún workflow en `.github/` salvo `host.yml`
+     ([ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md));
    - todos los `include_str!` / `include_bytes!` literales de `crates/**/*.rs`
      apuntan a archivos existentes;
    - todos los enlaces locales relativos de los `.md` del repositorio existen
@@ -103,8 +104,9 @@ Scripts adicionales:
    Windows las pruebas exclusivas de macOS se omiten solas.
 3. Si **no** se pasa `--fast` ni `--scripts-only`:
    - `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`
-   - `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`
+   - `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui -p native-code-host --all-targets --profile native-dev -- -D warnings`
    - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev`
+   - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --profile native-dev`
    - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1`
 
 El perfil `native-dev` (`opt-level = 1`, `debug = 0`, `incremental = false`)
@@ -184,6 +186,11 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
   fixtures y procesos simulados. La verificación en vivo es manual y se anota en
   [`VERIFICATION.md`](VERIFICATION.md).
 
+- `native-code-host`: host de máquinas remotas. Sus pruebas hablan por HTTP con
+  un host real en loopback y un agente simulado. En macOS y Linux las repite
+  `.github/workflows/host.yml`; `scripts/test-host-ssh.sh` prueba la instalación
+  por SSH en contenedores.
+
 ### Scripts Node.js
 
 - `scripts/dev-native.test.mjs`: runner de desarrollo (reconstrucción,
@@ -206,17 +213,17 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
   y el instalador NSIS se prueba localmente en Windows.
 - Actualizaciones contra el feed real publicado; la verificación de firma,
   hash, versión y feed está cubierta por tests y por el ejemplo offline.
-- Los componentes heredados excluidos de la publicación: app móvil Expo y host
-  remoto TypeScript (pendientes de F4).
-- Pruebas en vivo con proveedores, SSH remoto o dispositivos móviles.
+- El componente heredado excluido de la publicación: la app móvil Expo
+  (pendiente de F4).
+- Pruebas en vivo con proveedores, máquinas remotas o dispositivos móviles.
 
 ## Componentes heredados excluidos (F4)
 
-La app móvil (`mobile/`) y el host remoto (`host/`) son fuentes heredadas de
-Monocode que todavía no están adaptadas ni verificadas. Se han retirado del
-árbol público y están en `.gitignore`; el protocolo de enlace
-(`crates/mobile-link`) sí permanece en el workspace. El plan para recuperarlos
-y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
+La app móvil (`mobile/`) es una fuente heredada que todavía no está adaptada ni
+verificada. Se ha retirado del árbol público y está en `.gitignore`; el
+protocolo de enlace (`crates/mobile-link`) sí permanece en el workspace. El host
+remoto heredado (`host/`) se sustituyó por `crates/native-code-host`. El plan
+para el móvil está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
 [`ROADMAP.md`](ROADMAP.md).
 
 ## Bundles, assets y versionado
@@ -254,7 +261,7 @@ y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
 - **Empaquetado y releases**: [`RELEASES.md`](RELEASES.md) describe el
   instalador NSIS por usuario, los metadatos del ejecutable, la firma
   Authenticode opcional, las claves Ed25519 propias, el feed `latest.json`
-  firmado y el proceso `npm run release` (con `--dry-run`) sin GitHub Actions.
+  firmado y el proceso `npm run release` (con `--dry-run`), en local.
 - **Actualizaciones**: el updater solo se activa en builds que incrustan
   `NATIVE_CODE_UPDATER_PUBKEY` (y usan `NATIVE_CODE_UPDATER_ENDPOINT`, por
   defecto el `latest.json` de la última release de GitHub); las builds locales
@@ -264,7 +271,7 @@ y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
 
 ## Releases
 
-El proceso local, reproducible y propio (sin GitHub Actions ni Tauri) está
+El proceso local, reproducible y propio (sin Tauri) está
 detallado en [`RELEASES.md`](RELEASES.md):
 
 1. **CHANGELOG**: pasar `## [Unreleased]` a `## [x.y.z] - YYYY-MM-DD` (Keep a

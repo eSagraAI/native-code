@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -30,7 +30,7 @@ import {
   previewVersion,
   renderWindowsInstaller,
 } from "./package-native.mjs";
-import { ghReleaseArgs } from "./release-native.mjs";
+import { HOST_PACKAGES, collectHostPackages, ghReleaseArgs } from "./release-native.mjs";
 import {
   checkVersionSync,
   compareVersions,
@@ -451,6 +451,43 @@ test("release args target the tagged commit and publish feed, checksums and both
     assert.ok(args[args.indexOf("--notes-file") + 1].endsWith("RELEASE_NOTES.md"));
     assert.equal(args[args.indexOf("--target") + 1], "deadbeef");
     assert.equal(args.at(-1), "--latest");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the release carries every host package and refuses a damaged or missing one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "native-host-packages-"));
+  const from = join(dir, "from");
+  const out = join(dir, "out");
+  try {
+    await mkdir(from);
+    await mkdir(out);
+    for (const name of HOST_PACKAGES) {
+      await writeFile(join(from, name), name);
+      await writeFile(join(from, `${name}.sha256`), `${sha256Hex(Buffer.from(name))}  ${name}\n`);
+    }
+    const packages = collectHostPackages(from, out);
+    assert.deepEqual(packages.map(({ filename }) => filename), HOST_PACKAGES);
+    const args = ghReleaseArgs({
+      version: "0.2.0",
+      repo: "eSagraAI/native-code",
+      outDir: out,
+      installerName: "NativeCode_0.2.0_x64-setup.exe",
+      portableName: "native-code-0.2.0-windows-x64.exe",
+      target: "deadbeef",
+    });
+    for (const { filename, sha256 } of packages) {
+      assert.ok(args.includes(join(out, filename)));
+      assert.ok(args.includes(join(out, `${filename}.sha256`)));
+      assert.equal(await readFile(join(out, filename), "utf8"), filename);
+      assert.equal(await readFile(join(out, `${filename}.sha256`), "utf8"), `${sha256}  ${filename}\n`);
+    }
+
+    await writeFile(join(from, HOST_PACKAGES[0]), "changed on the way");
+    assert.throws(() => collectHostPackages(from, out), /no coincide/);
+    await rm(join(from, HOST_PACKAGES[0]));
+    assert.throws(() => collectHostPackages(from, out), /Falta native-code-host-darwin-x64/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
