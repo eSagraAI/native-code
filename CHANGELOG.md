@@ -184,6 +184,23 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Marketplace superfluido: filas flex, derivados cacheados y sin trabajo ajeno**
+  (`crates/native-code-gpui/src/marketplace/`,
+  `crates/native-code-gpui/src/shell/app_views.rs`,
+  `scripts/perf/marketplace-run.ps1`): Apps, Skills y Templates dejan de usar la
+  rejilla CSS de Taffy, que re-medía cada tarjeta varias veces por frame, y
+  dibujan filas flex equivalentes; filtro, orden, conteos, secciones visibles e
+  índices de búsqueda en minúsculas se cachean por
+  instantánea/consulta/categoría/orden y sólo se recalculan cuando cambian;
+  reabrir Marketplace con el mismo contexto ya no relanza conectores ni skills;
+  la vista se incrusta en el Shell con caché de vista para que los repintados
+  ajenos no la reconstruyan; las colecciones largas de Skills se paginan de 60
+  en 60 con **Show N more**; y el ancho medido ya no provoca un doble render
+  inicial. Medido con `scripts/perf/marketplace-run.ps1` (2500 apps remotas y
+  300 skills, datos aislados): draw medio 252 → 6,5 ms en `native-dev` y 5,4 ms
+  en release, peor 1881 → 39 ms, CPU del hilo principal 69 % → 17 %, CPU total
+  del proceso 57,8 → 6,9 s y scroll/hover de Apps ~12 ms. Ver
+  [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 - **Sin GitHub Actions; paquetes del host locales en la release**
   ([`docs/RELEASES.md`](docs/RELEASES.md),
   [ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)): se elimina

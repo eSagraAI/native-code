@@ -288,7 +288,10 @@ impl Shell {
                 .clone()
                 .map(IntoElement::into_any_element),
             AppView::Automations => self.automations.clone().map(IntoElement::into_any_element),
-            AppView::Marketplace => self.marketplace.clone().map(IntoElement::into_any_element),
+            AppView::Marketplace => self.marketplace.clone().map(|view| {
+                view.cached(gpui::StyleRefinement::default().size_full())
+                    .into_any_element()
+            }),
             AppView::Projects => self
                 .projects_view
                 .clone()

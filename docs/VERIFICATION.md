@@ -95,6 +95,152 @@ loopback:
 - Vault, sandboxes, imágenes, MCP y escritorio Docker con servicios reales desde
   una máquina.
 
+## Marketplace superfluido: filas flex, cachés derivadas y apertura sin trabajo (2026-12-29)
+
+Rama `nc/native-1667490116507040-1798544261297` sobre `dev` (`affdddc`),
+Windows 10.0.26300 x64, Rust 1.100.1. Todo se midió con datos aislados
+(`NATIVE_CODE_DATA_DIR`, `USERPROFILE`/`HOME` y proyecto temporales), 2500 apps
+remotas en `connectors/catalog-cache.json` y 300 skills descubiertas, usando
+`CARGO_TARGET_DIR=C:/nc-target-marketplace` para no tocar el `native-dev` ni la
+app abierta del usuario. Las capturas y perfiles quedaron en `C:/tmp` (no
+versionados).
+
+### Causas raíz encontradas
+
+- **Rejilla CSS de Taffy**: las secciones de Apps/Skills/Templates usaban
+  `div().grid().grid_cols(N)`. En Taffy 0.13 eso obliga a medir/re-layoutar el
+  subárbol de cada tarjeta varias veces por frame: con 35 tarjetas de Apps,
+  `compute_layout` costaba ~450 ms por frame (~930 ms con búsqueda de 60
+  tarjetas) y el frame completo 250–900 ms. Cambiar a filas flex equivalentes
+  bajó `compute_layout` a ~26 ms/frame antes del resto de cambios y a ~11 ms
+  con cachés.
+- **Derivados reconstruidos en cada render**: Apps filtraba/ordenaba el
+  catálogo remoto (2500 apps), contaba categorías y agrupaba dos veces por
+  frame; Skills clonaba todas las skills varias veces y construía `format!`
+  por skill en la búsqueda; Templates clonaba el catálogo en cada render. Los
+  selectores `format!` de tarjetas se calculaban fuera de `debug_selector`.
+- **Apertura con trabajo repetido**: `open_marketplace` llamaba a
+  `set_context` + `refresh`; con Skills cargadas relanzaba `refresh_skills` en
+  cada apertura y `refresh_connectors` siempre, aunque el contexto no cambiara.
+- **Repintados ajenos**: Marketplace se incrustaba en el Shell sin
+  `ViewElement` cacheado, así que cualquier `notify` del Shell lo reconstruía.
+- **Sondas de ancho con doble render**: al medir por primera vez, el `canvas`
+  programaba `on_next_frame + notify` incluso si las columnas ya coincidían.
+- **Listas largas sin cota**: al pulsar una colección de Skills (p. ej.
+  Personal con 300 elementos) se construían las 300 tarjetas.
+
+### Cambios
+
+- `marketplace/mod.rs`, `skills.rs`, `templates.rs`: rejillas convertidas a
+  filas flex equivalentes (`card_rows`, con hueco para filas impares);
+  derivados cacheados por instantánea/consulta normalizada/categoría/orden
+  (Apps), revisión/tamaño/consulta/colección/orden/página (Skills) y
+  consulta/categoría/orden (Templates); índices de búsqueda en minúsculas por
+  instantánea/revisión; `sort_apps` con `sort_by_cached_key`; contadores y
+  secciones visibles reutilizados entre frames; Skills pagina colecciones
+  largas de 60 en 60 con **Show N more**; sondas de ancho sólo notifican si
+  cambian las columnas reales.
+- `marketplace/mod.rs` (`set_context`/`refresh`): reabrir con el mismo
+  contexto no lanza conectores ni skills; un cambio de ámbito cancela la tarea
+  anterior (`generation`) y recarga sólo si corresponde.
+- `shell/app_views.rs`: Marketplace se incrusta con `Entity::cached` para que
+  los repintados ajenos del Shell no lo reconstruyan.
+- `shell/marketplace_perf.rs` + `scripts/perf/marketplace-run.ps1`: arnés de
+  perfilado y tour real con catálogo grande y perfil ya incorporado (sin el
+  diálogo de bienvenida tapando la superficie). Sin cambios en el runtime de
+  la app fuera de `Marketplace` y de la caché de vista de su AppView.
+- Tests nuevos en `marketplace/gpui_tests.rs`: cachés e invalidación de Apps
+  (incluida equivalencia con el pipeline de referencia), Skills y Templates;
+  render repetido sin reconstruir; refresh inactivo con datos cargados; y
+  paginación real con **Show N more** (clic en `Show 10 more`).
+
+### Medidas antes/después (mismo arnés y script)
+
+Perfil `native-dev` (el que usa la app de desarrollo), datos aislados, mismas
+fases y mismo `marketplace-run.ps1` antes y después; el «antes» es la base
+`affdddc` con solo el arnés añadido. La tabla principal es la media del
+registro de frames (`AVERAGE` impreso por el script); en la ejecución combinada
+los contadores por fase pueden repartirse con el corte por segundo del propio
+frame log, por lo que se citan también fases representativas.
+
+| Métrica (AVERAGE del frame log) | Antes (`affdddc`, native-dev) | Después (native-dev) | Después (release) |
+| --- | --- | --- | --- |
+| `draw` medio | 252,29 ms | **6,51 ms** | **5,37 ms** |
+| `draw` peor | 1881,35 ms | **39,01 ms** | 122,88 ms (incluye arranque; fase máx. 20,2 ms) |
+| `busy` (dibujo) | 73,6 % | **5,3 %** | **5,9 %** |
+| `main` (CPU hilo principal) | 68,7 % | **17,3 %** | **15,5 %** |
+| CPU total del proceso | 57,81 s | **6,92 s** | **6,33 s** |
+| RSS pico | 154 MB | 132 MB | 124 MB |
+
+| Fase (draw medio/máx.; handler si aplica) | Antes | Después native-dev | Después release |
+| --- | --- | --- | --- |
+| `open:cold` (abrir Marketplace + cargar catálogo) | 140,8 / 412,6 ms | 11,7 / 19,2 ms | 12,3 / 19,6 ms |
+| `close` (5 cierres + renders del Shell) | 124,9 / 318,4 ms | 4,5 / 17,0 ms | 5,2 / 19,4 ms |
+| `reopen` (5 reaperturas) | 0,21 ms handler (frames perdidos por el log) | 0,14 ms handler, 0 frames/generación | 0,08 ms handler |
+| `tabs:switch` (Apps/Skills/Templates ×2) | ~102 / 398 ms en carga | 7,0 / 12,7 ms | 7,0 / 14,1 ms |
+| `hover:apps` | 288,0 / 291,2 ms | 11,6 / 12,6 ms | 12,7 / 13,7 ms |
+| `scroll:apps` | 301,3 ms | 11,6 / 13,1 ms | 13,8 / 20,2 ms |
+| `search:apps` (tecleo, 60 tarjetas) | 294,2 ms (log 500–600 ms) | 15,7 / 20,3 ms | 15,1 / 20,2 ms |
+| `category:apps` | 122,8 / 285,1 ms | 5,9 / 13,1 ms | 5,0 / 12,7 ms |
+| `sort:apps` | 280,6 ms | 12,6 / 15,9 ms | 9,3 / 10,3 ms |
+| `detail:apps` | 164,1 / 322,6 ms | 17,6 ms (1 frame) | 6,6 / 10,3 ms |
+| `hover:skills` / `scroll:skills` | 19,5 / 20,4 ms | 2,6 / 3,4 y 2,2 ms | 2,1 / 3,3 y 2,1 ms |
+| `search:skills` | 11,5 / 20,0 ms | 10,4 / 18,2 ms | 8,3 / 15,6 ms |
+| `hover:templates` / `scroll:templates` | ~29–54 ms | 4,7 / 5,3 y 4,7 / 5,1 ms | 3,6 / 4,2 y 3,6 / 4,0 ms |
+| `resize` (1600/1400/1100/900/860/1200) | 50,2 / 54,7 ms | 5,1 / 6,2 ms | 4,3 / 5,9 ms |
+| `idle3s:*` (Apps/Skills/Templates) | 0 frames | 0 frames | 0 frames |
+
+Las fases de scroll/hover de Apps quedan en ~11–14 ms por frame (≈70–85 fps
+medidos como tiempo de `Window::draw`) y las de Skills/Templates en 2–5 ms; el
+tecleo en Apps, que reconstruye hasta 60 tarjetas por carácter, medía ~15 ms de
+media y ~20 ms de pico en esta máquina. El `reopen` ya no ejecuta trabajo de
+fondo ni provoca frames de Marketplace (`generation` de conectores/skills
+intactas, cubierto por test).
+
+### Verificación visual real
+
+Instancia aislada con el perfil ya incorporado y `NATIVE_CODE_MARKETPLACE_TOUR`;
+24 capturas reales con `PrintWindow` en `C:/tmp/nc-marketplace-shots` (no
+versionadas): Apps, detalle de app, Skills, detalle de skill, Templates y
+detalle de plantilla en oscuro/claro y 1600/860 px. Revisadas: sin solapes,
+sin desbordes horizontales, scroll correcto; 1600 usa 2 columnas en Apps y 3 en
+Templates; 860 pasa a 1 columna con tarjetas a ancho completo y el detalle cabe.
+Las capturas muestran las rutas temporales del perfil aislado y la detección
+local real de GitHub directo (se revisaron antes de compartir; no se versionan).
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — solo aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui -p native-code-host --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores. |
+| Tests GPUI/unitarios dirigidos (`-- marketplace --test-threads=1`) | **OK — 29 passed, 0 failed**: incluye las 3 pruebas nuevas de caché/invalidación, paginación de Skills y los 16 tests GPUI previos de Marketplace/plantillas/rail/onboarding. |
+| Tests GPUI de superficies clásicas (`shell::classic_surface_tests --test-threads=1`) | **OK — 18 passed, 0 failed** (caché de AppView de Marketplace en el Shell). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos, versión 0.8.3, sin workflows, 253 includes, 459 enlaces Markdown, secretos). |
+| `npm run check:fast` | **OK** — higiene, bundles, fork GPUI y Node (24 pass, 2 skip macOS). |
+| Perfil `native-dev` real | **OK** — `scripts/perf/marketplace-run.ps1` con `C:/nc-target-marketplace/native-dev/native-code.exe` (proceso aislado, sin tocar la app abierta). |
+| Perfil `release` real | **OK** — mismo script con `C:/nc-target-marketplace/release/native-code.exe`. |
+
+### Límites
+
+- No hay virtualización/windowing de tarjetas: Apps sigue dibujando la vista
+  previa de 4 por categoría y hasta 60 resultados de búsqueda; por eso el peor
+  frame de tecleo ronda 18–20 ms en esta máquina (≈50 fps) aunque la media
+  quede en ~15 ms. Release no mejoró esos picos respecto a `native-dev` en esta
+  medición (variación de la máquina; ambos perfiles comparten el mismo coste
+  de layout/pintura de 60 tarjetas).
+- La rejilla CSS de Taffy sigue siendo lenta en otras vistas del producto que
+  usan `.grid()` fuera de Marketplace (Bots, onboarding, Settings); no se tocó
+  su alcance en este cambio.
+- El arnés sintético mide con eventos `Window::dispatch_event` y llamadas a los
+  handlers reales; no sustituye una prueba manual con ratón/trackpad real en
+  todos los DPI. El perfil release incluye en su `AVERAGE` el primer segundo de
+  arranque (de ahí su peor valor de 122,88 ms).
+- No se ejecutó la suite completa de `native-code-core`/`native-code-gpui`; la
+  verificación fue dirigida a Marketplace, superficies clásicas, higiene y
+  scripts.
+
 ## Sin GitHub Actions: paquetes del host locales en la release (2026-12-29)
 
 Se elimina `.github/workflows/host.yml`; `scripts/check-repo.mjs` vuelve a

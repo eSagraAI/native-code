@@ -7,7 +7,110 @@ use native_code_core::automations::templates::{
     group_template_sections, normalize_category,
 };
 
+/// One rendered category group: full count plus its visible templates.
+pub(crate) struct TemplateGroup {
+    id: String,
+    label: String,
+    total: usize,
+    templates: Vec<AutomationTemplate>,
+}
+
+/// Everything the Templates tab derives from its filters. Rebuilt only when
+/// the query, category, sort or bundled catalog changes.
+pub(crate) struct TemplatesDerived {
+    query: String,
+    category: String,
+    sort: TemplateSort,
+    len: usize,
+    total: usize,
+    counts: Vec<(&'static str, &'static str, usize)>,
+    filtered_count: usize,
+    sections: Vec<TemplateGroup>,
+    has_query: bool,
+    active_category: String,
+}
+
 impl Marketplace {
+    pub(super) fn templates_derived(&mut self) -> Rc<TemplatesDerived> {
+        let query = normalize_query(&self.template_query);
+        let category = normalize_category(&self.template_category);
+        let sort = self.template_sort;
+        let len = self.templates.len();
+        if let Some(cached) = &self.templates_derived
+            && cached.query == query
+            && cached.category == category
+            && cached.sort == sort
+            && cached.len == len
+        {
+            return cached.clone();
+        }
+        let total = len;
+        let has_query = !query.is_empty();
+        let counts_scope: Vec<AutomationTemplate> = if has_query {
+            filter_templates(&self.templates, &self.template_query, "all", sort)
+        } else {
+            self.templates.clone()
+        };
+        let counts = category_counts(&counts_scope);
+        let filtered = filter_templates(&self.templates, &self.template_query, &category, sort);
+        let filtered_count = filtered.len();
+        let sections: Vec<TemplateSection> = if has_query {
+            if filtered.is_empty() {
+                Vec::new()
+            } else {
+                vec![TemplateSection {
+                    id: "search".into(),
+                    label: "Results".into(),
+                    templates: filtered.iter().take(SEARCH_RESULT_LIMIT).cloned().collect(),
+                }]
+            }
+        } else if category != "all" {
+            vec![TemplateSection {
+                id: category.clone(),
+                label: category_label(&category).to_owned(),
+                templates: filtered.clone(),
+            }]
+        } else {
+            group_template_sections(filtered.clone())
+        };
+        let capped = category == "all" && !has_query;
+        let sections: Vec<TemplateGroup> = sections
+            .into_iter()
+            .map(|section| {
+                let total = section.templates.len();
+                TemplateGroup {
+                    templates: if capped {
+                        section
+                            .templates
+                            .into_iter()
+                            .take(SECTION_PREVIEW_LIMIT)
+                            .collect()
+                    } else {
+                        section.templates
+                    },
+                    id: section.id,
+                    label: section.label,
+                    total,
+                }
+            })
+            .collect();
+        self.templates_builds += 1;
+        let derived = Rc::new(TemplatesDerived {
+            query,
+            category,
+            sort,
+            len,
+            total,
+            counts,
+            filtered_count,
+            sections,
+            has_query,
+            active_category: normalize_category(&self.template_category),
+        });
+        self.templates_derived = Some(derived.clone());
+        derived
+    }
+
     pub(crate) fn start_template_detail(&mut self, id: String, cx: &mut Context<Self>) {
         self.tab = MarketplaceTab::Templates;
         self.detail = Some(MarketplaceDetail::Template(id));
@@ -118,9 +221,6 @@ impl Marketplace {
     ) -> AnyElement {
         let id = template.id.clone();
         let name = template.name.clone();
-        let selector = format!("marketplace-templates-card-{}", id);
-        let details_selector = format!("marketplace-templates-details-{}", id);
-        let use_selector = format!("marketplace-templates-use-{}", id);
         let use_button = secondary_button_with_leading(
             SharedString::from(format!("template-use-{}", id)),
             "Use",
@@ -130,8 +230,8 @@ impl Marketplace {
         )
         .aria_label(format!("Use template {name}"))
         .debug_selector({
-            let selector = use_selector.clone();
-            move || selector.clone()
+            let id = id.clone();
+            move || format!("marketplace-templates-use-{id}")
         })
         .h(px(28.))
         .px(px(11.))
@@ -143,8 +243,8 @@ impl Marketplace {
         let details = div()
             .id(SharedString::from(format!("template-details-{}", id)))
             .debug_selector({
-                let selector = details_selector.clone();
-                move || selector.clone()
+                let id = id.clone();
+                move || format!("marketplace-templates-details-{id}")
             })
             .role(gpui::Role::Button)
             .aria_label(format!("View details for {name}"))
@@ -177,7 +277,10 @@ impl Marketplace {
                 "marketplace-template-{}",
                 template.id
             )))
-            .debug_selector(move || selector.clone())
+            .debug_selector({
+                let id = template.id.clone();
+                move || format!("marketplace-templates-card-{id}")
+            })
             .relative()
             .w_full()
             .min_w_0()
@@ -668,40 +771,16 @@ impl Marketplace {
     }
 
     pub(crate) fn templates_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let templates = self.templates.clone();
-        let total = templates.len();
-        let active_category = normalize_category(&self.template_category);
-        let has_query = !self.template_query.trim().is_empty();
-        let sort = self.template_sort;
-        let counts_scope: Vec<AutomationTemplate> = if has_query {
-            filter_templates(&templates, &self.template_query, "all", sort)
-        } else {
-            templates.clone()
-        };
-        let counts = category_counts(&counts_scope);
-        let filtered = filter_templates(&templates, &self.template_query, &active_category, sort);
-        let filtered_count = filtered.len();
-        let sections: Vec<TemplateSection> = if has_query {
-            if filtered.is_empty() {
-                Vec::new()
-            } else {
-                vec![TemplateSection {
-                    id: "search".into(),
-                    label: "Results".into(),
-                    templates: filtered.iter().take(SEARCH_RESULT_LIMIT).cloned().collect(),
-                }]
-            }
-        } else if active_category != "all" {
-            vec![TemplateSection {
-                id: active_category.clone(),
-                label: category_label(&active_category).to_owned(),
-                templates: filtered.clone(),
-            }]
-        } else {
-            group_template_sections(filtered.clone())
-        };
+        let derived = self.templates_derived();
+        let total = derived.total;
+        let active_category = derived.active_category.clone();
+        let has_query = derived.has_query;
+        let counts = &derived.counts;
+        let filtered_count = derived.filtered_count;
+        let sections = &derived.sections;
         let detail_template = match &self.detail {
-            Some(MarketplaceDetail::Template(id)) => templates
+            Some(MarketplaceDetail::Template(id)) => self
+                .templates
                 .iter()
                 .find(|template| &template.id == id)
                 .cloned(),
@@ -754,15 +833,14 @@ impl Marketplace {
                     .into_any_element(),
             ];
             if show_chips {
-                for (id, label, count) in counts.clone() {
+                for &(id, label, count) in counts.iter() {
                     if count == 0 {
                         continue;
                     }
                     let selected = active_category == id;
-                    let selector = format!("marketplace-templates-category-{id}");
                     let chip = div()
                         .id(SharedString::from(format!("templates-chip-{id}")))
-                        .debug_selector(move || selector.clone())
+                        .debug_selector(move || format!("marketplace-templates-category-{id}"))
                         .role(gpui::Role::Button)
                         .aria_label(format!("Filter templates by {label}: {count} templates"))
                         .aria_selected(selected)
@@ -866,26 +944,14 @@ impl Marketplace {
             if sections.is_empty() {
                 section.push(self.template_empty_state(cx));
             } else {
-                let capped = active_category == "all" && !has_query;
                 let cols = self.grid_columns();
                 let mut section_els: Vec<AnyElement> = Vec::new();
                 for template_section in sections {
-                    let total_in_section = template_section.templates.len();
-                    let visible: Vec<AutomationTemplate> = if capped {
-                        template_section
-                            .templates
-                            .iter()
-                            .take(SECTION_PREVIEW_LIMIT)
-                            .cloned()
-                            .collect()
-                    } else {
-                        template_section.templates.clone()
-                    };
                     let section_id = template_section.id.clone();
                     let label = template_section.label.clone();
+                    let visible = &template_section.templates;
+                    let total_in_section = template_section.total;
                     let is_active = active_category == section_id;
-                    let count_selector = format!("marketplace-templates-count-{section_id}");
-                    let see_all_selector = format!("marketplace-templates-see-all-{section_id}");
                     let see_all = if has_query {
                         None
                     } else {
@@ -894,11 +960,14 @@ impl Marketplace {
                         } else {
                             "See all ›"
                         };
+                        let see_all_id = section_id.clone();
                         let see_all = div()
                             .id(SharedString::from(format!(
                                 "templates-see-all-{section_id}"
                             )))
-                            .debug_selector(move || see_all_selector.clone())
+                            .debug_selector(move || {
+                                format!("marketplace-templates-see-all-{see_all_id}")
+                            })
                             .role(gpui::Role::Button)
                             .aria_label(if is_active {
                                 format!("Show every template category instead of {label}")
@@ -949,7 +1018,12 @@ impl Marketplace {
                                 )
                                 .child(
                                     div()
-                                        .debug_selector(move || count_selector.clone())
+                                        .debug_selector({
+                                            let section_id = section_id.clone();
+                                            move || {
+                                                format!("marketplace-templates-count-{section_id}")
+                                            }
+                                        })
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .text_color(content(0.64))
@@ -962,22 +1036,26 @@ impl Marketplace {
                         .iter()
                         .map(|template| self.template_card(template, cx))
                         .collect();
-                    let grid_selector = format!("marketplace-templates-grid-{section_id}");
-                    let section_selector = format!("marketplace-templates-section-{section_id}");
+                    let rows = card_rows(cards, usize::from(grid_cols));
+                    let grid_id = section_id.clone();
                     section_els.push(
                         div()
-                            .debug_selector(move || section_selector.clone())
+                            .debug_selector(move || {
+                                format!("marketplace-templates-section-{section_id}")
+                            })
                             .flex()
                             .flex_col()
                             .gap_3()
                             .child(header)
                             .child(
                                 div()
-                                    .debug_selector(move || grid_selector.clone())
-                                    .grid()
-                                    .grid_cols(grid_cols)
+                                    .debug_selector(move || {
+                                        format!("marketplace-templates-grid-{grid_id}")
+                                    })
+                                    .flex()
+                                    .flex_col()
                                     .gap_3()
-                                    .children(cards),
+                                    .children(rows),
                             )
                             .into_any_element(),
                     );
