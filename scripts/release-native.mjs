@@ -67,6 +67,9 @@ function parseArguments(argv) {
       case "--host-packages":
         options.hostPackages = value();
         break;
+      case "--linux-packages":
+        options.linuxPackages = value();
+        break;
       case "--repo":
         options.repo = value();
         break;
@@ -96,6 +99,9 @@ function printHelp() {
   --host-packages <dir> Carpeta con los cuatro paquetes de Native Code Host ya
                         compilados (native-code-host-*.tar.gz y su .sha256);
                         por defecto dist/host. Ver docs/RELEASES.md.
+  --linux-packages <dir> Añade la app de Linux: tarball, .deb y AppImage de
+                        scripts/package-linux.sh con su .sha256. Sin esta
+                        opción la release es solo de Windows.
   --repo <owner/name>   Repositorio de GitHub (por defecto eSagraAI/native-code)
   --published-at <iso>  Fecha ISO de publicación del feed
   --skip-verify         Omite el verificador Rust offline (no recomendado)
@@ -131,7 +137,20 @@ function capture(command, args, options = {}) {
   return (result.stdout ?? "").trim();
 }
 
-function releaseNotesDocument({ version, notes, installerName, portableName, authenticodeSigned }) {
+export function releaseNotesDocument({
+  version,
+  notes,
+  installerName,
+  portableName,
+  authenticodeSigned,
+  linux = [],
+}) {
+  const linuxDownloads = linux.length
+    ? `- Linux: ${linux.map(({ filename }) => `\`${filename}\``).join(", ")}\n`
+    : "";
+  const linuxNeeds = linux.length
+    ? "\nLinux: glibc 2.31 o posterior (Ubuntu 20.04, Debian 11) y un controlador Vulkan.\n"
+    : "";
   const signatureNotice = authenticodeSigned
     ? "Esta build está firmada con Authenticode."
     : "Esta build no está firmada con Authenticode; Windows SmartScreen puede mostrar un aviso.";
@@ -143,7 +162,7 @@ ${notes.trim()}
 
 - Instalador recomendado: \`${installerName}\`
 - Ejecutable portable: \`${portableName}\`
-- Checksums: \`SHA256SUMS.txt\`
+${linuxDownloads}- Checksums: \`SHA256SUMS.txt\`
 - Feed de actualizaciones firmado: \`latest.json\`
 - \`native-code-host-*.tar.gz\`: lo que Native Code instala en un Mac o Linux al
   añadirlo en Ajustes → Connections; no hace falta descargarlo a mano
@@ -152,7 +171,7 @@ ${notes.trim()}
 
 Windows 10/11 x64. El instalador instala por usuario (sin permisos de
 administrador) y conserva tus datos al desinstalar salvo que pidas borrarlos.
-
+${linuxNeeds}
 ${signatureNotice}
 `;
 }
@@ -184,16 +203,7 @@ export function verifyHostPackages(from) {
       `Faltan paquetes del host en ${from}: ${missing.join(", ")}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
     );
   }
-  return HOST_PACKAGES.map((filename) => {
-    const recorded = readFileSync(join(from, `${filename}.sha256`), "utf8").trim().split(/\s+/)[0];
-    const expected = (recorded ?? "").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(expected)) {
-      throw new Error(`El .sha256 de ${filename} no contiene un SHA-256 válido.`);
-    }
-    const sha256 = sha256File(join(from, filename));
-    if (sha256 !== expected) throw new Error(`El SHA-256 de ${filename} no coincide.`);
-    return { filename, sha256 };
-  });
+  return HOST_PACKAGES.map((filename) => ({ filename, sha256: checkedSha256(from, filename) }));
 }
 
 /** Copies every verified host package into the release. */
@@ -205,6 +215,51 @@ export function collectHostPackages(from, outDir) {
   });
 }
 
+/** The desktop app for Linux, as scripts/package-linux.sh names it. */
+export function linuxPackages(version, { deb, short, arch } = LINUX_X64) {
+  return [
+    { filename: `native-code-${version}-linux-${short}.tar.gz` },
+    { filename: `native-code_${version}_${deb}.deb`, target: `linux-${arch}-deb` },
+    { filename: `NativeCode_${version}_${deb}.AppImage`, target: `linux-${arch}-appimage` },
+  ];
+}
+const LINUX_X64 = { deb: "amd64", short: "x64", arch: "x86_64" };
+const LINUX_ARM64 = { deb: "arm64", short: "arm64", arch: "aarch64" };
+
+/**
+ * Checks the Linux packages of this version: the three for x64, and the three
+ * for arm64 when any of them is there.
+ */
+export function verifyLinuxPackages(from, version) {
+  const has = (name) => existsSync(join(from, name));
+  const arm64 = linuxPackages(version, LINUX_ARM64);
+  const packages = [
+    ...linuxPackages(version),
+    ...(arm64.some(({ filename }) => has(filename)) ? arm64 : []),
+  ];
+  const missing = packages
+    .flatMap(({ filename }) => [filename, `${filename}.sha256`])
+    .filter((name) => !has(name));
+  if (missing.length) {
+    throw new Error(
+      `Faltan paquetes de Linux ${version} en ${from}: ${missing.join(", ")}. Compílalos con scripts/package-linux.sh (ver docs/RELEASES.md).`,
+    );
+  }
+  return packages.map((entry) => ({ ...entry, sha256: checkedSha256(from, entry.filename) }));
+}
+
+/** The SHA-256 of a package, once it matches the `.sha256` beside it. */
+function checkedSha256(from, filename) {
+  const recorded = readFileSync(join(from, `${filename}.sha256`), "utf8").trim().split(/\s+/)[0];
+  const expected = (recorded ?? "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expected)) {
+    throw new Error(`El .sha256 de ${filename} no contiene un SHA-256 válido.`);
+  }
+  const sha256 = sha256File(join(from, filename));
+  if (sha256 !== expected) throw new Error(`El SHA-256 de ${filename} no coincide.`);
+  return sha256;
+}
+
 export function ghReleaseArgs({
   version,
   repo,
@@ -212,6 +267,7 @@ export function ghReleaseArgs({
   installerName,
   portableName,
   target,
+  linux = [],
 }) {
   const tag = `v${version}`;
   return [
@@ -223,6 +279,7 @@ export function ghReleaseArgs({
     join(outDir, "SHA256SUMS.txt"),
     join(outDir, "latest.json"),
     ...HOST_PACKAGES.flatMap((name) => [join(outDir, name), join(outDir, `${name}.sha256`)]),
+    ...linux.map(({ filename }) => join(outDir, filename)),
     "--repo",
     repo,
     "--title",
@@ -261,6 +318,8 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     ? resolve(options.hostPackages)
     : join(root, "dist", "host");
   verifyHostPackages(hostPackagesDir);
+  const linuxDir = options.linuxPackages && resolve(options.linuxPackages);
+  const linux = linuxDir ? verifyLinuxPackages(linuxDir, version.raw) : [];
 
   let notes;
   if (options.notesFile) {
@@ -374,6 +433,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   mkdirSync(outDir, { recursive: true });
 
   const hostPackages = collectHostPackages(hostPackagesDir, outDir);
+  for (const { filename } of linux) copyFileSync(join(linuxDir, filename), join(outDir, filename));
 
   const portableName = `native-code-${version.raw}-windows-x64.exe`;
   const portablePath = join(outDir, portableName);
@@ -413,6 +473,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     { filename: portableName, sha256: sha256File(portablePath) },
     { filename: installer.filename, sha256: signedPackage.sha256 },
     ...hostPackages,
+    ...linux,
   ];
   writeFileSync(
     join(outDir, "SHA256SUMS.txt"),
@@ -420,6 +481,21 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     "utf8",
   );
 
+  const assetUrl = (filename) =>
+    `https://github.com/${repo}/releases/download/v${version.raw}/${filename}`;
+  const linuxTargets = Object.fromEntries(
+    linux
+      .filter((entry) => entry.target)
+      .map(({ filename, target }) => {
+        const signed = signArtifact(readFileSync(join(outDir, filename)), {
+          filename,
+          key: signingKey,
+          timestamp,
+        });
+        const { sha256, size, signature } = signed;
+        return [target, { filename, url: assetUrl(filename), sha256, size, signature }];
+      }),
+  );
   const feedFields = buildFeedFields({
     version: version.raw,
     notes,
@@ -427,11 +503,12 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     targets: {
       [WINDOWS_TARGET]: {
         filename: installer.filename,
-        url: `https://github.com/${repo}/releases/download/v${version.raw}/${installer.filename}`,
+        url: assetUrl(installer.filename),
         sha256: signedPackage.sha256,
         size: signedPackage.size,
         signature: signedPackage.signature,
       },
+      ...linuxTargets,
     },
   });
   const feed = signFeed(feedFields, signingKey, {
@@ -459,6 +536,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
       installerName: installer.filename,
       portableName,
       authenticodeSigned: portableSigned,
+      linux,
     }),
     "utf8",
   );
@@ -530,6 +608,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     installerName: installer.filename,
     portableName,
     target,
+    linux,
   });
   console.log(`[release] Publicando ${tag} en ${repo} con gh release create…`);
   run("gh", args, { cwd: root, env });

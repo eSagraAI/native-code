@@ -8,10 +8,17 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { packageNative, runStapler } from "./package-native.mjs";
+import {
+  assertLinuxBinary,
+  desktopEntry,
+  icoImages,
+  packageNative,
+  runStapler,
+} from "./package-native.mjs";
 
 test(
   "Mac preview packaging checks notarization, preserves preview identity and emits both download and updater packages",
@@ -233,5 +240,74 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
         }),
       /Apple did not accept/,
     );
+  },
+);
+
+test("Linux packages take their icons from the app's own icon set", async () => {
+  const ico = await readFile(
+    new URL("../assets/branding/icon.ico", import.meta.url),
+  );
+  const images = icoImages(ico);
+  for (const size of [16, 24, 32, 48, 64, 128, 256]) {
+    const png = images.get(size);
+    assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
+    assert.equal(png.readUInt32BE(16), size);
+  }
+});
+
+test("Linux packages refuse another system's or processor's executable", () => {
+  const elf = (machine) => {
+    const header = Buffer.alloc(64);
+    header.write("\x7fELF", "latin1");
+    header.writeUInt16LE(machine, 18);
+    return header;
+  };
+  assert.equal(assertLinuxBinary(elf(62), "x86_64").deb, "amd64");
+  assert.equal(assertLinuxBinary(elf(183), "aarch64").deb, "arm64");
+  assert.throws(() => assertLinuxBinary(elf(183), "x86_64"), /x86_64/);
+  assert.throws(() => assertLinuxBinary(Buffer.alloc(64), "x86_64"), /x86_64/);
+  assert.throws(() => assertLinuxBinary(elf(62), "riscv64"), /architecture/);
+});
+
+test("the Linux menu entry matches the window's app id", () => {
+  const entry = desktopEntry("native-code").split("\n");
+  assert.ok(entry.includes("StartupWMClass=ai.esagra.nativecode"));
+  assert.ok(entry.includes("Exec=native-code"));
+  assert.ok(entry.includes("Terminal=false"));
+});
+
+test(
+  "the tarball's menu script points at its folder and undoes itself",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const base = await mkdtemp(join(tmpdir(), "native menu-"));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const folder = join(base, "it's 100% $HOME");
+    const data = join(base, "data");
+    const icons = "share/icons/hicolor/48x48/apps";
+    await mkdir(join(folder, icons), { recursive: true });
+    await writeFile(join(folder, icons, "native-code.png"), "png");
+    await writeFile(
+      join(folder, "add-to-menu.sh"),
+      await readFile(new URL("./linux/add-to-menu.sh", import.meta.url)),
+    );
+    const run = (...args) => {
+      const result = spawnSync("sh", [join(folder, "add-to-menu.sh"), ...args], {
+        env: { ...process.env, XDG_DATA_HOME: data },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const entry = join(data, "applications/ai.esagra.nativecode.desktop");
+    const icon = join(data, "icons/hicolor/48x48/apps/native-code.png");
+    run();
+    const text = await readFile(entry, "utf8");
+    const escaped = `${base}/it's 100%% \\\\$HOME/native-code`;
+    assert.ok(text.includes(`Exec="${escaped}"\n`), text);
+    assert.equal(text.replace(/^Exec=.*$/m, "Exec=native-code"), desktopEntry("native-code"));
+    await access(icon);
+    run("--remove");
+    await assert.rejects(access(entry));
+    await assert.rejects(access(icon));
   },
 );
