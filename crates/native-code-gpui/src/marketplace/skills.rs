@@ -1942,6 +1942,48 @@ impl Marketplace {
         rows.push(MarketRow::SkillsTop);
         let initial_loading =
             self.skills.loading && !self.skills.loaded && self.skills.items.is_empty();
+        let derived = self.skills_derived();
+        if initial_loading || derived.sections.is_empty() {
+            rows.push(MarketRow::SkillsBody);
+            return;
+        }
+        let revision = self.skills_builds;
+        let cols = self.grid_columns() as usize;
+        for (section, group) in derived.sections.iter().enumerate() {
+            rows.push(MarketRow::SkillsSectionHeader { section });
+            let grid_cols = if group.skills.len() == 1 { 1 } else { cols };
+            let count = group.skills.len().div_ceil(grid_cols.max(1)).max(1);
+            for row in 0..count {
+                rows.push(MarketRow::SkillsCards {
+                    section,
+                    row,
+                    cols: grid_cols,
+                    revision,
+                });
+            }
+        }
+        if derived.remaining > 0 {
+            rows.push(MarketRow::SkillsMore);
+        }
+    }
+
+    pub(super) fn skills_row(&mut self, row: &MarketRow, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            MarketRow::SkillsTop => self.skills_top(cx),
+            MarketRow::SkillsBody => self.skills_body(cx),
+            MarketRow::SkillsSectionHeader { section } => self.skills_section_header(*section, cx),
+            MarketRow::SkillsCards {
+                section, row, cols, ..
+            } => self.skills_section_cards(*section, *row, *cols, cx),
+            MarketRow::SkillsMore => self.skills_more(cx),
+            MarketRow::SkillsDetail => self.skills_detail_section(cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn skills_top(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let initial_loading =
+            self.skills.loading && !self.skills.loaded && self.skills.items.is_empty();
         let busy = self.skills.busy.is_some();
         let derived = self.skills_derived();
         let has_query = derived.has_query;

@@ -656,7 +656,9 @@ async fn tour(
                                     view.select_tab(MarketplaceTab::Skills, cx);
                                 }
                                 "skill-detail" => {
-                                    if let Some(id) = skill_id.clone() {
+                                    if let Some(id) =
+                                        view.skills.items.first().map(|s| s.id.clone())
+                                    {
                                         view.start_skill_detail(id, cx);
                                     }
                                 }
