@@ -357,8 +357,8 @@ impl Shell {
     }
 
     /// Whether native OS notifications are enabled and authorized, replacing
-    /// the legacy hidden-to-tray balloon on Windows.
-    #[cfg(target_os = "windows")]
+    /// the hidden-to-tray balloon.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[cfg_attr(test, allow(dead_code))]
     pub(super) fn native_notifications_active(&self) -> bool {
         self.workspace.preferences.notifications
@@ -448,11 +448,11 @@ impl Shell {
     }
 
     /// The Bot a session's notifications come from: its name, and on Windows
-    /// its avatar. An ordinary thread has neither.
+    /// and Linux its avatar. An ordinary thread has neither.
     fn notice_sender(&self, id: i64, cx: &App) -> Option<(String, Option<std::path::PathBuf>)> {
         let bots = self.bots.as_ref()?.read(cx);
         let name = bots.notification_sender(id)?;
-        let avatar = cfg!(target_os = "windows")
+        let avatar = cfg!(any(target_os = "windows", target_os = "linux"))
             .then(|| bots.notification_avatar(id, &cx.svg_renderer()))
             .flatten();
         Some((name, avatar))
@@ -862,7 +862,7 @@ impl Shell {
                 this.leave_app_search(cx);
                 // A toast clicked while the window sits in the tray must
                 // restore the window before opening its target.
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 if !this.window_visible {
                     crate::tray::show(window);
                     this.window_visible = true;

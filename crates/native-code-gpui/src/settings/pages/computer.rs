@@ -71,6 +71,17 @@ fn runtime_badge(runtime: &RuntimeInfo) -> (&'static str, Hsla) {
     }
 }
 
+/// What the engine needs from this computer.
+fn requirements() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS with Accessibility and Screen Recording allowed for Cua Driver."
+    } else if cfg!(target_os = "linux") {
+        "An X11 session with accessibility (AT-SPI) turned on. No admin rights."
+    } else {
+        "Windows 10 or 11 (x64) with a signed-in desktop. No admin rights."
+    }
+}
+
 impl SettingsView {
     fn computer_service(
         &self,
@@ -175,8 +186,7 @@ impl SettingsView {
         let Some(service) = self.computer_service() else {
             return;
         };
-        if self.computer.busy.is_some() || !cfg!(all(target_os = "windows", target_arch = "x86_64"))
-        {
+        if self.computer.busy.is_some() || !native_code_core::computer::platform_supported() {
             return;
         }
         self.computer.generation = self.computer.generation.wrapping_add(1);
@@ -365,7 +375,7 @@ impl SettingsView {
         let supported = status
             .as_ref()
             .map(|s| s.platform_supported)
-            .unwrap_or(cfg!(target_os = "windows"));
+            .unwrap_or_else(native_code_core::computer::platform_supported);
         let busy = self.computer.busy.clone();
         let feedback = self.computer.notice.clone();
         let loading = self.computer.loading;
@@ -497,7 +507,10 @@ impl SettingsView {
             false,
             titled(
                 "Apps agents can use",
-                format!("Standard: any app, with Windows itself and signed-in profiles protected. Limited: only {allowed}."),
+                format!(
+                    "Standard: any app, with {} itself and signed-in profiles protected. Limited: only {allowed}.",
+                    native_code_core::computer::platform_name()
+                ),
             ),
             None,
             vec![permission],
@@ -715,7 +728,7 @@ impl SettingsView {
             Some("computer-requirements"),
             false,
             "Requirements",
-            Some("Windows 10 or 11 (x64) with a signed-in desktop. No admin rights.".into()),
+            Some(requirements().into()),
             vec![],
         ));
         rows.push(self.row(

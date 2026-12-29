@@ -1,11 +1,11 @@
 //! The shell's half of the notification-area icon.
 //!
-//! The icon lives in `crate::tray`: it owns the Win32 window, its menu and the
-//! hide/restore of the workspace window. Here the shell publishes what that
+//! The icon lives in `crate::tray`: it owns the platform's icon, its menu and
+//! the hide/restore of the workspace window. Here the shell publishes what that
 //! menu should say and performs the command a click sends back, always on the
 //! main thread and always outside the window procedure.
 use super::*;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::tray::{self, Command};
 
 impl Shell {
@@ -13,7 +13,7 @@ impl Shell {
     /// preference turns off. Idempotent: the settings pages call it on every
     /// change.
     pub(super) fn init_tray(&mut self, cx: &mut Context<Self>) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if cx.is_test() {
                 return;
@@ -42,7 +42,7 @@ impl Shell {
                 }
             }));
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = cx;
         }
@@ -56,7 +56,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let _ = cx;
             if self.tray_commands.is_none() {
@@ -77,7 +77,7 @@ impl Shell {
                     .collect(),
             });
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             // No notification area: the window is the app while it is up.
             let _ = (threads, bots, window, cx);
@@ -86,7 +86,7 @@ impl Shell {
     }
 
     /// One click in the notification area: show, hide, quit or open work.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn tray_command(&mut self, command: Command, cx: &mut Context<Self>) {
         match command {
             Command::Show => {
@@ -128,7 +128,7 @@ impl Shell {
 
     /// Focuses the window, then runs something that needs it, once the effect
     /// cycle has released the entities on the stack.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn tray_open(
         &mut self,
         cx: &mut Context<Self>,
@@ -152,7 +152,7 @@ impl Shell {
 
     /// "Quit Native Code" from the tray menu: it asks about unsaved files the
     /// same way closing the window does.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn quit_from_tray(&mut self, cx: &mut Context<Self>) {
         let Some(handle) = self.window_handle else {
             crate::quit(cx);
@@ -172,9 +172,10 @@ impl Shell {
 
     /// Closing the window with "Close to tray" on: the threads, terminals and
     /// child processes keep running behind the notification-area icon.
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     pub(super) fn hide_to_tray(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if !self.workspace.preferences.close_to_tray || self.unsaved_files(cx) {
+        if !self.workspace.preferences.close_to_tray || !tray::available() || self.unsaved_files(cx)
+        {
             return false;
         }
         if !self.tray_hinted {

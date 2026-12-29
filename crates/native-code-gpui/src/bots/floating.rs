@@ -2,7 +2,7 @@
 //! apps without activating Native Code, and its rail moves between Bots without
 //! touching the workspace window's selection.
 use super::*;
-use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
+use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
 /// A 464pt conversation plus the 56pt Bot rail beside it.
 const WIDTH: f32 = 520.;
 const HEIGHT: f32 = 640.;
@@ -18,6 +18,7 @@ pub(super) struct Floating {
     /// Opens without focus must not steal it from the current app.
     focus_on_open: bool,
     window_configured: bool,
+    window_title: String,
     activation: Option<Subscription>,
     /// Repaint the header while the selected chat streams or changes state.
     chat_observation: Option<(String, Subscription)>,
@@ -350,11 +351,14 @@ impl gpui::Render for Floating {
         if !self.window_configured {
             self.window_configured = true;
             crate::window_style::borderless_popup(window);
-            cx.spawn(async move |this, cx| {
+            // The view has no window of its own until it is drawn, so an update
+            // through it could reach the main one.
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                let _ = this.update_in(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, _| {
                     crate::window_style::borderless_popup(window);
                 });
             })
@@ -405,6 +409,9 @@ impl gpui::Render for Floating {
             let c = c.read(cx);
             (c.bot_state().to_owned(), c.busy)
         });
+        if let Some(bot) = &bot {
+            crate::platform::name_window(window, &mut self.window_title, &bot.label());
+        }
         let light = is_light();
         div()
             .id("floating-bot")
@@ -698,11 +705,13 @@ impl Bots {
             }
             None => Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx),
         };
+        let (kind, window_decorations) = crate::platform::chat_window();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(400.), px(480.))),
             titlebar: None,
-            kind: WindowKind::PopUp,
+            kind,
+            window_decorations,
             focus,
             is_resizable: true,
             is_movable: true,
@@ -710,6 +719,7 @@ impl Bots {
             display_id: display.map(|d| d.id()),
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             app_id: Some("ai.esagra.nativecode.chat".into()),
+            icon: crate::platform::window_icon(),
             ..Default::default()
         };
         // Opening a window draws its root immediately. Release the manager's
@@ -731,6 +741,7 @@ impl Bots {
                         focused: None,
                         focus_on_open: focus,
                         window_configured: false,
+                        window_title: String::new(),
                         activation: None,
                         chat_observation: None,
                         _observe: observation,

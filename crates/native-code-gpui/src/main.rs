@@ -78,6 +78,7 @@ mod pane_motion;
 mod particle_text;
 mod phase_tile;
 mod pickers;
+mod platform;
 mod popover;
 mod preview_text;
 mod primitives;
@@ -118,7 +119,7 @@ mod tokens;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 mod transcript;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod tray;
 mod usage_dashboard;
 mod usage_footer;
@@ -578,6 +579,9 @@ fn main() {
         sessions.len(),
         app_log::current_log_path().display(),
     );
+    platform::require_display();
+    #[cfg(target_os = "linux")]
+    platform::hide_software_vulkan();
     let platform = gpui_platform::current_platform(false);
     let title_raster = particle_text::GlyphRaster(platform.text_system());
     gpui::Application::with_platform(platform)
@@ -613,7 +617,11 @@ fn main() {
             app_menu::bind(cx);
             usage_footer::bind(cx);
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                // The dock belongs to the main window and cannot bring it back.
+                let dock = |window: &gpui::AnyWindowHandle| {
+                    window.downcast::<shell::dock::DockView>().is_some()
+                };
+                if cx.windows().iter().all(dock) {
                     quit(cx)
                 }
             })
@@ -629,6 +637,7 @@ fn main() {
                     // Linux desktops match this to the .desktop file's
                     // StartupWMClass to show the app icon.
                     app_id: Some("ai.esagra.nativecode".into()),
+                    icon: platform::window_icon(),
                     window_background: theme::window_backdrop(true),
                     // GPUI owns the custom chrome. AppKit must not reinterpret
                     // its controls as native titlebar double-click/drag gestures.
@@ -649,6 +658,8 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
+                    #[cfg(target_os = "linux")]
+                    platform::restore_vulkan();
                     // Install the menu one frame later, after the first frame presents.
                     window.on_next_frame(|window, _| {
                         let first_frame_ms = frame_log::since_start_ms().unwrap_or(0);
@@ -727,7 +738,7 @@ fn main() {
                     shell
                 },
             )
-            .expect("open GPUI window");
+            .unwrap_or_else(|error| platform::no_window(&error));
             cx.activate(true);
         });
     app_log::shutdown();

@@ -2,8 +2,9 @@
 //!
 //! The app owns a hidden message window and the notification-area icon; every
 //! click travels back to the shell as a [`Command`] over a channel, so no
-//! window procedure ever borrows the app. Windows only: macOS keeps its own
-//! status item in `bots/status.rs`, and elsewhere closing a window quits.
+//! window procedure ever borrows the app. Linux publishes the same menu as a
+//! StatusNotifierItem in `tray/linux.rs`; macOS keeps its own status item in
+//! `bots/status.rs`. Each platform exposes the same functions.
 use std::cell::RefCell;
 
 /// A tray action the shell performs on the main thread.
@@ -70,6 +71,10 @@ fn store_model(model: Model) {
 pub(crate) fn set_shown(shown: bool) {
     MODEL.with(|slot| slot.borrow_mut().shown = shown);
 }
+
+#[cfg(target_os = "linux")]
+#[path = "tray/linux.rs"]
+mod platform;
 
 #[cfg(windows)]
 mod platform {
@@ -574,6 +579,11 @@ mod platform {
 
     /// Removes the icon and the message window. Without this the notification
     /// area keeps a ghost icon until the pointer passes over it.
+    /// Windows always has a notification area.
+    pub(crate) fn available() -> bool {
+        true
+    }
+
     pub(crate) fn remove() {
         ICON.with(|icon| {
             if let Some(icon) = icon.borrow_mut().take() {
@@ -592,8 +602,7 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
-pub(crate) use platform::{balloon, hide, remove, show, start, update, visible};
+pub(crate) use platform::{available, balloon, hide, remove, show, start, update, visible};
 
 #[cfg(test)]
 mod tests {

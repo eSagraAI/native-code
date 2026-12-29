@@ -1717,7 +1717,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let service =
             Arc::new(native_code_core::vault::VaultService::start(dir.join("vault")).unwrap());
-        service.ensure_ready().unwrap();
+        // A passphrase keeps the test away from the user's own keyring.
+        service
+            .initialize(
+                native_code_core::vault::KeyMode::Passphrase,
+                Some("fixture-passphrase"),
+            )
+            .unwrap();
         let existing = service
             .add_entry(EntryInput {
                 name: "Stripe".into(),

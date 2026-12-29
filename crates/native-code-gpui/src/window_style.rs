@@ -75,7 +75,14 @@ pub(crate) fn non_activating_popup(window: &gpui::Window) -> bool {
     bordered
 }
 
-#[cfg(not(windows))]
+/// Takes the window manager's frame off a chat in its own window.
+#[cfg(target_os = "linux")]
+pub(crate) fn borderless_popup(window: &gpui::Window) -> bool {
+    use crate::platform::x11;
+    x11::id(window).map(x11::float).is_some()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn borderless_popup(_window: &gpui::Window) -> bool {
     false
 }
