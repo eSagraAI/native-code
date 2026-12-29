@@ -1,9 +1,10 @@
 //! Settings -> Vault: the encrypted secrets vault in its frictionless form.
 //!
 //! The vault is ready when Native Code opens (AES-256-GCM at rest, master key
-//! protected by the signed-in Windows user with DPAPI). This page keeps only
-//! the essentials: status, simple search, add entry (name, kind, masked value)
-//! and delete with an inline confirmation. A legacy passphrase vault shows a
+//! protected by the signed-in Windows user with DPAPI, or by the desktop
+//! keyring on Linux). Without a keyring the page asks for a master passphrase
+//! instead. It keeps only the essentials: status, simple search, add entry (name, kind, masked value)
+//! and delete with an inline confirmation. On Windows a legacy passphrase vault shows a
 //! single non-destructive migration card to move it to DPAPI.
 //!
 //! All vault work runs on the background executor; the page keeps only entry
@@ -64,17 +65,17 @@ fn service() -> Option<Arc<VaultService>> {
     native_code_core::vault::global()
 }
 
-/// The status and entry metadata read on a background thread. A DPAPI vault
-/// is normally already unlocked by the service at startup; if a transient
-/// unlock error left it closed, retry the DPAPI unwrap here without any UI
-/// friction. Legacy passphrase vaults remain for the one-time migration card.
+/// The status and entry metadata read on a background thread. A vault that
+/// opens with the user's session is normally already unlocked by the service at
+/// startup; if a transient error left it closed, retry here without any UI
+/// friction. Passphrase vaults remain for their own card.
 fn vault_snapshot(service: &VaultService) -> (VaultStatusView, Vec<EntryView>) {
     let _ = service.ensure_ready();
     let mut status = service.status();
     if status.initialized
         && status.locked
         && !status.migration_required
-        && status.key_mode == Some(KeyMode::Dpapi)
+        && status.key_mode.is_some_and(KeyMode::is_automatic)
         && service.unlock(None).is_ok()
     {
         status = service.status();
@@ -85,6 +86,16 @@ fn vault_snapshot(service: &VaultService) -> (VaultStatusView, Vec<EntryView>) {
         Vec::new()
     };
     (status, entries)
+}
+
+/// What opens the vault, in words.
+fn protection_of(status: &VaultStatusView) -> &'static str {
+    match status.key_mode {
+        Some(KeyMode::Passphrase) => "unlocked with your master passphrase",
+        Some(KeyMode::Keyring) => "unlocked with your system keyring",
+        Some(KeyMode::Dpapi) => "unlocked with your Windows account",
+        None => "not created yet",
+    }
 }
 
 fn vault_tags(text: &str) -> Vec<String> {
@@ -103,6 +114,8 @@ fn vault_field_spec(key: &str) -> (&'static str, &'static str, bool) {
         "vault-add-notes" => ("Notes", "Optional", false),
         "vault-add-tags" => ("Tags", "tag1, tag2", false),
         "vault-migrate-passphrase" => ("Current master passphrase", "Old passphrase", true),
+        "vault-passphrase" => ("Master passphrase", "At least 8 characters", true),
+        "vault-passphrase-confirm" => ("Repeat the passphrase", "Repeat it", true),
         _ => ("Value", "Value", false),
     }
 }
@@ -390,6 +403,120 @@ impl SettingsView {
         }));
     }
 
+    /// Creates the vault with a master passphrase, or unlocks an existing one,
+    /// on a computer whose session cannot protect it.
+    fn vault_submit_passphrase(&mut self, create: bool, cx: &mut Context<Self>) {
+        if self.vault.busy.is_some() {
+            return;
+        }
+        let passphrase = self.vault_value("vault-passphrase", cx);
+        let problem = if passphrase.is_empty() {
+            Some("Enter the master passphrase.")
+        } else if create && passphrase.chars().count() < 8 {
+            Some("Use at least 8 characters.")
+        } else if create && passphrase != self.vault_value("vault-passphrase-confirm", cx) {
+            Some("The two passphrases are different.")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.vault.notice = Some((problem.into(), true));
+            cx.notify();
+            return;
+        }
+        let Some(service) = service() else {
+            self.vault.notice = Some(("The vault service is unavailable.".into(), true));
+            cx.notify();
+            return;
+        };
+        self.vault.generation += 1;
+        let generation = self.vault.generation;
+        self.vault.busy = Some(
+            if create {
+                "Creating the vault…"
+            } else {
+                "Unlocking the vault…"
+            }
+            .into(),
+        );
+        self.vault.notice = None;
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            if create {
+                service.initialize(KeyMode::Passphrase, Some(&passphrase))
+            } else {
+                service.unlock(Some(&passphrase))
+            }
+        });
+        self.vault.task = Some(cx.spawn(async move |this, cx| {
+            let outcome = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.vault.generation != generation {
+                    return;
+                }
+                this.vault.busy = None;
+                this.vault_clear_field("vault-passphrase", cx);
+                this.vault_clear_field("vault-passphrase-confirm", cx);
+                match outcome {
+                    Ok(()) => this.refresh_vault(cx),
+                    Err(error) => this.vault.notice = Some((error, true)),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn vault_passphrase_group(&mut self, create: bool, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.vault.busy.is_some();
+        let mut rows = Vec::new();
+        let passphrase = self.vault_field("vault-passphrase", cx);
+        let submit = primary_button(
+            "vault-passphrase-submit",
+            if create { "Create vault" } else { "Unlock" },
+            busy,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.vault_submit_passphrase(create, cx)))
+        .into_any_element();
+        let field = |input: AnyElement| div().w(px(240.)).child(input).into_any_element();
+        let first = vec![field(passphrase.into_any_element())];
+        if create {
+            rows.push(self.row(None, true, "Passphrase", None, first));
+            let confirm = self.vault_field("vault-passphrase-confirm", cx);
+            rows.push(self.row(
+                None,
+                false,
+                "Repeat it",
+                None,
+                vec![field(confirm.into_any_element()), submit],
+            ));
+        } else {
+            let mut controls = first;
+            controls.push(submit);
+            rows.push(self.row(None, true, "Passphrase", None, controls));
+        }
+        let (title, detail, footer) = if create {
+            (
+                "Protect your vault",
+                "This session has no system keyring, so a passphrase encrypts your secrets.",
+                "You type it once each time Native Code starts. It is never saved, and nobody can recover it.",
+            )
+        } else {
+            (
+                "Unlock your vault",
+                "Your secrets are encrypted with your master passphrase.",
+                "It stays unlocked until Native Code closes. The passphrase is never saved.",
+            )
+        };
+        self.group(
+            None,
+            true,
+            titled(title, detail),
+            Some(footer.into()),
+            None,
+            rows,
+        )
+    }
+
     fn vault_add_form(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let busy = self.vault.busy.is_some();
         let kinds = div()
@@ -615,16 +742,19 @@ impl SettingsView {
             false,
             titled(
                 "Protection",
-                format!(
-                    "AES-256-GCM, unlocked with your Windows account. {}",
-                    status.file
-                ),
+                format!("AES-256-GCM, {}. {}", protection_of(status), status.file),
             ),
             None,
             vec![match status.key_mode {
-                Some(KeyMode::Dpapi) => status_badge("Ready", status_ok(), false),
-                Some(KeyMode::Passphrase) => status_badge("Old passphrase", status_warn(), false),
-                None => status_badge("Unavailable", status_fail(), false),
+                Some(KeyMode::Passphrase) if status.migration_required => {
+                    status_badge("Old passphrase", status_warn(), false)
+                }
+                Some(KeyMode::Passphrase) if status.locked => {
+                    status_badge("Locked", status_warn(), false)
+                }
+                Some(_) if !status.locked => status_badge("Ready", status_ok(), false),
+                None if !status.initialized => status_badge("Not set up", status_warn(), false),
+                _ => status_badge("Unavailable", status_fail(), false),
             }],
         );
         self.group(None, false, "Agents", None, None, vec![tools, protection])
@@ -685,12 +815,17 @@ impl SettingsView {
         if status.migration_required {
             page.push(self.vault_migration_group(cx));
             page.push(self.vault_tools(&status, cx));
+        } else if status.needs_passphrase()
+            || (!status.initialized && KeyMode::SYSTEM == KeyMode::Keyring)
+        {
+            page.push(self.vault_passphrase_group(!status.initialized, cx));
+            page.push(self.vault_tools(&status, cx));
         } else if status.locked || !status.initialized {
             let message = status.notice.clone().unwrap_or_else(|| {
                 if status.locked {
-                    "Windows could not unlock the vault for this account.".into()
+                    "The vault could not be unlocked for this account.".into()
                 } else {
-                    "The vault needs Windows.".into()
+                    "The vault has not been created yet.".into()
                 }
             });
             page.push(self.lead(vec![self.row(
@@ -726,11 +861,15 @@ mod tests {
             "vault-add-notes",
             "vault-add-tags",
             "vault-migrate-passphrase",
+            "vault-passphrase",
+            "vault-passphrase-confirm",
         ] {
             assert!(keys.insert(key), "duplicate field key {key}");
         }
         assert!(vault_field_spec("vault-add-value").2);
         assert!(vault_field_spec("vault-migrate-passphrase").2);
+        assert!(vault_field_spec("vault-passphrase").2);
+        assert!(vault_field_spec("vault-passphrase-confirm").2);
         assert!(!vault_field_spec("vault-add-name").2);
         assert!(!vault_field_spec("vault-search").2);
         // The old passphrase/auto-lock/export controls are gone from the page.

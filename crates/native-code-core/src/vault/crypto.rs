@@ -3,9 +3,11 @@
 //! Every secret is sealed with AES-256-GCM under a random 96-bit nonce that is
 //! generated fresh for each write, so two writes of the same plaintext never
 //! share a nonce. The 256-bit master key is itself wrapped before it touches
-//! disk: with Windows DPAPI (`CryptProtectData`, user scope, no UI) or with a
-//! key derived from the user's master passphrase (PBKDF2-HMAC-SHA256). Key
-//! material and plaintext buffers are zeroized on drop.
+//! disk: with Windows DPAPI (`CryptProtectData`, user scope, no UI), with a key
+//! kept in the desktop's keyring (Linux, macOS) or with a key derived from the
+//! user's master passphrase (PBKDF2-HMAC-SHA256). Key material and plaintext
+//! buffers are zeroized on drop.
+use super::system_key;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use sha2::Sha256;
@@ -145,9 +147,40 @@ pub fn unwrap_with_passphrase(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrappedKey {
     /// Empty for DPAPI blobs (DPAPI manages its own nonce); the GCM nonce for
-    /// passphrase wraps.
+    /// keyring and passphrase wraps.
     pub nonce: Vec<u8>,
     pub data: Vec<u8>,
+}
+
+/// The keyring entry of a wrap. The nonce is random and unique per wrap, so it
+/// names the entry without adding a field to the vault header.
+fn keyring_account(nonce: &[u8]) -> String {
+    let id: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("vault-{id}")
+}
+
+/// Wraps the master key with a fresh key kept in the desktop's keyring. `aad`
+/// binds the wrap to the vault header.
+pub fn wrap_with_keyring(master: &MasterKey, aad: &[u8]) -> Result<WrappedKey, String> {
+    let kek = MasterKey::generate();
+    let nonce = random_nonce();
+    let data = seal(kek.expose(), &nonce, master.expose(), aad)?;
+    system_key::save(&keyring_account(&nonce), kek.expose())?;
+    Ok(WrappedKey {
+        nonce: nonce.to_vec(),
+        data: data.to_vec(),
+    })
+}
+
+/// Unwraps the master key with the key the desktop's keyring holds for it.
+pub fn unwrap_with_keyring(wrapped: &WrappedKey, aad: &[u8]) -> Result<MasterKey, String> {
+    const DAMAGED: &str =
+        "The vault key does not match the one in the system keyring; the file may have been modified.";
+    let nonce: &[u8; NONCE_BYTES] = wrapped.nonce.as_slice().try_into().map_err(|_| DAMAGED)?;
+    let kek = system_key::load(&keyring_account(nonce))?;
+    let plain = open(&kek, nonce, &wrapped.data, aad).map_err(|_| DAMAGED)?;
+    let bytes: [u8; KEY_BYTES] = plain.as_slice().try_into().map_err(|_| DAMAGED)?;
+    Ok(MasterKey::from_bytes(bytes))
 }
 
 /// Zeroizes a byte buffer in place; used for plaintext scratch space.
@@ -329,6 +362,42 @@ mod tests {
         );
         // Short passphrases are rejected at wrap time.
         assert!(wrap_with_passphrase(&master, "short", &salt, 1_000, aad).is_err());
+    }
+
+    #[test]
+    fn keyring_wrap_round_trip_needs_its_own_key_and_header() {
+        let master = MasterKey::generate();
+        let wrapped = wrap_with_keyring(&master, b"header").unwrap();
+        assert_ne!(wrapped.data[..KEY_BYTES], master.expose()[..]);
+        let opened = unwrap_with_keyring(&wrapped, b"header").unwrap();
+        assert_eq!(opened.expose(), master.expose());
+        assert!(unwrap_with_keyring(&wrapped, b"other").is_err());
+
+        let other = wrap_with_keyring(&master, b"header").unwrap();
+        let mixed = WrappedKey {
+            nonce: other.nonce,
+            data: wrapped.data.clone(),
+        };
+        assert!(unwrap_with_keyring(&mixed, b"header").is_err());
+
+        system_key::store::forget(&keyring_account(&wrapped.nonce));
+        assert!(unwrap_with_keyring(&wrapped, b"header")
+            .err()
+            .unwrap()
+            .contains("no key for this vault"));
+    }
+
+    #[test]
+    fn a_slow_keyring_does_not_hold_the_caller() {
+        let waited = system_key::within(std::time::Duration::from_millis(20), || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Ok(())
+        });
+        assert_eq!(waited, Err(system_key::WAITING.into()));
+        assert_eq!(
+            system_key::within(std::time::Duration::from_secs(5), || Ok(7)),
+            Ok(7)
+        );
     }
 
     #[test]

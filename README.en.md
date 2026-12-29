@@ -22,8 +22,8 @@ and memory work for you across projects, with built-in email and an encrypted
 vault. GPUI interface, Rust logic: no webview, no React, no Node.js at
 runtime.
 
-**Windows 10/11 x64** is the active platform. macOS and Linux are future
-ports.
+**Windows 10/11 x64** is the main platform. There is a desktop version for
+**Linux x86_64** ([install](docs/INSTALL.md#linux)); macOS is a future port.
 
 ## Download
 

@@ -811,13 +811,14 @@ mod tests {
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            let mut canonical = dir.canonicalize().unwrap();
+            let canonical = dir.canonicalize().unwrap();
             // Git for Windows rejects the `\\?\` extended-length prefix when
             // creating a linked worktree's `.git` file.
             #[cfg(windows)]
-            if let Some(rest) = canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-                canonical = PathBuf::from(rest);
-            }
+            let canonical = match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                Some(rest) => PathBuf::from(rest),
+                None => canonical,
+            };
             Self(canonical)
         }
     }

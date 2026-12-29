@@ -104,6 +104,16 @@ parking_lot = "0.12"
 # The workspace window's HWND, the only public route to it from app code.
 raw-window-handle = "0.6"
 
+# The tray icon, desktop notices and the X11 requests GPUI has no call for.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+notify-rust = "4"
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["randr", "shape"] }
+# Packages must start on any distribution: no system OpenSSL or D-Bus library.
+keyring = { version = "3.6", default-features = false, features = ["vendored"] }
+openssl = { version = "0.10", features = ["vendored"] }
+
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"

@@ -1637,8 +1637,10 @@ entidad `Bots`.
 - `npm run build` → `scripts/build-native.mjs`: compila en `release`; en macOS
   genera el bundle `.app` (firma local ad-hoc por defecto).
 - `scripts/package-native.mjs`: empaqueta un binario ya compilado en `.dmg` /
-  `.app.tar.gz` (macOS, con notarización opcional), `.deb` / `.AppImage`
-  (Linux), `.rpm` y `.exe` NSIS (Windows).
+  `.app.tar.gz` (macOS, con notarización opcional), `.deb` / `.AppImage` /
+  `.tar.gz` (Linux), `.rpm` y `.exe` NSIS (Windows).
+- `scripts/package-linux.sh` compila y empaqueta la app de Linux;
+  `scripts/linux/Dockerfile` es el Ubuntu 20.04 que fija la glibc mínima.
 - `scripts/bundle-native-macos.sh`: construye `Info.plist`, copia iconos
   (`assets/branding/`), licencias (`docs/licenses/`, `NOTICE`, `LICENSE` y
   licencias de assets) y firma.
@@ -1691,7 +1693,32 @@ entidad `Bots`.
   terminar procesos; `tray::set_shown` sincroniza el estado del menú aunque no
   haya render del Shell. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
 
-## Ask the screen (Windows)
+## Capa de plataforma
+
+`crates/native-code-gpui/src/platform.rs` responde qué permite el escritorio:
+`dock()`, `tray()`, `ask_screen()`, `wayland()`, `chat_window()` y `focus_popup()`.
+Las vistas y Settings preguntan ahí en vez de mirar el sistema operativo, así que
+un port rellena sus respuestas en un sitio. Lo que cambia de verdad vive en un
+módulo por sistema, detrás de la misma API:
+
+| Función | Windows | Linux |
+| --- | --- | --- |
+| Ventanas (dock, foco, región, ocultar) | Win32 en `shell/dock/window.rs` y `window_style.rs` | `platform/x11.rs` (x11rb: RandR, SHAPE, EWMH) |
+| Bandeja | `tray.rs` | `tray/linux.rs` (StatusNotifierItem) |
+| Atajo global | `global_hotkey.rs` | `global_hotkey/linux.rs` (XGrabKey) |
+| Captura | `ask_screen/capture.rs` | `ask_screen/capture_linux.rs` |
+| Notificaciones | `notifications/platform_windows.rs` | `notifications/platform_linux.rs` |
+| Clave del vault | DPAPI, `vault/crypto.rs` | Llavero, `vault/system_key.rs` |
+
+En Linux, `main` llama a `hide_software_vulkan()` antes de crear GPUI: deja a wgpu solo
+los controladores de Vulkan con hardware, y sin ninguno pinta por OpenGL. El Vulkan por
+software de Mesa anterior a la 24 abre ventanas negras. `restore_vulkan()` quita esas
+variables antes de lanzar ningún terminal o motor.
+
+En macOS cada función responde hoy que no está disponible o usa el camino genérico
+de GPUI; `system_key.rs` ya vale para su llavero.
+
+## Ask the screen (Windows y Linux X11)
 
 - **Atajo global y overlay** (`crates/native-code-gpui/src/global_hotkey.rs`,
   `ask_screen/{mod,geometry,chooser,capture}.rs`, `shell/ask_screen.rs`):
@@ -1842,6 +1869,6 @@ entidad `Bots`.
   separado `scripts/editor-tools/` (F2); no forman parte del build de la app y
   requieren `npm ci --prefix scripts/editor-tools` solo para regenerarlos.
 - No hay feed de actualizaciones ni automatización de releases propio (F5).
-- El objetivo activo es Windows 10/11 x64; macOS y Linux quedan como puertos
-  futuros. La verificación de plataforma es desigual (ver
+- El objetivo principal es Windows 10/11 x64, con versión de escritorio para Linux
+  x86_64; macOS queda como puerto futuro. La verificación de plataforma es desigual (ver
   [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md)).

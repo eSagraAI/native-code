@@ -6,8 +6,17 @@ pub(crate) enum Cue {
     Input,
     LinkedActivity,
 }
+/// What plays a WAV file, in the order to try: PipeWire, PulseAudio and ALSA
+/// on Linux.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+const PLAYERS: &[&str] = if cfg!(target_os = "macos") {
+    &["/usr/bin/afplay"]
+} else {
+    &["pw-play", "paplay", "aplay"]
+};
+
 pub(crate) fn play(cue: Cue) {
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
     std::thread::spawn(move || {
         let directory = crate::data_dir().join("sounds");
         if std::fs::create_dir_all(&directory).is_err() {
@@ -21,19 +30,23 @@ pub(crate) fn play(cue: Cue) {
         if !path.exists() && std::fs::write(&path, wave(cue)).is_err() {
             return;
         }
-        let mut command = std::process::Command::new("/usr/bin/afplay");
-        command
-            .arg(path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        native_code_core::process::configure_child(&mut command);
-        let _ = command.status();
+        for player in PLAYERS {
+            let mut command = std::process::Command::new(player);
+            command
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            native_code_core::process::configure_child(&mut command);
+            if command.status().is_ok_and(|status| status.success()) {
+                return;
+            }
+        }
     });
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
     let _ = cue;
 }
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn wave(cue: Cue) -> Vec<u8> {
     type Layer = (f32, f32, f32, f32, f32, f32);
     type Recipe = (f32, &'static [Layer], f32, f32, f32);

@@ -200,7 +200,7 @@ fn older_equal_and_newer_current_versions_are_not_offered() {
 fn wrong_target_identity_schema_and_artifact_fields_are_rejected() {
     assert!(verify_feed(FEED, &config("0.1.0"), "windows-aarch64-nsis")
         .unwrap_err()
-        .contains("No native update package"));
+        .contains("cannot update itself"));
 
     let cases: [ManifestCase; 12] = [
         ("schema", |m| m.schema = 2),
@@ -245,7 +245,7 @@ fn wrong_target_identity_schema_and_artifact_fields_are_rejected() {
     missing_target.targets.clear();
     assert!(select(missing_target, &config("0.1.0"), TARGET)
         .unwrap_err()
-        .contains("No native update package"));
+        .contains("cannot update itself"));
 
     let mut bad_signature = valid_manifest("0.2.0");
     bad_signature.targets.get_mut(TARGET).unwrap().signature = "invalid".into();

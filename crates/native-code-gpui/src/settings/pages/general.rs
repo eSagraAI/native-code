@@ -10,6 +10,15 @@ use crate::settings::{
 use crate::theme::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
+/// What closing the window does, on this desktop as it is now.
+fn close_to_tray_hint() -> &'static str {
+    #[cfg(any(windows, target_os = "linux"))]
+    if !crate::tray::available() {
+        return "This desktop shows no tray, so closing the window quits.";
+    }
+    "Agents keep running when the window closes."
+}
+
 impl SettingsView {
     pub(super) fn general_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
@@ -96,7 +105,7 @@ impl SettingsView {
                 |p, on| p.inbox_agent_grants = on,
             ),
         ];
-        if cfg!(target_os = "windows") {
+        if crate::platform::ask_screen() {
             let shortcut = super::keybindings::command_shortcut(&p, "App: Ask the Screen")
                 .unwrap_or_else(|| "Disabled".into());
             workspace.push(
@@ -209,7 +218,9 @@ impl SettingsView {
                     |this, v, cx| this.update(cx, |p| p.set_terminal_placement(v)),
                 )],
             ),
-            self.toggle_row(
+        ];
+        if crate::platform::dock() {
+            advanced.push(self.toggle_row(
                 "top-dock",
                 false,
                 "Dock",
@@ -217,9 +228,9 @@ impl SettingsView {
                 p.top_dock,
                 cx,
                 |p, on| p.top_dock = on,
-            ),
-        ];
-        if p.top_dock {
+            ));
+        }
+        if p.top_dock && crate::platform::dock() {
             advanced.push(self.toggle_row(
                 "top-dock-autohide",
                 false,
@@ -230,12 +241,12 @@ impl SettingsView {
                 |p, on| p.top_dock_autohide = on,
             ));
         }
-        if cfg!(target_os = "windows") {
+        if crate::platform::tray() {
             advanced.push(self.toggle_row(
                 "close-to-tray",
                 false,
                 "Close to tray",
-                Some("Agents keep running when the window closes."),
+                Some(close_to_tray_hint()),
                 p.close_to_tray,
                 cx,
                 |p, on| p.close_to_tray = on,

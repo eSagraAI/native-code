@@ -9,9 +9,10 @@ están en [`CONTRIBUTING.md`](../CONTRIBUTING.md); el plan por fases, en
 
 - **Objetivo activo: Windows 10/11 x64**. El desarrollo y la verificación se
   centran en Windows durante las fases F0–F5.
-- **macOS y Linux**: el código de plataforma, los scripts de empaquetado y
-  `crates/mobile-link` se conservan, pero se consideran **puertos futuros** para
-  cuando la app esté lista. No son objetivo de trabajo ni de verificación ahora.
+- **Linux x86_64**: versión de escritorio soportada; compilar, probar y empaquetar
+  está en [`INSTALL.md`](INSTALL.md#linux).
+- **macOS**: el código de plataforma y los scripts de empaquetado se conservan,
+  pero es un **puerto futuro**, igual que `crates/mobile-link`.
 - Los componentes heredados aún sin adaptar (app móvil Expo y host remoto
   TypeScript) **no forman parte de este repositorio público**; se mantienen
   fuera de Git (`.gitignore`) hasta abordarlos en F4.

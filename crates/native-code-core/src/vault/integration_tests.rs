@@ -671,6 +671,80 @@ fn dpapi_vault_is_ready_at_start_and_legacy_passphrase_migrates_non_destructivel
     assert_eq!(after.list(None, None, None).unwrap().len(), 1);
 }
 
+#[cfg(not(windows))]
+#[test]
+fn keyring_vault_is_ready_at_start_and_keeps_secrets_out_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    let service = VaultService::start(root.clone()).unwrap();
+    assert!(!service.status().initialized);
+    service.ensure_ready().unwrap();
+    let saved = service
+        .add_entry(entry("Connectors", "connector-secret-0007"))
+        .unwrap();
+    assert_eq!(service.status().key_mode, Some(KeyMode::Keyring));
+    let text = std::fs::read_to_string(root.join("vault.ncv")).unwrap();
+    assert!(!text.contains("connector-secret-0007"));
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(root.join("vault.ncv"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let reopened = VaultService::start(root.clone()).unwrap();
+    let status = reopened.status();
+    assert!(status.initialized && !status.locked && !status.migration_required);
+    assert_eq!(
+        reopened.reveal(&saved.id).unwrap().as_str(),
+        "connector-secret-0007"
+    );
+
+    // Without the keyring the same file stays shut and is left untouched.
+    let text = std::fs::read_to_string(root.join("vault.ncv")).unwrap();
+    super::system_key::store::ABSENT.with(|absent| absent.set(true));
+    let shut = VaultService::start(root.clone()).unwrap();
+    super::system_key::store::ABSENT.with(|absent| absent.set(false));
+    assert!(shut.status().locked);
+    assert!(shut.status().notice.unwrap().contains("keyring"));
+    assert!(shut.reveal(&saved.id).is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join("vault.ncv")).unwrap(),
+        text
+    );
+    shut.unlock(None).unwrap();
+    assert!(!shut.status().locked);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn without_a_keyring_a_master_passphrase_protects_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    let service = VaultService::start(root.clone()).unwrap();
+    super::system_key::store::ABSENT.with(|absent| absent.set(true));
+    let error = service.ensure_ready().unwrap_err();
+    super::system_key::store::ABSENT.with(|absent| absent.set(false));
+    assert!(error.contains("master passphrase"), "{error}");
+    assert!(!service.status().initialized);
+    assert!(!root.join("vault.ncv").exists());
+
+    service
+        .initialize(KeyMode::Passphrase, Some(PASSPHRASE))
+        .unwrap();
+    service
+        .add_entry(entry("Mail", "mail-secret-0009"))
+        .unwrap();
+    drop(service);
+    let reopened = VaultService::start(root).unwrap();
+    let status = reopened.status();
+    assert!(status.needs_passphrase() && !status.migration_required);
+    assert!(reopened.unlock(Some("wrong-passphrase")).is_err());
+    reopened.unlock(Some(PASSPHRASE)).unwrap();
+    assert!(!reopened.status().needs_passphrase());
+    assert_eq!(reopened.list(None, None, None).unwrap().len(), 1);
+}
+
 fn wait_for_request(service: &VaultService) -> super::service::PendingRequestView {
     for _ in 0..200 {
         let pending = service.pending_requests();

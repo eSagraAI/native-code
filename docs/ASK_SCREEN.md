@@ -115,11 +115,11 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
 
 | Ruta | Responsabilidad |
 | --- | --- |
-| `crates/native-code-gpui/src/global_hotkey.rs` | `RegisterHotKey`/`WM_HOTKEY`, parser de atajos, errores de conflicto y liberación al soltar. |
+| `crates/native-code-gpui/src/global_hotkey.rs` | `RegisterHotKey`/`WM_HOTKEY`, parser de atajos, errores de conflicto y liberación al soltar. Linux: `global_hotkey/linux.rs`. |
 | `crates/native-code-gpui/src/ask_screen/mod.rs` | `Controller`, entidad `AskScreen`, overlay por monitor, panel, teclado/ratón y limpieza de texturas. |
 | `crates/native-code-gpui/src/ask_screen/geometry.rs` | Rectángulos en píxeles físicos, conversión lógica/física por DPI, drag/resize/redo y tiradores. |
 | `crates/native-code-gpui/src/ask_screen/chooser.rs` | Modelo de destinos recientes/Bots, default y selección. |
-| `crates/native-code-gpui/src/ask_screen/capture.rs` | `FrozenDesktop`, captura GDI mult-monitor, recorte, PNG, staging y limpieza. |
+| `crates/native-code-gpui/src/ask_screen/capture.rs` | `FrozenDesktop`, captura GDI mult-monitor, recorte, PNG, staging y limpieza. Linux: `capture_linux.rs`. |
 | `crates/native-code-gpui/src/shell/ask_screen.rs` | Registro/reintento del atajo, disparo, apertura de overlays, envío a hilo/Bot y restauración de foco. |
 | `crates/native-code-gpui/src/shell/settings.rs`, `settings/` | Preferencia `ask_screen`, keybinding `App: Ask the Screen`, error + Retry en General. |
 | `crates/native-code-gpui/src/conversation.rs` | `Conversation::ask_screen_submit`. |
@@ -127,9 +127,13 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
 
 ## Límites conocidos
 
-- Solo Windows implementa el atajo global y la captura; en macOS/Linux el
-  registro no se intenta (Quick Composer de macOS no cambia). La UI de Settings
-  muestra la fila Ask the screen solo en Windows.
+- Funciona en Windows y en Linux con sesión X11. En Linux el atajo es un
+  `XGrabKey` sobre la ventana raíz (con Bloq Mayús y Bloq Núm en cualquier estado)
+  y la captura es un `GetImage` de la raíz: una sola superficie cubre todos los
+  monitores.
+- En **Wayland** no se ofrece: el protocolo no deja a una app leer la pantalla,
+  colocar el overlay ni registrar atajos globales. Settings oculta la fila
+  (`platform::ask_screen()`). Tampoco se ofrece en macOS.
 - `BitBlt` desde el DC de pantalla puede capturar en negro contenido protegido
   por DRM o algunas superficies aceleradas por hardware.
 - Un hilo remoto (`remote://`) no se ofrece como destino.

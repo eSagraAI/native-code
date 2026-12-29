@@ -119,7 +119,14 @@ golpe y los bucles se quedan quietos.
 - `Shell::sync_dock` abre y cierra la ventana según `top_dock`. La vista lee un
   `Snapshot` plano fuera del dibujo, así que los tokens de otros chats no la
   repintan.
-- Fuera de Windows no hay región ni arrastre del dock; no se ha probado.
+- **Linux, X11** (`dock/window.rs` y `platform/x11.rs`): la misma ventana, sin
+  gestor de ventanas de por medio. El puntero se recorta con la extensión SHAPE;
+  si el escritorio no tiene compositor, SHAPE recorta también lo que se ve, porque
+  ahí una ventana transparente sale negra. El área de trabajo es la del monitor
+  principal menos los paneles (`_NET_WORKAREA`).
+- **Linux, Wayland**: no hay dock. Una app no puede colocar sus ventanas, y
+  Settings no ofrece el ajuste (`platform::dock()`).
+- En macOS no hay región ni arrastre; no se ha probado.
 
 ## Bandeja de Windows
 
@@ -142,6 +149,17 @@ golpe y los bucles se quedan quietos.
   clic del icono restaure (no vuelva a ocultar) la ventana.
 - Aviso opcional al terminar un turno mientras la ventana está oculta
   (`tray_finish_notifications`).
+
+## Bandeja de Linux
+
+- Un `StatusNotifierItem` por D-Bus (`tray/linux.rs`), con el mismo menú y el
+  mismo clic que en Windows. La dibuja el escritorio: KDE, Cinnamon, XFCE, MATE y
+  las barras de sway la traen; GNOME necesita la extensión AppIndicator.
+- **Sin bandeja no se oculta nada**: si ningún escritorio la recoge
+  (`tray::available`), cerrar la ventana cierra la app aunque **Close to tray**
+  esté activo. Si aparece más tarde, el icono se registra solo.
+- En X11 la ventana se desmapea y se vuelve a mapear. En Wayland no hay forma de
+  ocultarla, así que se minimiza.
 
 ## Ajustes
 
@@ -217,3 +235,11 @@ Diferencias conocidas:
 
 Ver [`VERIFICATION.md`](VERIFICATION.md). Las capturas son locales y no se
 versionan.
+
+## Notificaciones nativas en Linux
+
+- `notifications/platform_linux.rs` usa `org.freedesktop.Notifications` por D-Bus
+  con los mismos silencios, dedupe y límite que Windows. El clic abre el hilo o el
+  chat del Bot, y el avatar viaja como imagen local.
+- Si no hay servicio de notificaciones, `permission()` lo dice y Settings lo
+  muestra; no hay ajuste del sistema que abrir porque cada escritorio tiene el suyo.

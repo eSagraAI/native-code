@@ -95,7 +95,7 @@ impl Bots {
         let inherited = bot.workplace.place.is_none();
         let providers = sandbox_providers();
         let computer = native_code_core::capabilities::global().computer;
-        let host_ready = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+        let host_ready = native_code_core::computer::platform_supported();
 
         let mut tiles = Vec::new();
         for option in Workplace::ALL {
@@ -106,7 +106,7 @@ impl Bots {
                 Workplace::Automatic | Workplace::Off => None,
                 Workplace::Private => Some(place_state(desktops, DesktopTarget::Private, &bot.id)),
                 Workplace::Shared => Some(place_state(desktops, DesktopTarget::Shared, &bot.id)),
-                Workplace::Host if !host_ready => Some(("Windows only".into(), content(0.4))),
+                Workplace::Host if !host_ready => Some(("Not available here".into(), content(0.4))),
                 Workplace::Host if computer => Some(("Ready".into(), status_ok())),
                 Workplace::Host => Some(("Computer Use off".into(), content(0.4))),
                 Workplace::Sandbox => Some(match providers.first() {

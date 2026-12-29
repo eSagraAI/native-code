@@ -1,9 +1,9 @@
-//! System-wide hotkey registration shared by Windows features.
+//! System-wide hotkey registration.
 //!
 //! On Windows a hidden message window owned by the UI thread receives
 //! `WM_HOTKEY` from `RegisterHotKey`; GPUI's existing message pump dispatches
 //! it, so there is no polling thread. Dropping a registration unregisters the
-//! key and destroys its hidden window.
+//! key and destroys its hidden window. Linux grabs the key from the X server.
 
 /// A parsed shortcut: Win32 virtual-key code plus `MOD_*` flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +19,11 @@ pub(crate) enum HotkeyError {
     Unsupported(String),
     /// Another application already owns the shortcut.
     Conflict,
-    /// Any other Win32 failure, with the system error code when available.
+    /// Any other system failure, with its error code when available.
     Unavailable(u32),
+    /// The desktop does not let apps register shortcuts.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NoGlobalShortcuts,
 }
 
 impl HotkeyError {
@@ -39,8 +42,11 @@ impl HotkeyError {
                 "That shortcut is already in use by another app. Free it and press Retry, or choose another in Settings → Keybindings.".into()
             }
             Self::Unavailable(code) => format!(
-                "Windows could not register the Ask the screen shortcut (error {code}). Press Retry or choose another in Settings → Keybindings."
+                "The system could not register the Ask the screen shortcut (error {code}). Press Retry or choose another in Settings → Keybindings."
             ),
+            Self::NoGlobalShortcuts => {
+                "Wayland does not let apps register a shortcut for every app. Use an X11 session for Ask the screen.".into()
+            }
         }
     }
 }
@@ -290,7 +296,11 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+#[path = "global_hotkey/linux.rs"]
+mod platform;
+
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use platform::Registration;
 
 #[cfg(test)]

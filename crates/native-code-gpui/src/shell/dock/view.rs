@@ -128,7 +128,7 @@ pub(crate) struct DockView {
     add_focus: FocusHandle,
     last_frame: Option<Instant>,
     card_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    region: Option<Vec<[i32; 4]>>,
+    region: Option<native::Region>,
     placed: Option<([i32; 4], f32)>,
     hide: Option<Task<()>>,
     shelf: Option<Task<()>>,
@@ -527,7 +527,7 @@ impl DockView {
         if !cx.is_test() {
             self.previous = crate::ask_screen::previous_foreground();
         }
-        window.activate_window();
+        crate::platform::focus_popup(window);
     }
 
     /// Gives the keyboard back once neither a chat nor a menu needs it.
@@ -1178,9 +1178,14 @@ impl DockView {
         if moving || self.drag.is_some() || self.menu.is_some() {
             return None;
         }
+        Some(self.drawn())
+    }
+
+    /// The parts of the stage that show something, moving or not.
+    pub(super) fn drawn(&self) -> Vec<Rect> {
         if self.tucked {
             let height = paint::strip_height(self.height.value);
-            return Some(vec![paint::strip_rect(height)]);
+            return vec![paint::strip_rect(height)];
         }
         let (top, bottom) = shape::dock_span(self.height.value, 0.);
         let flare = SEAT;
@@ -1221,7 +1226,7 @@ impl DockView {
                 .grow(4.)
             }));
         }
-        Some(parts)
+        parts
     }
 
     /// Puts the window on its side of the screen, when the screen, its scale
@@ -1248,13 +1253,21 @@ impl DockView {
         if wanted.is_some() && self.placed != wanted {
             self.place(window, cx);
         }
-        let region = self
-            .parts(moving)
-            .map(|parts| native::pixels(&parts, window.scale_factor()));
-        if self.region != region
+        let pixels = |parts: Vec<Rect>| native::pixels(&parts, window.scale_factor());
+        let pointer = self.parts(moving).map(pixels);
+        // Only X11 without a compositor needs it, and it changes on each frame.
+        let drawn = cfg!(target_os = "linux").then(|| {
+            let mut parts = self.drawn();
+            if let Some(menu) = &self.menu {
+                parts.push(menu.rect(&self.entries(cx)));
+            }
+            pixels(parts)
+        });
+        let region = native::Region { pointer, drawn };
+        if self.region.as_ref() != Some(&region)
             && let Some(raw) = native::handle(window)
         {
-            self.region = region.clone();
+            self.region = Some(region.clone());
             cx.spawn(async move |_, _| native::set_region(raw, region))
                 .detach();
         }

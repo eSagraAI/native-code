@@ -219,8 +219,7 @@ impl ConnectorsService {
             return Err(if status.migration_required {
                 "The legacy passphrase Vault needs its one-time migration in Settings → Vault before using the Composio API key.".into()
             } else {
-                "The Vault is not available. Restart Native Code to unlock it with Windows DPAPI."
-                    .into()
+                status.locked_message().into()
             });
         }
         Ok(vault)
@@ -1630,17 +1629,22 @@ mod tests {
             .initialize(KeyMode::Passphrase, Some("fixture-passphrase"))
             .unwrap();
         vault.lock();
+        // Only Windows moves passphrase vaults to its own protection.
+        let expected = if cfg!(windows) {
+            "legacy passphrase Vault"
+        } else {
+            "Unlock it in Settings"
+        };
         let error = service.save_composio_key("key").unwrap_err();
-        assert!(error.contains("legacy passphrase Vault"));
+        assert!(error.contains(expected), "{error}");
         let error = service.composio_key().unwrap_err();
-        assert!(error.contains("legacy passphrase Vault"));
+        assert!(error.contains(expected), "{error}");
         let error = service.forget_composio_key().unwrap_err();
-        assert!(error.contains("legacy passphrase Vault"));
+        assert!(error.contains(expected), "{error}");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn dpapi_vault_auto_unlocks_for_the_composio_key_across_restarts() {
+    fn the_system_vault_auto_unlocks_for_the_composio_key_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("vault");
         let vault = Arc::new(VaultService::start(root.clone()).unwrap());
@@ -1653,11 +1657,11 @@ mod tests {
             None,
         )
         .unwrap();
-        service.save_composio_key("comp-dpapi-fixture-1").unwrap();
+        service.save_composio_key("comp-system-fixture-1").unwrap();
         drop(service);
         drop(vault);
 
-        // A fresh process (fresh service) auto-unlocks the DPAPI vault and the
+        // A fresh process (fresh service) auto-unlocks the vault and the
         // Connectors consumer keeps working with the saved key.
         let reopened = Arc::new(VaultService::start(root).unwrap());
         assert!(!reopened.status().locked);
@@ -1671,7 +1675,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             service.composio_key().unwrap().as_str(),
-            "comp-dpapi-fixture-1"
+            "comp-system-fixture-1"
         );
     }
 

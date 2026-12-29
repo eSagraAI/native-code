@@ -10,7 +10,7 @@
 //! captured output.
 use super::{
     crypto::{self, MasterKey},
-    file,
+    file, system_key,
     types::{self, Entry, EntryKind, EntryView, Envelope, Header, KeyMode, Payload, Scope},
 };
 use base64::Engine;
@@ -34,11 +34,16 @@ pub fn init_global(root: PathBuf) -> Result<Arc<VaultService>, String> {
     }
     let service = Arc::new(VaultService::start(root)?);
     // The normal desktop experience has no manual unlock step: create a fresh
-    // DPAPI-protected vault when none exists and unlock an existing DPAPI vault
-    // in `start`. Legacy passphrase vaults stay untouched until the one-time
-    // migration to DPAPI, never silently rewritten.
+    // vault protected by the user's session when none exists and unlock an
+    // existing one in `start`. On Windows, legacy passphrase vaults stay
+    // untouched until the one-time migration to DPAPI, never silently
+    // rewritten; elsewhere a passphrase vault is unlocked in Settings.
     if let Err(error) = service.ensure_ready() {
         service.set_notice(Some(error));
+    }
+    if service.notice().as_deref() == Some(system_key::WAITING) {
+        let waiting = service.clone();
+        std::thread::spawn(move || waiting.wait_for_keyring());
     }
     let _ = GLOBAL.set(service.clone());
     Ok(service)
@@ -289,8 +294,24 @@ pub struct VaultStatusView {
     pub file: String,
     pub notice: Option<String>,
     /// True for a legacy passphrase vault that must be migrated once to DPAPI.
-    /// Normal DPAPI vaults are already unlocked when the app starts.
+    /// Only on Windows: elsewhere a passphrase vault is a supported mode.
     pub migration_required: bool,
+}
+
+impl VaultStatusView {
+    /// Whether the vault only needs its master passphrase to open.
+    pub fn needs_passphrase(&self) -> bool {
+        self.locked && !self.migration_required && self.key_mode == Some(KeyMode::Passphrase)
+    }
+
+    /// What to tell a feature that found the vault locked.
+    pub fn locked_message(&self) -> &'static str {
+        if KeyMode::SYSTEM == KeyMode::Dpapi {
+            "The Vault is not available. Restart Native Code to unlock it with Windows DPAPI."
+        } else {
+            "The Vault is not available. Unlock it in Settings → Vault."
+        }
+    }
 }
 
 struct Handle {
@@ -326,19 +347,33 @@ pub struct VaultService {
     default_cwd: RwLock<Option<PathBuf>>,
 }
 
+/// Opens a vault that needs no passphrase, without letting a keyring that is
+/// asking for its own password hold the app's start.
+fn open_automatically(envelope: &Envelope) -> Result<(MasterKey, Payload), String> {
+    let open = |envelope: &Envelope| {
+        let master = types::unwrap_master(envelope, None)?;
+        let payload = types::open_payload(envelope, &master)?;
+        Ok((master, payload))
+    };
+    if envelope.header.key_mode != KeyMode::Keyring {
+        return open(envelope);
+    }
+    let envelope = envelope.clone();
+    system_key::within(system_key::STARTUP_WAIT, move || open(&envelope))
+}
+
 impl VaultService {
     pub fn start(root: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&root)
             .map_err(|error| format!("Cannot create {}: {error}", root.display()))?;
         let settings = load_settings(&root);
-        // Existing DPAPI vaults unlock immediately at startup, protected by the
-        // signed-in Windows user's DPAPI key; there is no manual lock screen.
-        // Passphrase vaults remain locked for the one-time migration to DPAPI.
+        // A vault protected by the user's session (DPAPI or the keyring) unlocks
+        // immediately at startup; there is no manual lock screen. Passphrase
+        // vaults remain locked: Windows migrates them once to DPAPI, other
+        // systems ask for the passphrase in Settings.
         let (state, initialized, key_mode, notice) = match file::load(&root) {
             Ok(Some(envelope)) => match envelope.header.key_mode {
-                KeyMode::Dpapi => match types::unwrap_master(&envelope, None).and_then(|master| {
-                    types::open_payload(&envelope, &master).map(|payload| (master, payload))
-                }) {
+                mode @ (KeyMode::Dpapi | KeyMode::Keyring) => match open_automatically(&envelope) {
                     Ok((master, payload)) => (
                         State::Unlocked(Box::new(Unlocked {
                             master,
@@ -348,10 +383,10 @@ impl VaultService {
                             last_activity: Instant::now(),
                         })),
                         true,
-                        Some(KeyMode::Dpapi),
+                        Some(mode),
                         None,
                     ),
-                    Err(error) => (State::Locked, true, Some(KeyMode::Dpapi), Some(error)),
+                    Err(error) => (State::Locked, true, Some(mode), Some(error)),
                 },
                 KeyMode::Passphrase => (State::Locked, true, Some(KeyMode::Passphrase), None),
             },
@@ -371,19 +406,30 @@ impl VaultService {
         })
     }
 
-    /// Makes the vault ready for a normal desktop launch. Creates a fresh
-    /// empty DPAPI vault on Windows when none exists; existing DPAPI vaults
-    /// were already unlocked in [`Self::start`]. Legacy passphrase vaults are
-    /// reported through `status().migration_required` instead of being
-    /// rewritten implicitly.
+    /// Makes the vault ready for a normal desktop launch. Creates a fresh empty
+    /// vault protected by DPAPI on Windows, or by the desktop's keyring
+    /// elsewhere, when none exists; existing ones were already unlocked in
+    /// [`Self::start`]. Legacy passphrase vaults are reported through
+    /// `status().migration_required` instead of being rewritten implicitly.
+    /// Without a keyring this fails and Settings offers a master passphrase.
     pub fn ensure_ready(&self) -> Result<(), String> {
         if self.is_initialized() {
             return Ok(());
         }
-        if cfg!(windows) {
-            self.initialize(KeyMode::Dpapi, None)?;
+        self.initialize(KeyMode::SYSTEM, None)
+    }
+
+    /// Finishes opening or creating the vault once the keyring answers, however
+    /// long its own password dialog stays open.
+    fn wait_for_keyring(&self) {
+        let outcome = if self.is_initialized() {
+            self.unlock(None)
+        } else {
+            self.create(KeyMode::Keyring, None, None)
+        };
+        if let Err(error) = outcome {
+            self.set_notice(Some(error));
         }
-        Ok(())
     }
 
     /// Whether the file on disk is a legacy passphrase vault that needs the
@@ -400,7 +446,7 @@ impl VaultService {
     pub fn migrate_passphrase_to_dpapi(&self, passphrase: &str) -> Result<(), String> {
         let envelope = file::load(&self.root)?.ok_or("No vault exists yet.")?;
         if envelope.header.key_mode != KeyMode::Passphrase {
-            return Err("This vault is already protected with Windows DPAPI.".into());
+            return Err("This vault does not use a passphrase.".into());
         }
         let master = types::unwrap_master(&envelope, Some(passphrase))?;
         let payload = types::open_payload(&envelope, &master)?;
@@ -512,7 +558,9 @@ impl VaultService {
             initialized: self.is_initialized(),
             locked,
             key_mode,
-            migration_required: self.is_initialized() && key_mode == Some(KeyMode::Passphrase),
+            migration_required: KeyMode::SYSTEM == KeyMode::Dpapi
+                && self.is_initialized()
+                && key_mode == Some(KeyMode::Passphrase),
             entries,
             handles,
             pending_requests: pending,
@@ -533,8 +581,18 @@ impl VaultService {
     }
 
     /// Creates a new vault. `passphrase` is required for [`KeyMode::Passphrase`]
-    /// and ignored for DPAPI. The vault is left unlocked.
+    /// and ignored for the others. The vault is left unlocked.
     pub fn initialize(&self, mode: KeyMode, passphrase: Option<&str>) -> Result<(), String> {
+        self.create(mode, passphrase, Some(system_key::STARTUP_WAIT))
+    }
+
+    /// `wait` bounds how long a keyring may take to answer.
+    fn create(
+        &self,
+        mode: KeyMode,
+        passphrase: Option<&str>,
+        wait: Option<Duration>,
+    ) -> Result<(), String> {
         if file::load(&self.root).ok().flatten().is_some() {
             return Err(
                 "A vault already exists in this data directory. Unlock it or remove its file to start over."
@@ -545,7 +603,15 @@ impl VaultService {
             return Err("Choose a master passphrase to protect this vault.".into());
         }
         let master = MasterKey::generate();
-        let header = types::new_header(mode, &master, passphrase)?;
+        let (master, header) = match wait {
+            Some(wait) if mode == KeyMode::Keyring => system_key::within(wait, move || {
+                types::new_header(mode, &master, None).map(|header| (master, header))
+            })?,
+            _ => {
+                let header = types::new_header(mode, &master, passphrase)?;
+                (master, header)
+            }
+        };
         let payload = Payload::new(now_ms());
         let envelope = types::seal_payload(&header, &master, &payload)?;
         file::save(&self.root, &envelope)?;
@@ -565,8 +631,8 @@ impl VaultService {
         Ok(())
     }
 
-    /// Unlocks the vault. DPAPI mode needs no passphrase; passphrase mode
-    /// requires the master passphrase.
+    /// Unlocks the vault. DPAPI and keyring modes need no passphrase;
+    /// passphrase mode requires the master passphrase.
     pub fn unlock(&self, passphrase: Option<&str>) -> Result<(), String> {
         let envelope = file::load(&self.root)?.ok_or("No vault exists yet.")?;
         let master = types::unwrap_master(&envelope, passphrase)?;
@@ -613,7 +679,10 @@ impl VaultService {
             return Err("Unlock the vault before changing its passphrase.".into());
         };
         if unlocked.header.key_mode != KeyMode::Passphrase {
-            return Err("This vault is protected with Windows DPAPI, not a passphrase.".into());
+            return Err(format!(
+                "This vault is protected with {}, not a passphrase.",
+                unlocked.header.key_mode.label()
+            ));
         }
         // Verify the current passphrase against the stored wrap.
         let probe = Envelope {
@@ -905,13 +974,13 @@ impl VaultService {
 
     /// Exports every entry to an encrypted file. With `passphrase`, the export
     /// is portable (PBKDF2 + AES-256-GCM); without it, the export key is
-    /// wrapped with DPAPI for this Windows user.
+    /// wrapped with DPAPI or the keyring for this user.
     pub fn export_to(&self, path: &Path, passphrase: Option<&str>) -> Result<ExportReport, String> {
         self.with_unlocked(|unlocked| {
             let mode = if passphrase.is_some() {
                 KeyMode::Passphrase
             } else {
-                KeyMode::Dpapi
+                KeyMode::SYSTEM
             };
             let export_master = MasterKey::generate();
             let mut header = Header {
@@ -926,6 +995,9 @@ impl VaultService {
             };
             let wrapped = match mode {
                 KeyMode::Dpapi => crypto::wrap_with_dpapi(&export_master)?,
+                KeyMode::Keyring => {
+                    crypto::wrap_with_keyring(&export_master, &types::wrap_aad(&header)?)?
+                }
                 KeyMode::Passphrase => {
                     let salt = crypto::random_salt();
                     header.kdf = Some(types::KdfParams {

@@ -82,9 +82,14 @@ mod tests {
         assert!(unknown.contains("webhooks docs"), "{unknown}");
         // Valid actions forward over the app bridge. Without a turn's
         // capability the bridge answers with an error envelope.
-        let forwarded = client(&["list".into(), "--json".into(), "{}".into()]).unwrap();
-        assert_eq!(forwarded["ok"], false);
-        let error = forwarded["error"].as_str().unwrap();
+        // Outside an app session there is no bridge to answer at all.
+        let error = match client(&["list".into(), "--json".into(), "{}".into()]) {
+            Ok(forwarded) => {
+                assert_eq!(forwarded["ok"], false);
+                forwarded["error"].as_str().unwrap().to_owned()
+            }
+            Err(error) => error,
+        };
         assert!(
             error.contains("Operator")
                 || error.contains("App access")

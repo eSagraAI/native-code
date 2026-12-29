@@ -21,7 +21,8 @@
 跨项目为你工作，内置邮件客户端和加密 vault。GPUI 界面、Rust 逻辑：
 运行时没有 webview、React，也没有 Node.js。
 
-**Windows 10/11 x64** 是当前平台。macOS 和 Linux 是未来移植目标。
+**Windows 10/11 x64** 是主要平台。另有 **Linux x86_64** 桌面版
+（[安装](docs/INSTALL.md#linux)）；macOS 是未来移植目标。
 
 ## 下载
 

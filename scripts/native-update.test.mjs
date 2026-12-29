@@ -34,7 +34,10 @@ import {
   HOST_PACKAGES,
   collectHostPackages,
   ghReleaseArgs,
+  linuxPackages,
+  releaseNotesDocument,
   verifyHostPackages,
+  verifyLinuxPackages,
 } from "./release-native.mjs";
 import {
   checkVersionSync,
@@ -512,6 +515,51 @@ test("the release carries every host package and refuses a damaged or missing on
       () => collectHostPackages(from, out),
       /Faltan paquetes del host.*native-code-host-darwin-x64/,
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Linux app joins the release only with every package intact", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "native-linux-packages-"));
+  const save = async (name) => {
+    await writeFile(join(dir, name), name);
+    await writeFile(join(dir, `${name}.sha256`), `${sha256Hex(Buffer.from(name))}  ${name}\n`);
+  };
+  try {
+    assert.throws(() => verifyLinuxPackages(dir, "1.2.3"), /Faltan paquetes de Linux 1\.2\.3/);
+    const names = linuxPackages("1.2.3").map(({ filename }) => filename);
+    for (const name of names) await save(name);
+    const linux = verifyLinuxPackages(dir, "1.2.3");
+    assert.deepEqual(linux.map(({ filename }) => filename), names);
+    assert.deepEqual(linux.map(({ target }) => target), [
+      undefined,
+      "linux-x86_64-deb",
+      "linux-x86_64-appimage",
+    ]);
+    // Packages of an older version do not count.
+    assert.throws(() => verifyLinuxPackages(dir, "1.2.4"), /Faltan paquetes/);
+    // One arm64 package asks for the other two.
+    await save("native-code_1.2.3_arm64.deb");
+    assert.throws(() => verifyLinuxPackages(dir, "1.2.3"), /arm64\.AppImage/);
+    await save("native-code-1.2.3-linux-arm64.tar.gz");
+    await save("NativeCode_1.2.3_arm64.AppImage");
+    assert.equal(verifyLinuxPackages(dir, "1.2.3").length, 6);
+
+    const release = {
+      version: "1.2.3",
+      installerName: "setup.exe",
+      portableName: "portable.exe",
+    };
+    const args = (extra) =>
+      ghReleaseArgs({ ...release, repo: "a/b", outDir: dir, target: "deadbeef", ...extra });
+    assert.ok(args({ linux }).includes(join(dir, names[1])));
+    assert.ok(!args({}).includes(join(dir, names[1])));
+    assert.match(releaseNotesDocument({ ...release, notes: "n", linux }), /- Linux: .*amd64\.deb/);
+    assert.doesNotMatch(releaseNotesDocument({ ...release, notes: "n" }), /glibc/);
+
+    await writeFile(join(dir, names[2]), "changed on the way");
+    assert.throws(() => verifyLinuxPackages(dir, "1.2.3"), /no coincide/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

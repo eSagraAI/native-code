@@ -1,5 +1,5 @@
 //! The service the app owns: saved connections, the adapters, and one entry
-//! point per operation. Keys live in the encrypted Vault (DPAPI on Windows);
+//! point per operation. Keys live in the encrypted Vault;
 //! `providers.json` keeps only non-secret metadata. Every method is blocking;
 //! the shell and the Settings page call it from their background executors.
 use super::{
@@ -54,8 +54,7 @@ fn vault_status_error(vault: &VaultService) -> Option<String> {
             "The legacy passphrase Vault needs its one-time migration in Settings → Vault before using sandbox provider keys."
                 .into()
         } else {
-            "The Vault is not available. Restart Native Code to unlock it with Windows DPAPI."
-                .into()
+            status.locked_message().into()
         });
     }
     None
@@ -926,22 +925,27 @@ mod tests {
         drop(service);
         drop(uninitialized);
         let legacy = Arc::new(VaultService::start(dir.path().join("vault")).unwrap());
-        assert!(legacy.status().locked && legacy.status().migration_required);
+        assert!(legacy.status().locked);
+        assert_eq!(legacy.status().migration_required, cfg!(windows));
+        let reason = if cfg!(windows) {
+            "legacy passphrase Vault"
+        } else {
+            "Vault is not available"
+        };
         let service = SandboxService::start_with(root, Some(legacy)).unwrap();
         let error = service.save(ProviderId::Instabox, &input).unwrap_err();
-        assert!(error.contains("legacy passphrase Vault"));
+        assert!(error.contains(reason));
         assert!(error.contains("Settings → Vault"));
         let list_error = service.list(ProviderId::Instabox).unwrap_err();
-        assert!(list_error.to_string().contains("legacy passphrase Vault"));
+        assert!(list_error.to_string().contains(reason));
         assert!(service.view(ProviderId::Instabox).has_key);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn dpapi_vault_keeps_the_sandbox_key_across_restarts() {
+    fn the_system_vault_keeps_the_sandbox_key_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("sandbox");
-        let key = "ibk_example_dpapi_3456";
+        let key = "ibk_example_system_3456";
         let vault = Arc::new(VaultService::start(dir.path().join("vault")).unwrap());
         vault.ensure_ready().unwrap();
         let service = SandboxService::start_with(root.clone(), Some(vault)).unwrap();
@@ -950,7 +954,7 @@ mod tests {
             .unwrap();
         drop(service);
 
-        // A fresh process auto-unlocks the DPAPI Vault and reads the key.
+        // A fresh process auto-unlocks the Vault and reads the key.
         let reopened = Arc::new(VaultService::start(dir.path().join("vault")).unwrap());
         assert!(!reopened.status().locked);
         let service = SandboxService::start_with(root, Some(reopened.clone())).unwrap();
