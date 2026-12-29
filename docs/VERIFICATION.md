@@ -76,7 +76,7 @@ envío real de correo, el navegador integrado, Computer Use sobre el PC, KDE y G
 - **Linux** (Ubuntu 24.04, `--test-threads=1` por proceso):
   - Core: 1563 tests, 1556 pasan, 6 ignorados. `rejected_idle_falls_back…` falló en
     paralelo y pasa solo.
-  - App: 1426 tests, 1420 pasan, 1 ignorado. `the_environment_menu…` pasa solo. Fallan
+  - App: 1427 tests, 1421 pasan, 1 ignorado. `the_environment_menu…` pasa solo. Fallan
     cuatro que también fallan en `dev` sin estos cambios: `grouped_endpoint_expansion…`
     (aserción de depuración de `mermaid-rs-renderer`), `focused_new_button…`,
     `a_failed_job…` y `banked_cards…`.
