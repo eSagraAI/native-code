@@ -164,6 +164,63 @@ impl Conversation {
         })
         .detach();
     }
+
+    /// Re-read the transcript window after the view fell behind storage, for
+    /// example when a stale or parallel turn wrote rows this view never
+    /// received. Unlike `reload_history`, this also runs while the view is
+    /// live; replacing the window lets later patches land contiguously again.
+    pub(super) fn resync_history(&mut self, cx: &mut Context<Self>) {
+        if self.is_remote() || self.loading {
+            return;
+        }
+        self.loading = true;
+        let id = self.summary.id;
+        let store = self.store.clone();
+        let bot = self.settings.bot.is_some();
+        let work = cx.background_executor().spawn(async move {
+            let (history, turns, before) = {
+                let store = locked(&store)?;
+                (
+                    store.load(id)?,
+                    store.agent_settings(id)?.unwrap_or_default().turns,
+                    store.history_before(id)?,
+                )
+            };
+            Ok::<_, String>((
+                crate::transcript::PreparedHistory::new(history.rows, bot),
+                turns,
+                before,
+            ))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok((history, turns, before)) => {
+                        this.settings.turns = turns.clone();
+                        let pager = this.history_pager();
+                        this.transcript.update(cx, |view, cx| {
+                            view.set_turns(turns);
+                            view.restore_prepared_history(history, cx);
+                            view.set_history_pager(before, Some(pager));
+                        });
+                        this.history_unloaded = false;
+                        this.loaded = true;
+                        this.sync_review(cx);
+                        if let Some((row, query)) = this.pending_search.take() {
+                            this.reveal_search(row, query, cx);
+                        }
+                        this.bot_flush_external(cx);
+                    }
+                    Err(error) => this.status = error,
+                }
+                cx.emit(SessionChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]

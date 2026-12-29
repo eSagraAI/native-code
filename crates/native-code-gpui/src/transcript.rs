@@ -3840,10 +3840,18 @@ impl TranscriptView {
         if rows.is_empty() {
             return;
         }
-        assert!(
-            start <= self.source.len(),
-            "transcript patches must be contiguous"
-        );
+        if start > self.source.len() {
+            // A stale or parallel turn can publish rows past the window this
+            // view received (a skipped update, another writer, a replaced
+            // history). Never panic over a view that fell behind storage:
+            // Conversation::resync_history reloads the window from the store.
+            log::warn!(
+                target: "native_code_gpui::transcript",
+                "Dropped non-contiguous transcript patch at row {start} with {} known rows",
+                self.source.len()
+            );
+            return;
+        }
         let known = self.source.len();
         let old_has_visual =
             start < known && self.source[start..].iter().any(|row| row.role == "visual");
@@ -9930,5 +9938,31 @@ mod scroll_tests {
         visual.refresh().unwrap();
         let collapsed_again = visual.debug_bounds("bot-delegation-card-c1").unwrap();
         assert_eq!(collapsed_again.size.height, collapsed.size.height);
+    }
+}
+
+#[cfg(test)]
+mod patch_gap_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn row(role: &str, text: &str) -> Row {
+        Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
+    #[gpui::test]
+    fn patch_past_the_loaded_window_is_dropped_without_panicking(cx: &mut TestAppContext) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.patch(0, vec![row("user", "Hello")], cx);
+            view.patch(5, vec![row("assistant", "Beyond the window")], cx);
+            assert_eq!(view.source.len(), 1);
+            assert_eq!(view.source[0].text, "Hello");
+        });
     }
 }
