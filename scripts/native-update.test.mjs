@@ -30,7 +30,12 @@ import {
   previewVersion,
   renderWindowsInstaller,
 } from "./package-native.mjs";
-import { HOST_PACKAGES, collectHostPackages, ghReleaseArgs } from "./release-native.mjs";
+import {
+  HOST_PACKAGES,
+  collectHostPackages,
+  ghReleaseArgs,
+  verifyHostPackages,
+} from "./release-native.mjs";
 import {
   checkVersionSync,
   compareVersions,
@@ -461,12 +466,19 @@ test("the release carries every host package and refuses a damaged or missing on
   const from = join(dir, "from");
   const out = join(dir, "out");
   try {
+    assert.throws(() => verifyHostPackages(from), /no existe/);
     await mkdir(from);
     await mkdir(out);
+    assert.throws(
+      () => verifyHostPackages(from),
+      /Faltan paquetes del host.*native-code-host-darwin-x64\.tar\.gz.*native-code-host-linux-arm64\.tar\.gz/,
+    );
     for (const name of HOST_PACKAGES) {
       await writeFile(join(from, name), name);
       await writeFile(join(from, `${name}.sha256`), `${sha256Hex(Buffer.from(name))}  ${name}\n`);
     }
+    const verified = verifyHostPackages(from);
+    assert.deepEqual(verified.map(({ filename }) => filename), HOST_PACKAGES);
     const packages = collectHostPackages(from, out);
     assert.deepEqual(packages.map(({ filename }) => filename), HOST_PACKAGES);
     const args = ghReleaseArgs({
@@ -484,10 +496,20 @@ test("the release carries every host package and refuses a damaged or missing on
       assert.equal(await readFile(join(out, `${filename}.sha256`), "utf8"), `${sha256}  ${filename}\n`);
     }
 
+    await writeFile(join(from, `${HOST_PACKAGES[3]}.sha256`), "not-a-digest\n");
+    assert.throws(() => verifyHostPackages(from), /SHA-256 válido/);
+    await writeFile(
+      join(from, `${HOST_PACKAGES[3]}.sha256`),
+      `${sha256Hex(Buffer.from(HOST_PACKAGES[3]))}  ${HOST_PACKAGES[3]}\n`,
+    );
+
     await writeFile(join(from, HOST_PACKAGES[0]), "changed on the way");
     assert.throws(() => collectHostPackages(from, out), /no coincide/);
     await rm(join(from, HOST_PACKAGES[0]));
-    assert.throws(() => collectHostPackages(from, out), /Falta native-code-host-darwin-x64/);
+    assert.throws(
+      () => collectHostPackages(from, out),
+      /Faltan paquetes del host.*native-code-host-darwin-x64/,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

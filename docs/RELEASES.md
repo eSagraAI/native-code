@@ -226,7 +226,25 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
 3. Ejecuta la verificación local (`npm run check`; como mínimo `check:fast`,
    `fmt`, Clippy y tests dirigidos) y registra los resultados reales en
    [`VERIFICATION.md`](VERIFICATION.md).
-4. Prueba en seco el release (no publica nada; sin clave usa una clave efímera
+4. Compila los cuatro paquetes del host en tus equipos (ver «Paquetes del
+   host») y cópialos a `dist/host` en Windows, o pásalos con
+   `--host-packages <carpeta>`. Deben estar los cuatro `.tar.gz` y sus
+   `.sha256`:
+
+   ```sh
+   # Mac Intel: darwin-x64 y darwin-arm64
+   # (una vez: rustup target add aarch64-apple-darwin)
+   scripts/package-host.sh --out dist/host
+   scripts/package-host.sh --arch arm64 --out dist/host
+
+   # Linux x64 (glibc 2.28+, p. ej. contenedor almalinux:8): linux-x64 y linux-arm64
+   # (para arm64: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+   #  y rustup target add aarch64-unknown-linux-gnu)
+   scripts/package-host.sh --out dist/host
+   scripts/package-host.sh --arch arm64 --out dist/host
+   ```
+
+5. Prueba en seco el release (no publica nada; sin clave usa una clave efímera
    solo para verificar el flujo):
 
    ```powershell
@@ -236,31 +254,47 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    npm run release -- --dry-run
    ```
 
-   El script compila release con `NATIVE_CODE_UPDATER_PUBKEY` incrustada,
-   empaqueta con NSIS, aplica Authenticode si está configurado, genera
-   `SHA256SUMS.txt`, `latest.json` y `RELEASE_NOTES.md`, y verifica el feed y el
-   instalador con `cargo run … --example verify_native_update` (el mismo
-   verificador Rust del cliente).
-5. Commit y push de los cambios de versión/CHANGELOG. El push a `main` lanza el
-   workflow `host.yml`, que compila, prueba y empaqueta el host en macOS y Linux.
-   Espera a que termine bien (`gh run watch`) y publica con:
+   El script exige los cuatro paquetes del host y su SHA-256, compila release
+   con `NATIVE_CODE_UPDATER_PUBKEY` incrustada, empaqueta con NSIS, aplica
+   Authenticode si está configurado, genera `SHA256SUMS.txt`, `latest.json` y
+   `RELEASE_NOTES.md`, y verifica el feed y el instalador con
+   `cargo run … --example verify_native_update` (el mismo verificador Rust del
+   cliente).
+6. Commit y push de los cambios de versión/CHANGELOG y publica con:
 
    ```powershell
    $env:NATIVE_CODE_UPDATE_SIGNING_KEY = "$env:USERPROFILE\.native-code\update-key.json"
    npm run release
    ```
 
-   Sin `--dry-run` el script exige la clave privada, comprueba que el árbol
-   esté limpio y el tag no exista, y ejecuta `gh release create vX.Y.Z` con el
-   portable, el instalador, `SHA256SUMS.txt`, `latest.json`, las notas y
-   `--target <commit actual> --latest`. Antes de compilar descarga los cuatro
-   paquetes del host de la ejecución de `host.yml` para ese mismo commit y
-   comprueba su SHA-256; si falta alguno se detiene, porque añadir una máquina
-   desde esa versión fallaría. Con `--host-packages <carpeta>` usa paquetes
-   hechos con `scripts/package-host.sh`.
-6. Comprueba la release publicada: assets descargables, SHA-256 de
+   Sin `--dry-run` el script exige la clave privada, los cuatro paquetes del
+   host en `dist/host` (o `--host-packages <carpeta>`) con su SHA-256
+   verificado, comprueba que el árbol esté limpio y el tag no exista, y ejecuta
+   `gh release create vX.Y.Z` con el portable, el instalador, `SHA256SUMS.txt`,
+   `latest.json`, las notas y `--target <commit actual> --latest`.
+7. Comprueba la release publicada: assets descargables, SHA-256 de
    `SHA256SUMS.txt`, feed en `releases/latest/download/latest.json` y una
    instalación/actualización real desde la versión anterior.
+
+### Paquetes del host
+
+No hay GitHub Actions: `scripts/package-host.sh` compila `native-code-host` en
+la máquina donde se ejecuta y deja `native-code-host-<os>-<arch>.tar.gz` y su
+`.sha256` en `--out` (por defecto `dist/host`). Con `--arch` compila la otra
+arquitectura:
+
+- **Mac Intel** (`darwin-x64`): `scripts/package-host.sh`; y `darwin-arm64` con
+  `scripts/package-host.sh --arch arm64` tras
+  `rustup target add aarch64-apple-darwin`.
+- **Linux x64** (`linux-x64`): `scripts/package-host.sh`; y `linux-arm64` con
+  `--arch arm64` tras `rustup target add aarch64-unknown-linux-gnu` e instalar
+  `gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu`. Compila en un contenedor
+  con glibc 2.28 (p. ej. `almalinux:8`) para que el paquete arranque en
+  cualquier distribución.
+
+Copia los cuatro paquetes (con sus `.sha256`) a `dist/host` en el PC de la
+release. `npm run release` comprueba antes de compilar que están todos y que
+cada SHA-256 coincide; si falta alguno o no cuadra, se detiene.
 
 > **Privacidad y reproducibilidad:** no se publican binarios ni claves en el
 > repositorio (`dist/`, `*.exe`, `latest.json` y `secrets/` están ignorados).

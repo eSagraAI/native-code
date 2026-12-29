@@ -206,10 +206,21 @@ native-code-host --version
 
 ### Compilar y probar sin una release
 
-`scripts/package-host.sh` compila y empaqueta en un Mac o un Linux; con
-`--arch arm64` o `--arch x64` un Mac compila para la otra arquitectura. En
-Windows, el paquete de Linux se puede hacer en un contenedor. Para que la app lo
-instale en vez de descargarlo, ábrela con la carpeta de los paquetes:
+`scripts/package-host.sh` compila y empaqueta en un Mac o un Linux. Con
+`--arch arm64` o `--arch x64` compila la otra arquitectura: en un Mac Intel
+`darwin-arm64` tras `rustup target add aarch64-apple-darwin`; en Linux x64
+`linux-arm64` tras `rustup target add aarch64-unknown-linux-gnu` e instalar
+`gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu`. Para que el paquete arranque
+en cualquier distribución de Linux, compílalo en un contenedor con glibc 2.28
+(p. ej. `almalinux:8`). En Windows, el paquete de Linux se puede hacer en un
+contenedor. No hay CI en la nube: los cuatro paquetes (`darwin-x64`,
+`darwin-arm64`, `linux-x64` y `linux-arm64`) se compilan en tus equipos y
+`npm run release` los toma de `dist/host` (o `--host-packages`), comprueba que
+están todos y verifica su SHA-256 antes de publicar (ver
+[`RELEASES.md`](RELEASES.md)).
+
+Para que la app instale el host en vez de descargarlo de la release, ábrela con
+la carpeta de los paquetes:
 
 ```powershell
 $env:NATIVE_CODE_HOST_PACKAGE_DIR = 'C:\ruta\a\dist\host'

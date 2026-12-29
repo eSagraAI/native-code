@@ -4,7 +4,8 @@
 #
 #   scripts/package-host.sh [--out DIR] [--arch x64|arm64]
 #
-# --arch builds for the other Mac architecture; Linux builds for its own.
+# --arch cross-compiles for the other architecture: arm64 on an Intel Mac, or
+# arm64 on x64 Linux with gcc-aarch64-linux-gnu.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,9 +35,25 @@ case "$arch" in
   arm64) triple="aarch64-$triple" ;;
   *) echo '--arch is x64 or arm64' >&2; exit 2 ;;
 esac
-if [ "$os" = linux ] && [ "$arch" != "$native" ]; then
-  echo "Build the $arch package on a Linux $arch machine." >&2
-  exit 1
+if [ "$arch" != "$native" ]; then
+  if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "$triple"; then
+    echo "Falta el target de Rust $triple. Añádelo con: rustup target add $triple" >&2
+    exit 1
+  fi
+  if [ "$os" = linux ]; then
+    linker="$(printf '%s-linux-gnu-gcc' "${triple%%-*}")"
+    if ! command -v "$linker" >/dev/null 2>&1; then
+      echo "Para compilar Linux $arch hacen falta las herramientas cruzadas ($linker). En Debian/Ubuntu: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu" >&2
+      exit 1
+    fi
+    token="$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')"
+    lower="$(printf '%s' "$triple" | tr '-' '_')"
+    cc_var="CC_$lower"
+    ar_var="AR_$lower"
+    export "CARGO_TARGET_${token}_LINKER=$linker"
+    [ -n "${!cc_var:-}" ] || export "$cc_var=$linker"
+    [ -n "${!ar_var:-}" ] || export "$ar_var=$(printf '%s-linux-gnu-ar' "${triple%%-*}")"
+  fi
 fi
 
 manifest=crates/native-code-gpui/Cargo.toml
