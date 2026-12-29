@@ -157,9 +157,12 @@ ${signatureNotice}
 `;
 }
 
-export const HOST_PACKAGES = ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"].map(
-  (name) => `native-code-host-${name}.tar.gz`,
-);
+export const HOST_PACKAGES = [
+  "native-code-host-darwin-x64.tar.gz",
+  "native-code-host-darwin-arm64.tar.gz",
+  "native-code-host-linux-x64.tar.gz",
+  "native-code-host-linux-arm64.tar.gz",
+];
 
 /** Checks the four host packages exist next to their `.sha256` and the digests match. */
 export function verifyHostPackages(from) {

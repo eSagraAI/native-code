@@ -40,6 +40,12 @@ if [ "$arch" != "$native" ]; then
     echo "Falta el target de Rust $triple. Añádelo con: rustup target add $triple" >&2
     exit 1
   fi
+  if [ "$os" = darwin ]; then
+    if ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1; then
+      echo 'Hace falta Xcode Command Line Tools con el SDK de macOS: xcode-select --install' >&2
+      exit 1
+    fi
+  fi
   if [ "$os" = linux ]; then
     linker="$(printf '%s-linux-gnu-gcc' "${triple%%-*}")"
     if ! command -v "$linker" >/dev/null 2>&1; then
@@ -56,6 +62,10 @@ if [ "$arch" != "$native" ]; then
         export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$linker"
         export CC_x86_64_unknown_linux_gnu="${CC_x86_64_unknown_linux_gnu:-$linker}"
         export AR_x86_64_unknown_linux_gnu="${AR_x86_64_unknown_linux_gnu:-x86_64-linux-gnu-ar}"
+        ;;
+      *)
+        echo "No hay herramientas cruzadas conocidas para $triple." >&2
+        exit 1
         ;;
     esac
   fi
