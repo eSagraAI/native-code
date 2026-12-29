@@ -47,6 +47,7 @@ const TRIGGER_KINDS: &[&str] = &[
     "linear",
     "jira",
     "gitlab",
+    "gitea",
     "azuredevops",
     "webhook",
     "app_event",
@@ -2127,8 +2128,9 @@ pub fn claim_inbox_events_retry(
         let event = match (item.provider.as_str(), item.kind.as_str(), item.draft) {
             ("github", "pr", true) => "draft_opened",
             ("github", "pr", false) => "pull_request_opened",
-            ("github" | "gitlab", "issue", _) => "issue_opened",
+            ("github" | "gitlab" | "gitea", "issue", _) => "issue_opened",
             ("gitlab", "pr", _) => "merge_request_opened",
+            ("gitea", "pr", _) => "pull_request_opened",
             ("linear" | "jira", _, _) => "issue_created",
             ("azuredevops", "pr", _) => "pull_request_appeared",
             ("azuredevops", "issue", _) => "work_item_appeared",
@@ -2719,5 +2721,56 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(service.runs("auto-claim").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn gitea_inbox_items_claim_issue_and_pull_request_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.sqlite");
+        let mut service = Service::open(&path).unwrap();
+        let pr_trigger = AutomationTrigger::new("gitea", "pull_request_opened");
+        save(&mut service, vec![pr_trigger]);
+        let mut pr = item(12);
+        pr.provider = "gitea".into();
+        pr.repo = "eSagra/lab".into();
+        pr.url = "https://gitea.example/eSagra/lab/pulls/12".into();
+        let claims = claim_inbox_events(&mut service, &[pr], now_millis()).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(
+            claims[0].run.event_key.as_deref(),
+            Some("gitea:pr:esagra/lab:12")
+        );
+        assert!(claims[0]
+            .run
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("Work on this Gitea pull request:"));
+
+        let mut service = Service::open(&path).unwrap();
+        let issue_trigger = AutomationTrigger::new("gitea", "issue_opened");
+        let issue = service
+            .upsert({
+                let mut draft =
+                    AutomationUpsert::new("/repo".into(), "codex".into(), "model".into());
+                draft.name = "Gitea issues".into();
+                draft.prompt = "Triage the issue.".into();
+                draft.triggers = Some(vec![issue_trigger]);
+                draft.sync_triggers(now_millis());
+                draft
+            })
+            .unwrap();
+        let mut issue_item = item(4);
+        issue_item.provider = "gitea".into();
+        issue_item.kind = "issue".into();
+        issue_item.repo = "eSagra/lab".into();
+        issue_item.url = "https://gitea.example/eSagra/lab/issues/4".into();
+        let claims = claim_inbox_events(&mut service, &[issue_item], now_millis()).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].run.automation_id, issue.id);
+        assert_eq!(
+            claims[0].run.event_key.as_deref(),
+            Some("gitea:issue:esagra/lab:4")
+        );
     }
 }

@@ -16,6 +16,41 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-29**.
 
+## Inbox con Gitea (2026-12-29)
+
+Nuevo proveedor `gitea` en core, página Inbox y **Settings → Inbox → Services**
+(URL base con barra/subruta, token en `gitea-config.json`, detección del repo
+por remoto, issues/PRs, detalle, hilo con comentarios y reviews, comentario,
+archivos/diff, paginación y glifo `inbox-gitea`).
+
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --all-targets --profile native-dev` (con
+  `CARGO_TARGET_DIR` temporal propio): OK.
+- `cargo clippy --locked -p native-code-core -p native-code-gpui -p
+  native-code-host --all-targets --profile native-dev -- -D warnings`: OK.
+- `cargo test --locked -p native-code-core --profile native-dev gitea --
+  --test-threads=1`: 14 pruebas pasan (URL con barra/subruta/`/api/v1`, remoto
+  Git real con `git init`, cabecera `Authorization: token`, config secreta,
+  401/404, parseo de issues/pulls/labels/assignees/draft/merged/mergeable,
+  paginación por `Link` y `X-Total-Count`, búsqueda asignada/review pedida,
+  detalle, hilo, reviews, comentario POST, archivos y diff, y claim de eventos
+  `issue_opened`/`pull_request_opened` en automatizaciones).
+- `cargo test --locked -p native-code-gpui --profile native-dev gitea --
+  --test-threads=1`: 3 pruebas pasan (flujo de conexión/lista en Inbox, glifo
+  embebido y fila de Settings).
+- `node scripts/check-repo.mjs`: 6 comprobaciones OK.
+- `npm run check:fast`: 24 pasan, 2 omitidas por plataforma.
+- Verificación visual real en Windows con la app compilada en un target
+  temporal, datos aislados y un mock local de Gitea: tema oscuro (Inbox y
+  pestaña Code con diff/archivos), tema claro (Inbox, Settings → Inbox con
+  Gitea conectado y diálogo Manage con URL, token y ayuda). Capturas locales
+  fuera del repo porque `docs/screenshots/` está ignorado.
+
+No probado en esta sesión: conexión contra la instancia Gitea real de la VPS
+(el usuario configurará allí su token en la UI) y la publicación real de un
+comentario en esa instancia.
+
 ## Sin GitHub Actions: paquetes del host locales en la release (2026-12-29)
 
 Se elimina `.github/workflows/host.yml`; `scripts/check-repo.mjs` vuelve a

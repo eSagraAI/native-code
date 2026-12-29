@@ -81,6 +81,7 @@ impl AssetSource for Assets {
    "inbox-jira"=>include_bytes!("../assets/inbox-jira.svg"),
    "inbox-gitlab"=>include_bytes!("../assets/inbox-gitlab.svg"),
    "inbox-gitlab-color.svg"=>include_bytes!("../assets/inbox-gitlab-color.svg"),
+   "inbox-gitea"=>include_bytes!("../assets/inbox-gitea.svg"),
    "inbox-azuredevops"=>include_bytes!("../assets/inbox-azuredevops.svg"),
 
    "note"=>include_bytes!("../assets/note.svg"),
@@ -182,6 +183,7 @@ impl AssetSource for Assets {
    // Connected apps' logos; see `brand_marks`.
    "connectors/azuredevops.svg"=>include_bytes!("../assets/connectors/azuredevops.svg"),
    "connectors/gitlab.svg"=>include_bytes!("../assets/connectors/gitlab.svg"),
+   "connectors/gitea.svg"=>include_bytes!("../assets/connectors/gitea.svg"),
    "connectors/google_workspace.svg"=>include_bytes!("../assets/connectors/google_workspace.svg"),
    "connectors/microsoft_teams.svg"=>include_bytes!("../assets/connectors/microsoft_teams.svg"),
    "connectors/outlook.svg"=>include_bytes!("../assets/connectors/outlook.svg"),

@@ -50,6 +50,10 @@ pub(super) fn events(kind: &str) -> Vec<(String, String)> {
             ("merge_request_opened", "Merge request opened"),
             ("issue_opened", "Issue opened"),
         ],
+        "gitea" => &[
+            ("pull_request_opened", "Pull request opened"),
+            ("issue_opened", "Issue opened"),
+        ],
         "linear" => &[("issue_created", "Issue created")],
         "jira" => &[("issue_created", "Issue appeared")],
         "azuredevops" => &[

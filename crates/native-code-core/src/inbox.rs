@@ -5,6 +5,7 @@ mod media;
 pub use media::png as media_png;
 pub mod azure_devops;
 pub use avatar::png as avatar_png;
+pub mod gitea;
 mod github;
 pub mod gitlab;
 pub mod jira;
@@ -19,12 +20,13 @@ use std::{
     process::Command,
 };
 
-pub const PROVIDERS: [&str; 5] = ["github", "linear", "jira", "gitlab", "azuredevops"];
+pub const PROVIDERS: [&str; 6] = ["github", "linear", "jira", "gitlab", "gitea", "azuredevops"];
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "linear" => "Linear",
         "jira" => "Jira",
         "gitlab" => "GitLab",
+        "gitea" => "Gitea",
         "azuredevops" => "ADO",
         _ => "GitHub",
     }
@@ -63,6 +65,7 @@ pub struct Item {
     pub labels: Vec<Label>,
     pub assignees: Vec<Person>,
     pub draft: bool,
+    pub mergeable: bool,
     pub repo: String,
     pub team_id: String,
     pub team_name: String,
@@ -319,7 +322,7 @@ impl Filters {
         }
         let tracker = is_tracker(source);
         if !tracker
-            && !((source == "gitlab" || source == "azuredevops") && self.assigned_to_me)
+            && !(matches!(source, "gitlab" | "gitea" | "azuredevops") && self.assigned_to_me)
             && self.hidden_projects.contains(&item.project_path)
         {
             return false;
@@ -615,6 +618,7 @@ impl Service {
             "linear" => convert(linear::linear_status(self.data_dir.clone())?),
             "jira" => convert(jira::jira_status(self.data_dir.clone())?),
             "gitlab" => convert(gitlab::gitlab_status(self.data_dir.clone())?),
+            "gitea" => convert(gitea::gitea_status(self.data_dir.clone())?),
             "azuredevops" => convert(azure_devops::azure_devops_status(self.data_dir.clone())?),
             _ => {
                 let installed = crate::scm::resolve_gui_binary("gh").is_some();
@@ -654,6 +658,7 @@ impl Service {
                 url,
                 token,
             )?),
+            "gitea" => convert(gitea::gitea_set_config(self.data_dir.clone(), url, token)?),
             "azuredevops" => convert(azure_devops::azure_devops_set_config(
                 self.data_dir.clone(),
                 url,
@@ -738,6 +743,12 @@ impl Service {
                                 kind.into(),
                                 Some(limit),
                             )?)?
+                        } else if provider == "gitea" {
+                            convert(gitea::gitea_list_todos(
+                                self.data_dir.clone(),
+                                kind.into(),
+                                Some(limit),
+                            )?)?
                         } else {
                             convert(azure_devops::azure_devops_list_todos(
                                 self.data_dir.clone(),
@@ -756,6 +767,11 @@ impl Service {
                     match provider {
                         "github" => github::git_github_repositories_for(project),
                         "gitlab" => gitlab::gitlab_repo(
+                            self.data_dir.clone(),
+                            project.to_string_lossy().into_owned(),
+                        )
+                        .map(|r| vec![r]),
+                        "gitea" => gitea::gitea_repo(
                             self.data_dir.clone(),
                             project.to_string_lossy().into_owned(),
                         )
@@ -781,6 +797,14 @@ impl Service {
                                 limit,
                             )?)?,
                             "gitlab" => convert(gitlab::gitlab_list_work_items(
+                                self.data_dir.clone(),
+                                project.to_string_lossy().into_owned(),
+                                kind.into(),
+                                false,
+                                state.filters.fetch_state().into(),
+                                Some(limit),
+                            )?)?,
+                            "gitea" => convert(gitea::gitea_list_work_items(
                                 self.data_dir.clone(),
                                 project.to_string_lossy().into_owned(),
                                 kind.into(),
@@ -838,6 +862,12 @@ impl Service {
                 item.kind.clone(),
                 item.number,
             )?),
+            "gitea" => convert(gitea::gitea_work_item_details(
+                self.data_dir.clone(),
+                item.repo.clone(),
+                item.kind.clone(),
+                item.number,
+            )?),
             "azuredevops" => convert(azure_devops::azure_devops_work_item_details(
                 self.data_dir.clone(),
                 item.repo.clone(),
@@ -875,6 +905,12 @@ impl Service {
                 item.kind.clone(),
                 item.number,
             )?),
+            "gitea" => convert(gitea::gitea_work_item_thread(
+                self.data_dir.clone(),
+                item.repo.clone(),
+                item.kind.clone(),
+                item.number,
+            )?),
             "azuredevops" => convert(azure_devops::azure_devops_work_item_thread(
                 self.data_dir.clone(),
                 item.repo.clone(),
@@ -904,6 +940,13 @@ impl Service {
                 item.number,
                 body,
             ),
+            "gitea" => gitea::gitea_work_item_comment(
+                self.data_dir.clone(),
+                item.repo.clone(),
+                item.kind.clone(),
+                item.number,
+                body,
+            ),
             "azuredevops" => azure_devops::azure_devops_work_item_comment(
                 self.data_dir.clone(),
                 item.repo.clone(),
@@ -927,6 +970,11 @@ impl Service {
     pub fn diff_context(&self, item: &Item, full_context: bool) -> Result<Diff, String> {
         match item.provider.as_str() {
             "gitlab" => convert(gitlab::gitlab_mr_diff(
+                self.data_dir.clone(),
+                item.repo.clone(),
+                item.number,
+            )?),
+            "gitea" => convert(gitea::gitea_mr_diff(
                 self.data_dir.clone(),
                 item.repo.clone(),
                 item.number,

@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 /// (id, name, what it brings, its icon, what connecting takes).
-const PROVIDERS: [(&str, &str, &str, &str, &str); 5] = [
+const PROVIDERS: [(&str, &str, &str, &str, &str); 6] = [
     (
         "github",
         "GitHub",
@@ -21,6 +21,13 @@ const PROVIDERS: [(&str, &str, &str, &str, &str); 5] = [
         "Merge requests",
         "inbox-gitlab",
         "Needs a personal access token, stored on this PC.",
+    ),
+    (
+        "gitea",
+        "Gitea",
+        "Issues and pull requests",
+        "inbox-gitea",
+        "Needs a Gitea URL and an access token, stored on this PC.",
     ),
     (
         "azuredevops",
@@ -112,5 +119,25 @@ impl SettingsView {
             self.group(None, true, "Services", None, None, rows),
             self.project_notification_settings(cx),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitea_is_listed_beside_the_other_inbox_services() {
+        let (_, name, brings, glyph, needs) = PROVIDERS
+            .into_iter()
+            .find(|(id, ..)| *id == "gitea")
+            .expect("Gitea should be offered");
+        assert_eq!(name, "Gitea");
+        assert_eq!(brings, "Issues and pull requests");
+        assert_eq!(glyph, "inbox-gitea");
+        assert_eq!(
+            needs,
+            "Needs a Gitea URL and an access token, stored on this PC."
+        );
     }
 }
