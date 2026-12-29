@@ -296,7 +296,7 @@ impl Section {
                 "proactivity proactive follow up follow-up deadlines replies next steps ideas lead agent notices quiet hours timezone level budget credits sources chats memory email automations pending history clear"
             }
             Section::Inbox => {
-                "github gitlab linear jira atlassian azure devops connect token integration"
+                "github gitlab gitea linear jira atlassian azure devops connect token integration"
             }
             Section::Email => {
                 "email mail imap smtp account inbox server password rule filter folder"
@@ -883,6 +883,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Inbox,
         "GitLab",
         "token self-managed merge request connect",
+    ),
+    (
+        "gitea",
+        Section::Inbox,
+        "Gitea",
+        "token self-managed issues pull requests connect",
     ),
     (
         "azuredevops",

@@ -893,10 +893,18 @@ fn validate_trigger_input(value: &Value) -> Result<(), String> {
     let kind = object.get("kind").and_then(Value::as_str).unwrap_or("time");
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook" | "app_event"
+        "time"
+            | "github"
+            | "linear"
+            | "jira"
+            | "gitlab"
+            | "gitea"
+            | "azuredevops"
+            | "webhook"
+            | "app_event"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab, azuredevops, webhook or app_event"
+            "trigger kind must be time, github, linear, jira, gitlab, gitea, azuredevops, webhook or app_event"
                 .into(),
         );
     }

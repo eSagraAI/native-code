@@ -4,7 +4,7 @@
 use super::*;
 use crate::popover::{Menu, MenuAction, MenuEvent, MenuItem, Popover, menu_popover};
 
-const CATEGORIES: [(&str, &str, &str); 8] = [
+const CATEGORIES: [(&str, &str, &str); 9] = [
     ("time", "Scheduled", "clock"),
     ("app_event", "App event", "zap"),
     ("webhook", "Webhook", "zap"),
@@ -12,6 +12,7 @@ const CATEGORIES: [(&str, &str, &str); 8] = [
     ("linear", "Linear", "inbox-linear"),
     ("jira", "Jira", "inbox-jira"),
     ("gitlab", "GitLab", "inbox-gitlab"),
+    ("gitea", "Gitea", "inbox-gitea"),
     ("azuredevops", "Azure DevOps", "inbox-azuredevops"),
 ];
 
@@ -68,6 +69,7 @@ impl TriggerMenu {
             let color = match kind {
                 "jira" => rgb(0x2684ff).into(),
                 "gitlab" => rgb(0xfc6d26).into(),
+                "gitea" => rgb(0x609926).into(),
                 _ => content(if ready { 0.8 } else { 0.35 }),
             };
             let action = MenuAction::new(kind, label).icon(mark).icon_color(color);

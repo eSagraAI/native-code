@@ -1436,6 +1436,7 @@ fn automation(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>
         "jira" => "inbox-jira",
         "azuredevops" => "inbox-azuredevops",
         "gitlab" => "inbox-gitlab",
+        "gitea" => "inbox-gitea",
         _ => "zap",
     };
     let now = native_code_core::time::now_ms();

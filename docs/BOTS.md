@@ -626,8 +626,8 @@ en la app; los Bots las gestionan con las mismas acciones `automations.*`:
 
 `schedule` es `{kind: hourly|daily|weekdays|weekly, time?, minute?, dayOfWeek?}`
 y `triggers` es un array de disparadores de tiempo, eventos de Inbox o
-webhooks entrantes (`time|github|linear|jira|gitlab|azuredevops|webhook` con
-`event`, `repos?`, `repo?`, `branch?`, `actor?`). Los triggers `webhook`
+webhooks entrantes (`time|github|linear|jira|gitlab|gitea|azuredevops|webhook`
+con `event`, `repos?`, `repo?`, `branch?`, `actor?`). Los triggers `webhook`
 exigen un `event` no vacío y ejecutan la automatización cuando un webhook con
 `destination: "automation"` y `target: <event>` recibe una petición firmada;
 quedan cubiertos por el dedupe durable `automation_event_claims`. No se pueden

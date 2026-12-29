@@ -235,6 +235,7 @@ fn provider_mark(provider: &str) -> gpui::Svg {
         "linear" => ("inbox-linear", content(0.8)),
         "jira" => ("inbox-jira", rgb(0x2684ff).into()),
         "gitlab" => ("inbox-gitlab", rgb(0xfc6d26).into()),
+        "gitea" => ("inbox-gitea", rgb(0x609926).into()),
         "azuredevops" => ("inbox-azuredevops", content(0.8)),
         _ => ("inbox-github", content(0.8)),
     };
@@ -833,7 +834,7 @@ impl Inbox {
                                 item.assignees.is_empty()
                                     && matches!(
                                         item.provider.as_str(),
-                                        "github" | "gitlab" | "azuredevops"
+                                        "github" | "gitlab" | "gitea" | "azuredevops"
                                     ),
                                 |d| d.child("·").child("Unassigned"),
                             )
@@ -2117,7 +2118,10 @@ impl Inbox {
             caption("FILTER INBOX").into_any_element(),
             menu_row(
                 "inbox-assigned",
-                if matches!(self.state.source.as_str(), "gitlab" | "azuredevops") {
+                if matches!(
+                    self.state.source.as_str(),
+                    "gitlab" | "gitea" | "azuredevops"
+                ) {
                     "Needs my attention"
                 } else {
                     "Assigned to me"
@@ -2400,6 +2404,7 @@ impl Inbox {
             "gitlab" => {
                 "Connect GitLab.com or your GitLab instance with a personal access token with API access."
             }
+            "gitea" => "Needs a Gitea URL and an access token, stored on this PC.",
             _ => {
                 "Connect your ADO organization using a personal access token with Boards and Repos read & write access."
             }
@@ -3229,6 +3234,64 @@ mod tests {
                 })
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn gitea_connection_dialog_and_source_list_follow_the_inbox_flow(cx: &mut TestAppContext) {
+        let window = fixture(cx);
+        window
+            .update(cx, |fixture, _, cx| {
+                fixture.inbox.update(cx, |inbox, cx| {
+                    assert_eq!(model::provider_label("gitea"), "Gitea");
+                    inbox.snapshot.connections.insert(
+                        "gitea".into(),
+                        model::Status {
+                            connected: true,
+                            url: "https://vps-zeryn.tailee4fac.ts.net".into(),
+                            ..Default::default()
+                        },
+                    );
+                    inbox.open_connection("gitea".into(), cx);
+                    assert_eq!(inbox.connect_provider.as_deref(), Some("gitea"));
+                    assert_eq!(
+                        inbox.connect_url.read(cx).content.as_ref(),
+                        "https://vps-zeryn.tailee4fac.ts.net"
+                    );
+                    inbox.connect_provider = None;
+                    inbox.state.source = "gitea".into();
+                    inbox.state.filters = model::Filters::default();
+                    inbox.snapshot.items = vec![Item {
+                        provider: "gitea".into(),
+                        kind: "pr".into(),
+                        repo: "eSagra/lab".into(),
+                        number: 12,
+                        title: "Rework inbox".into(),
+                        state: "open".into(),
+                        draft: true,
+                        project_path: "/work/lab".into(),
+                        updated_at: "2026-12-01T10:00:00Z".into(),
+                        ..Default::default()
+                    }];
+                    let visible = inbox.visible_items(cx);
+                    assert_eq!(visible.len(), 1);
+                    assert_eq!(visible[0].key(), "gitea:esagra/lab:pr:12");
+                    inbox.state.filters.assigned_to_me = true;
+                    inbox.state.filters.hidden_projects = vec!["/work/lab".into()];
+                    assert_eq!(inbox.visible_items(cx).len(), 1);
+                });
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn gitea_glyph_is_embedded_in_the_binary() {
+        let bytes = crate::assets::Assets
+            .load("inbox-gitea")
+            .unwrap()
+            .expect("inbox-gitea is embedded");
+        let svg = std::str::from_utf8(&bytes).unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("currentColor"));
     }
 
     #[test]
