@@ -240,6 +240,18 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
         }),
       /Apple did not accept/,
     );
+    process.env.APPLE_SIGNING_IDENTITY = "";
+    const adhoc = await packageNative({
+      kind: "macos",
+      binary,
+      out: join(directory, "adhoc"),
+      version: "0.1.0-preview.3",
+      arch: "aarch64",
+    });
+    assert.deepEqual(adhoc, [
+      { filename: "NativeCode_0.1.0-preview.3_arm64.zip", target: null },
+      { filename: "NativeCode_0.1.0-preview.3_arm64.dmg", target: null },
+    ]);
   },
 );
 

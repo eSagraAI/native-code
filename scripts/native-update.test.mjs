@@ -38,6 +38,7 @@ import {
   releaseNotesDocument,
   verifyHostPackages,
   verifyLinuxPackages,
+  verifyMacosPackages,
 } from "./release-native.mjs";
 import {
   checkVersionSync,
@@ -515,6 +516,37 @@ test("the release carries every host package and refuses a damaged or missing on
       () => collectHostPackages(from, out),
       /Faltan paquetes del host.*native-code-host-darwin-x64/,
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the macOS app joins the release, and the feed only when notarized", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "native-macos-packages-"));
+  const save = async (name) => {
+    await writeFile(join(dir, name), name);
+    await writeFile(join(dir, `${name}.sha256`), `${sha256Hex(Buffer.from(name))}  ${name}\n`);
+  };
+  const release = { version: "1.2.3", installerName: "setup.exe", portableName: "portable.exe" };
+  const notes = (macos) => releaseNotesDocument({ ...release, notes: "n", macos });
+  try {
+    assert.throws(() => verifyMacosPackages(dir, "1.2.3"), /Faltan paquetes de macOS 1\.2\.3/);
+    await save("NativeCode_1.2.3_x64.dmg");
+    assert.throws(() => verifyMacosPackages(dir, "1.2.3"), /_x64\.zip/);
+    await save("NativeCode_1.2.3_x64.zip");
+    const adhoc = verifyMacosPackages(dir, "1.2.3");
+    assert.deepEqual(adhoc.map(({ target }) => target), [undefined, undefined]);
+    assert.match(notes(adhoc), /- macOS: .*_x64\.dmg.*_x64\.zip/);
+    assert.match(notes(adhoc), /Abrir igualmente/);
+    assert.doesNotMatch(notes([]), /macOS 12/);
+    const args = ghReleaseArgs({ ...release, repo: "a/b", outDir: dir, target: "x", macos: adhoc });
+    assert.ok(args.includes(join(dir, "NativeCode_1.2.3_x64.dmg")));
+
+    await save("NativeCode_1.2.3_arm64.dmg");
+    await save("NativeCode_1.2.3_arm64.app.tar.gz");
+    const mixed = verifyMacosPackages(dir, "1.2.3");
+    assert.deepEqual(mixed.map(({ target }) => target).filter(Boolean), ["darwin-aarch64-app"]);
+    assert.doesNotMatch(notes(mixed), /app\.tar\.gz|Abrir igualmente/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

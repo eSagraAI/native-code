@@ -253,11 +253,16 @@ export async function packageNative({
   const parsed = parseNativeVersion(version);
   binary = resolve(binary);
   out = resolve(out);
-  const embedded = run(binary, ["--version"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-  }).stdout.trim();
-  if (embedded !== `Native Code ${parsed.raw}`)
+  // An Intel Mac cannot run what it builds for Apple Silicon.
+  const foreign =
+    kind === "macos" && arch === "aarch64" && process.arch !== "arm64";
+  const matches = foreign
+    ? (await readFile(binary)).includes(parsed.raw)
+    : run(binary, ["--version"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+      }).stdout.trim() === `Native Code ${parsed.raw}`;
+  if (!matches)
     throw new Error(`Native executable version does not match ${version}`);
   await mkdir(out, { recursive: true });
   const work = join(out, "work");
@@ -268,6 +273,10 @@ export async function packageNative({
     return join(out, filename);
   };
   if (kind === "macos") {
+    const identity = process.env.APPLE_SIGNING_IDENTITY || "-";
+    // Without a Developer ID the app is signed ad hoc: it runs once the user
+    // allows it, but no update can prove it comes from the same developer.
+    const notarized = identity !== "-";
     const expectedArch = arch === "aarch64" ? "arm64" : "x86_64";
     const actualArch = run("lipo", ["-archs", binary], {
       encoding: "utf8",
@@ -287,19 +296,11 @@ export async function packageNative({
       {
         env: {
           ...process.env,
-          NATIVE_CODE_SIGNING_IDENTITY:
-            process.env.APPLE_SIGNING_IDENTITY || "",
+          NATIVE_CODE_SIGNING_IDENTITY: identity,
         },
       },
     );
     const app = join(dirname(binary), "Native Code.app");
-    if (
-      !process.env.APPLE_SIGNING_IDENTITY ||
-      process.env.APPLE_SIGNING_IDENTITY === "-"
-    )
-      throw new Error(
-        "Public previews require a Developer ID signing identity",
-      );
     const submit = async (file, staple) => {
       const result = run(
         "xcrun",
@@ -328,19 +329,23 @@ export async function packageNative({
         await runStapler("validate", staple);
       }
     };
-    const zip = join(work, "notarize.zip");
+    const name = arch === "aarch64" ? "arm64" : "x64";
+    const zip = notarized
+      ? join(work, "notarize.zip")
+      : add(`NativeCode_${version}_${name}.zip`);
     run("ditto", ["-c", "-k", "--keepParent", app, zip]);
-    await submit(zip, app);
+    if (notarized) await submit(zip, app);
     run("codesign", ["--verify", "--deep", "--strict", app]);
-    run("spctl", ["--assess", "--type", "execute", app]);
-    const name = arch === "aarch64" ? "aarch64" : "x64";
-    const archive = add(
-      `NativeCode_${version}_${name}.app.tar.gz`,
-      `darwin-${arch}-app`,
-    );
-    run("tar", ["-czf", archive, "-C", dirname(app), "Native Code.app"], {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
+    if (notarized) {
+      run("spctl", ["--assess", "--type", "execute", app]);
+      const archive = add(
+        `NativeCode_${version}_${name}.app.tar.gz`,
+        `darwin-${arch}-app`,
+      );
+      run("tar", ["-czf", archive, "-C", dirname(app), "Native Code.app"], {
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      });
+    }
     const imageRoot = join(work, "dmg");
     await mkdir(imageRoot);
     run("ditto", [app, join(imageRoot, "Native Code.app")]);
@@ -363,13 +368,10 @@ export async function packageNative({
       `${imageSizeMiB}m`,
       dmg,
     ]);
-    run("codesign", [
-      "--sign",
-      process.env.APPLE_SIGNING_IDENTITY,
-      "--timestamp",
-      dmg,
-    ]);
-    await submit(dmg, dmg);
+    if (notarized) {
+      run("codesign", ["--sign", identity, "--timestamp", dmg]);
+      await submit(dmg, dmg);
+    }
   } else if (kind === "linux") {
     const names = assertLinuxBinary(await readFile(binary), arch);
     const folder = `native-code-${version}-linux-${names.short}`;

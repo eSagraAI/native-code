@@ -358,7 +358,6 @@ impl Shell {
 
     /// Whether native OS notifications are enabled and authorized, replacing
     /// the hidden-to-tray balloon.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[cfg_attr(test, allow(dead_code))]
     pub(super) fn native_notifications_active(&self) -> bool {
         self.workspace.preferences.notifications
@@ -862,7 +861,6 @@ impl Shell {
                 this.leave_app_search(cx);
                 // A toast clicked while the window sits in the tray must
                 // restore the window before opening its target.
-                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 if !this.window_visible {
                     crate::tray::show(window);
                     this.window_visible = true;

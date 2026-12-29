@@ -127,13 +127,27 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
 
 ## Límites conocidos
 
-- Funciona en Windows y en Linux con sesión X11. En Linux el atajo es un
-  `XGrabKey` sobre la ventana raíz (con Bloq Mayús y Bloq Núm en cualquier estado)
-  y la captura es un `GetImage` de la raíz: una sola superficie cubre todos los
-  monitores.
+- Funciona en Windows, en Linux con sesión X11 y en macOS 12.3 o posterior. En
+  Linux el atajo es un `XGrabKey` sobre la ventana raíz (con Bloq Mayús y Bloq
+  Núm en cualquier estado) y la captura es un `GetImage` de la raíz: una sola
+  superficie cubre todos los monitores.
+- En **macOS** (`global_hotkey/macos.rs`, `ask_screen/capture_macos.rs`):
+  - El atajo usa HIToolbox (`RegisterEventHotKey`), que no pide permiso de
+    Accesibilidad.
+  - La captura usa **ScreenCaptureKit** (`SCScreenshotManager`) en macOS 14 o
+    posterior y `CGDisplayCreateImage` (obsoleto pero funcional) antes. Ambas
+    exigen el permiso de **Grabación de pantalla**; sin él macOS entrega solo el
+    fondo, así que la app no captura y dice qué hacer. Settings → General muestra
+    **Allow…**, que pide el permiso y abre Ajustes del Sistema → Privacidad y
+    seguridad → Grabación de pantalla; tras concederlo hay que reabrir la app.
+  - El overlay de cada monitor es un panel sin marco ni esquinas redondeadas que
+    cubre la pantalla entera, también en Espacios y pantalla completa.
+  - El espacio virtual usa la escala de la pantalla más nítida para todas, así
+    que en una configuración con un Retina y un monitor normal la selección se
+    mide en esa escala común.
 - En **Wayland** no se ofrece: el protocolo no deja a una app leer la pantalla,
   colocar el overlay ni registrar atajos globales. Settings oculta la fila
-  (`platform::ask_screen()`). Tampoco se ofrece en macOS.
+  (`platform::ask_screen()`).
 - `BitBlt` desde el DC de pantalla puede capturar en negro contenido protegido
   por DRM o algunas superficies aceleradas por hardware.
 - Un hilo remoto (`remote://`) no se ofrece como destino.

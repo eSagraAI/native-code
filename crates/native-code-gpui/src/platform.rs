@@ -2,6 +2,8 @@
 //! operating system, so a port fills in its answers in one place.
 use gpui::{Window, WindowDecorations, WindowKind};
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
@@ -14,7 +16,33 @@ pub(crate) fn wayland() -> bool {
 
 /// Ask the screen: a global shortcut and a frozen copy of every monitor.
 pub(crate) fn ask_screen() -> bool {
-    cfg!(any(target_os = "windows", target_os = "linux")) && !wayland()
+    !wayland()
+}
+
+/// Why Ask the screen has nothing to show, and what to do about it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const SCREEN_DENIED: &str = "macOS has not allowed Native Code to read the screen. Turn it on in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Native Code.";
+
+/// Whether the system lets the app read what other apps draw. Only macOS keeps
+/// that behind a permission.
+pub(crate) fn reads_screen() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    return macos::reads_screen();
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    true
+}
+
+/// Asks the system for that permission and opens where it is granted.
+pub(crate) fn ask_to_read_screen(cx: &gpui::App) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::ask_to_read_screen();
+        cx.open_url(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
 }
 
 /// The dock: a window pinned to the side of the screen.
@@ -22,10 +50,14 @@ pub(crate) fn dock() -> bool {
     !wayland()
 }
 
-/// Closing the window to a tray icon. The desktop may still have no tray; see
-/// `tray::available`.
-pub(crate) fn tray() -> bool {
-    cfg!(any(target_os = "windows", target_os = "linux"))
+/// Whether the tray icon is wanted. On macOS it is a menu of its own: a window
+/// closed there comes back from the Dock, with or without the icon.
+pub(crate) fn tray(prefs: &crate::settings::Preferences) -> bool {
+    if cfg!(target_os = "macos") {
+        prefs.bot_menu_bar_icon
+    } else {
+        prefs.close_to_tray
+    }
 }
 
 /// How a chat opens in a window of its own. Linux window managers neither focus

@@ -9,6 +9,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Versión de escritorio para macOS** ([`docs/INSTALL.md`](docs/INSTALL.md#macos)):
+  la app nativa en macOS 12.3 o posterior, para Intel x86_64 y Apple Silicon
+  arm64.
+  - **AppKit** para la bandeja en la barra de menús (`NSStatusItem`), la barra
+    de menús y atajos Cmd, los semáforos nativos, los paneles flotantes, el
+    dock y el icono del Dock que recupera la ventana oculta. Notificaciones por
+    Notification Center.
+  - **Atajo global** con HIToolbox (sin permiso de Accesibilidad) y **Ask the
+    screen** con ScreenCaptureKit (o `CGDisplayCreateImage` antes de macOS 14)
+    y su permiso de Grabación de pantalla, con botón **Allow…** en Ajustes y
+    explicación si falta.
+  - **Vault** con el Llavero de macOS; DPAPI y el llavero de Linux siguen igual.
+  - **Empaquetado**: `scripts/package-macos.sh` y `scripts/package-native.mjs
+    macos` generan `.dmg` y `.zip` con firma ad-hoc, o `.app.tar.gz` firmado con
+    Developer ID y notarizado. `npm run release -- --macos-packages` los publica
+    y añade el objetivo `darwin-*-app` al feed solo si está notarizado. El
+    bundle arregla las rutas de licencias, declara `LSMinimumSystemVersion` 12.3
+    y `NSAppleEventsUsageDescription`, y se lanza sin launcher.
+  - **Updater**: reconoce la app instalada (Developer ID → se actualiza con el
+    `.app.tar.gz`; ad-hoc → avisa y enlaza a la descarga) y pide mover la app a
+    Aplicaciones si macOS la ejecuta translocada.
 - **Versión de escritorio para Linux x86_64** ([`docs/INSTALL.md`](docs/INSTALL.md#linux)):
   la misma app nativa en X11 y Wayland, desde Ubuntu 22.04, Debian 12 o Fedora 41.
   - Paquetes `.deb`, `.AppImage` y tarball con icono y entrada de menú,

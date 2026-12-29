@@ -19,12 +19,11 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
   que se indique lo contrario.
 - **Linux x86_64** tiene versión de escritorio desde el 29 de diciembre de 2026
   (ver [`INSTALL.md`](INSTALL.md#linux)); Windows sigue siendo la referencia.
-- **macOS queda aplazado** como puerto futuro para cuando la app
-  esté lista (final de F6 o fase posterior). Su código y sus scripts se
-  conservan en el repositorio para no perderlos y evitar romper el workspace,
-  pero no se invierte tiempo en verificarlos, empaquetarlos ni adaptar su
-  experiencia de usuario. La documentación de [`INSTALL.md`](INSTALL.md)
-  conserva las instrucciones heredadas marcadas como referencia.
+- **macOS** tiene versión de escritorio desde el 29 de diciembre de 2026
+  (Intel x86_64 y Apple Silicon arm64, macOS 12.3 o posterior; ver
+  [`INSTALL.md`](INSTALL.md#macos)). Se probó en un Mac Intel; quedan pendientes
+  la ejecución en Apple Silicon, la firma Developer ID con notarización y la
+  actualización real desde el feed.
 - **Móvil y host son complementarios.** `mobile/` y `crates/mobile-link` se
   conservan para F4 (el móvil iOS requerirá un Mac cuando llegue el momento;
   Android podría abordarse desde Windows). `host/` se conserva como fuente para

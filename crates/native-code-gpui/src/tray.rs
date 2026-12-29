@@ -3,8 +3,8 @@
 //! The app owns a hidden message window and the notification-area icon; every
 //! click travels back to the shell as a [`Command`] over a channel, so no
 //! window procedure ever borrows the app. Linux publishes the same menu as a
-//! StatusNotifierItem in `tray/linux.rs`; macOS keeps its own status item in
-//! `bots/status.rs`. Each platform exposes the same functions.
+//! StatusNotifierItem in `tray/linux.rs` and macOS puts it in the menu bar from
+//! `tray/macos.rs`. Each platform exposes the same functions.
 use std::cell::RefCell;
 
 /// A tray action the shell performs on the main thread.
@@ -20,6 +20,9 @@ pub(crate) enum Command {
     Session(i64),
     /// Open a Bot's chat.
     Bot(String),
+    /// Open the Quick Composer, which only macOS has.
+    #[cfg(target_os = "macos")]
+    Composer,
 }
 
 /// What the tray menu and tooltip show, published by the shell.
@@ -29,12 +32,13 @@ pub(crate) struct Model {
     pub shown: bool,
     /// Threads doing work, by session, with the titles the menu lists.
     pub threads: Vec<(i64, String)>,
-    /// Bots doing work, by id, with their labels.
+    /// Bots doing work, by id, with their labels. The macOS menu lists them all.
     pub bots: Vec<(String, String)>,
 }
 
 impl Model {
     /// The tooltip: what is running, or that the app is only in the tray.
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn tooltip(&self) -> String {
         let threads = self.threads.len();
         let bots = self.bots.len();
@@ -74,6 +78,10 @@ pub(crate) fn set_shown(shown: bool) {
 
 #[cfg(target_os = "linux")]
 #[path = "tray/linux.rs"]
+mod platform;
+
+#[cfg(target_os = "macos")]
+#[path = "tray/macos.rs"]
 mod platform;
 
 #[cfg(windows)]

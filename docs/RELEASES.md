@@ -1,10 +1,12 @@
-# Releases, instalador y actualizaciones (Windows)
+# Releases, instalador y actualizaciones
 
 Guía del proceso propio de Native Code para empaquetar, firmar, publicar y
 actualizar la aplicación en Windows 10/11 x64 **en local, sin Tauri y
 sin reutilizar el feed ni las claves del proyecto original**. Las builds
 locales de desarrollo quedan sin firma Authenticode y sin updater activo salvo
-que se configuren las variables indicadas.
+que se configuren las variables indicadas. La app de Linux y la de macOS se
+añaden al mismo feed, de forma opcional, con
+[`--linux-packages`](#app-de-linux) y [`--macos-packages`](#app-de-macos).
 
 ## Esquema de versiones y fuente única
 
@@ -45,6 +47,7 @@ El proceso local (`npm run release`) genera en `dist/v<versión>/`:
 | `latest.json` | Feed de actualizaciones JSON firmado (ver abajo). |
 | `native-code-host-{darwin,linux}-{x64,arm64}.tar.gz` y su `.sha256` | Native Code Host: lo que la app instala en un Mac o Linux al añadirlo. |
 | `native-code-<versión>-linux-x64.tar.gz`, `native-code_<versión>_amd64.deb`, `NativeCode_<versión>_amd64.AppImage` | App de Linux. Solo con `--linux-packages` (ver [App de Linux](#app-de-linux)). |
+| `NativeCode_<versión>_{x64,arm64}.dmg` y `.zip` o `.app.tar.gz` (con su `.sha256`) | App de macOS. Solo con `--macos-packages` (ver [App de macOS](#app-de-macos)). |
 | `RELEASE_NOTES.md` | Notas de la release para `gh release create --notes-file`. |
 
 Metadatos del ejecutable: `crates/native-code-gpui/build.rs` incrusta
@@ -325,6 +328,42 @@ npm run release -- --linux-packages dist/linux
 - **arm64**: el mismo Dockerfile en una máquina arm64 deja los paquetes `arm64`. Si
   la carpeta trae alguno, la release exige los tres.
 
+### App de macOS
+
+Es opcional, igual que Linux: sin `--macos-packages`, la release de Windows no
+cambia. Se compila en un Mac (Intel o Apple Silicon) con
+`scripts/package-macos.sh`, una vez por arquitectura (ver
+[`INSTALL.md`](INSTALL.md#macos)):
+
+```sh
+scripts/package-macos.sh --out dist/macos --arch x64
+scripts/package-macos.sh --out dist/macos --arch arm64
+```
+
+y se publica con `npm run release -- --macos-packages dist/macos`, con
+`NATIVE_CODE_UPDATER_PUBKEY` en el entorno al compilar, como en Windows y
+Linux. La release:
+
+- comprueba que cada arquitectura presente tiene su `.dmg` y su `.zip` o
+  `.app.tar.gz`, cada uno con su `.sha256` válido; si falta algo o no cuadra, se
+  detiene. `x64` es Intel y `arm64` Apple Silicon;
+- añade a `latest.json` solo los objetivos `darwin-x86_64-app` y
+  `darwin-aarch64-app` de los `.app.tar.gz` presentes, que solo existen en
+  builds firmados con Developer ID y notarizados. Un `.dmg`/`.zip` ad-hoc se
+  publica como descarga, sin objetivo en el feed: la app avisa de la versión
+  nueva y enlaza a la descarga;
+- copia los `.dmg`/`.zip`/`.app.tar.gz` a los assets de la release con su
+  `SHA256SUMS.txt`, y las notas dicen si la build es ad-hoc (hay que abrirla una
+  vez con «Abrir igualmente» en Ajustes del Sistema → Privacidad y seguridad);
+- no toca los artefactos de Windows ni de Linux.
+
+Para que exista `.app.tar.gz` hace falta `APPLE_SIGNING_IDENTITY` con una
+identidad **Developer ID Application** y credenciales de notarización
+(`APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`); sin ellas el
+script firma ad-hoc y genera `.dmg` y `.zip`. Igual que con Linux, la release
+firma cada paquete con la clave del feed; el updater de macOS verifica además la
+firma del `.app` descargado con `codesign` y `spctl` antes de sustituirlo.
+
 > **Privacidad y reproducibilidad:** no se publican binarios ni claves en el
 > repositorio (`dist/`, `*.exe`, `latest.json` y `secrets/` están ignorados).
 > Las builds locales sin `NATIVE_CODE_UPDATER_PUBKEY` no descargan
@@ -336,7 +375,9 @@ npm run release -- --linux-packages dist/linux
 - `scripts/native-update.test.mjs`: versiones/comparación, sincronización de
   versión, parser de CHANGELOG, canonicalización JSON, firma y verificación
   Ed25519/Minisign (acepta y rechaza manipulación de feed, firma, hash y
-  tamaño), metadatos de artefactos, checksums, plantilla NSIS y Authenticode.
+  tamaño), metadatos de artefactos, checksums, plantilla NSIS y Authenticode,
+  y la entrada de macOS en la release (ad-hoc en las notas, `.app.tar.gz` solo
+  como objetivo del feed).
 - `crates/native-code-core/src/app_update/tests.rs`: feed firmado, objetivos y
   versión, rechazo de feed/firma/hash/paquete manipulados, validación de
   identidad/canal/esquema/URL/nombre/tamaño y claves.

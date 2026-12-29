@@ -1696,34 +1696,53 @@ entidad `Bots`.
 ## Capa de plataforma
 
 `crates/native-code-gpui/src/platform.rs` responde qué permite el escritorio:
-`dock()`, `tray()`, `ask_screen()`, `wayland()`, `chat_window()` y `focus_popup()`.
-Las vistas y Settings preguntan ahí en vez de mirar el sistema operativo, así que
-un port rellena sus respuestas en un sitio. Lo que cambia de verdad vive en un
-módulo por sistema, detrás de la misma API:
+`dock()`, `tray(prefs)`, `ask_screen()`, `reads_screen()`, `wayland()`,
+`chat_window()` y `focus_popup()`. Las vistas y Settings preguntan ahí en vez de
+mirar el sistema operativo, así que un port rellena sus respuestas en un sitio.
+Lo que cambia de verdad vive en un módulo por sistema, detrás de la misma API:
 
-| Función | Windows | Linux |
-| --- | --- | --- |
-| Ventanas (dock, foco, región, ocultar) | Win32 en `shell/dock/window.rs` y `window_style.rs` | `platform/x11.rs` (x11rb: RandR, SHAPE, EWMH) |
-| Bandeja | `tray.rs` | `tray/linux.rs` (StatusNotifierItem) |
-| Atajo global | `global_hotkey.rs` | `global_hotkey/linux.rs` (XGrabKey) |
-| Captura | `ask_screen/capture.rs` | `ask_screen/capture_linux.rs` |
-| Notificaciones | `notifications/platform_windows.rs` | `notifications/platform_linux.rs` |
-| Clave del vault | DPAPI, `vault/crypto.rs` | Llavero, `vault/system_key.rs` |
+| Función | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Ventanas (dock, foco, región, ocultar) | Win32 en `shell/dock/window.rs` y `window_style.rs` | `platform/x11.rs` (x11rb: RandR, SHAPE, EWMH) | `platform/macos.rs` (AppKit: `NSScreen`, `NSWindow` + `ignoresMouseEvents`, `NSRunningApplication`) y `traffic_lights.rs` |
+| Bandeja | `tray.rs` | `tray/linux.rs` (StatusNotifierItem) | `tray/macos.rs` (`NSStatusItem`) |
+| Atajo global | `global_hotkey.rs` | `global_hotkey/linux.rs` (XGrabKey) | `global_hotkey/macos.rs` (HIToolbox `RegisterEventHotKey`) |
+| Captura | `ask_screen/capture.rs` | `ask_screen/capture_linux.rs` | `ask_screen/capture_macos.rs` (ScreenCaptureKit; `CGDisplayCreateImage` antes de macOS 14) |
+| Notificaciones | `notifications/platform_windows.rs` | `notifications/platform_linux.rs` | `notifications/platform_macos.rs` (`UNUserNotificationCenter`) |
+| Clave del vault | DPAPI, `vault/crypto.rs` | Llavero, `vault/system_key.rs` | Llavero de macOS (`keyring`), `vault/system_key.rs` |
 
 En Linux, `main` llama a `hide_software_vulkan()` antes de crear GPUI: deja a wgpu solo
 los controladores de Vulkan con hardware, y sin ninguno pinta por OpenGL. El Vulkan por
 software de Mesa anterior a la 24 abre ventanas negras. `restore_vulkan()` quita esas
 variables antes de lanzar ningún terminal o motor.
 
-En macOS cada función responde hoy que no está disponible o usa el camino genérico
-de GPUI; `system_key.rs` ya vale para su llavero.
+En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
+`ask_screen/capture_macos.rs`, `scripts/bundle-native-macos.sh`):
 
-## Ask the screen (Windows y Linux X11)
+- **AppKit** cubre la bandeja (`NSStatusItem`), el icono del Dock que recupera la
+  ventana oculta (`Application::on_reopen` → `shell::reopen`), la barra de menús
+  (`app_menu.rs` con Cmd+Q/W/M/H/C/V…), los semáforos nativos
+  (`traffic_lights.rs`), los paneles flotantes y la colocación/región del dock.
+- **HIToolbox** registra los atajos globales (Ask the screen y Quick Composer)
+  sin permiso de Accesibilidad.
+- **ScreenCaptureKit** captura cada monitor; la app pide el permiso de
+  Grabación de pantalla (`CGPreflightScreenCaptureAccess` /
+  `CGRequestScreenCaptureAccess`) y `Settings → General` muestra **Allow…** si
+  falta. Sin permiso, Ask the screen no captura y lo explica.
+- **Rutas**: datos en `~/Library/Application Support`; el bundle
+  `Native Code.app` declara `LSMinimumSystemVersion` 12.3, `CFBundleIconFile`
+  `icon.icns` y `NSAppleEventsUsageDescription`.
+- La app se empaqueta con `scripts/package-macos.sh` y `scripts/package-native.mjs
+  macos` (`.dmg` y `.zip` ad-hoc, o `.app.tar.gz` firmado y notarizado con
+  Developer ID); ver [`RELEASES.md`](RELEASES.md#app-de-macos).
+
+## Ask the screen (Windows, Linux X11 y macOS)
 
 - **Atajo global y overlay** (`crates/native-code-gpui/src/global_hotkey.rs`,
   `ask_screen/{mod,geometry,chooser,capture}.rs`, `shell/ask_screen.rs`):
   `Alt+Q` por defecto se registra con `RegisterHotKey`/`WM_HOTKEY` sobre una
-  ventana oculta del hilo de UI (sin polling; `MOD_NOREPEAT`), configurable en
+  ventana oculta del hilo de UI en Windows, `XGrabKey` en Linux y
+  `RegisterEventHotKey` en macOS (sin polling en Windows; `MOD_NOREPEAT`),
+  configurable en
   `Preferences::keybindings["App: Ask the Screen"]` y con preferencia
   `ask_screen`. Un conflicto de registro muestra aviso no bloqueante y nota en
   Settings → General con `Retry` y acceso a Keybindings. Al dispararse captura
@@ -1859,8 +1878,8 @@ de GPUI; `system_key.rs` ya vale para su llavero.
 
 ## Deuda técnica conocida (ver ROADMAP)
 
-- El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique
-  el port de macOS (F6); el bundle actual usa el `icon.icns` propio.
+- El icono Liquid Glass `Assets.car` de macOS 26 queda pendiente; el bundle de
+  macOS usa el `icon.icns` propio y la plantilla monocroma en la barra de menús.
 - La app móvil heredada (`mobile/`) no forma parte de este repositorio público
   (excluida en `.gitignore`) y queda pendiente de adaptar (F4).
 - Los identificadores heredados permitidos tras F0 están acotados en la
@@ -1870,5 +1889,5 @@ de GPUI; `system_key.rs` ya vale para su llavero.
   requieren `npm ci --prefix scripts/editor-tools` solo para regenerarlos.
 - No hay feed de actualizaciones ni automatización de releases propio (F5).
 - El objetivo principal es Windows 10/11 x64, con versión de escritorio para Linux
-  x86_64; macOS queda como puerto futuro. La verificación de plataforma es desigual (ver
+  x86_64 y macOS (Intel y Apple Silicon). La verificación de plataforma es desigual (ver
   [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md)).

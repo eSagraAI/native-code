@@ -70,6 +70,9 @@ function parseArguments(argv) {
       case "--linux-packages":
         options.linuxPackages = value();
         break;
+      case "--macos-packages":
+        options.macosPackages = value();
+        break;
       case "--repo":
         options.repo = value();
         break;
@@ -100,8 +103,10 @@ function printHelp() {
                         compilados (native-code-host-*.tar.gz y su .sha256);
                         por defecto dist/host. Ver docs/RELEASES.md.
   --linux-packages <dir> Añade la app de Linux: tarball, .deb y AppImage de
-                        scripts/package-linux.sh con su .sha256. Sin esta
-                        opción la release es solo de Windows.
+                        scripts/package-linux.sh con su .sha256.
+  --macos-packages <dir> Añade la app de macOS: lo que deja
+                        scripts/package-macos.sh para cada procesador.
+                        Sin estas opciones la release es solo de Windows.
   --repo <owner/name>   Repositorio de GitHub (por defecto eSagraAI/native-code)
   --published-at <iso>  Fecha ISO de publicación del feed
   --skip-verify         Omite el verificador Rust offline (no recomendado)
@@ -144,7 +149,18 @@ export function releaseNotesDocument({
   portableName,
   authenticodeSigned,
   linux = [],
+  macos = [],
 }) {
+  // The .app.tar.gz is for the updater and only comes from a notarized build.
+  const macosDownloads = macos.filter(({ target }) => !target);
+  const macosList = macosDownloads.length
+    ? `- macOS: ${macosDownloads.map(({ filename }) => `\`${filename}\``).join(", ")}\n`
+    : "";
+  const macosNeeds = !macosDownloads.length
+    ? ""
+    : macos.some(({ target }) => target)
+      ? "\nmacOS 12.3 o posterior.\n"
+      : "\nmacOS 12.3 o posterior. Esta build no lleva firma de Developer ID ni notarización: la primera vez hay que permitirla en Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente», y se actualiza descargándola de nuevo.\n";
   const linuxDownloads = linux.length
     ? `- Linux: ${linux.map(({ filename }) => `\`${filename}\``).join(", ")}\n`
     : "";
@@ -162,7 +178,7 @@ ${notes.trim()}
 
 - Instalador recomendado: \`${installerName}\`
 - Ejecutable portable: \`${portableName}\`
-${linuxDownloads}- Checksums: \`SHA256SUMS.txt\`
+${linuxDownloads}${macosList}- Checksums: \`SHA256SUMS.txt\`
 - Feed de actualizaciones firmado: \`latest.json\`
 - \`native-code-host-*.tar.gz\`: lo que Native Code instala en un Mac o Linux al
   añadirlo en Ajustes → Connections; no hace falta descargarlo a mano
@@ -171,7 +187,7 @@ ${linuxDownloads}- Checksums: \`SHA256SUMS.txt\`
 
 Windows 10/11 x64. El instalador instala por usuario (sin permisos de
 administrador) y conserva tus datos al desinstalar salvo que pidas borrarlos.
-${linuxNeeds}
+${linuxNeeds}${macosNeeds}
 ${signatureNotice}
 `;
 }
@@ -248,6 +264,38 @@ export function verifyLinuxPackages(from, version) {
   return packages.map((entry) => ({ ...entry, sha256: checkedSha256(from, entry.filename) }));
 }
 
+/**
+ * Checks the macOS packages of this version, as scripts/package-macos.sh names
+ * them: a .dmg per processor with its .zip or, if notarized, its .app.tar.gz.
+ */
+export function verifyMacosPackages(from, version) {
+  const has = (name) => existsSync(join(from, name));
+  const packages = [
+    ["x64", "x86_64"],
+    ["arm64", "aarch64"],
+  ]
+    .map(([short, arch]) => {
+      const base = `NativeCode_${version}_${short}`;
+      return [
+        { filename: `${base}.dmg` },
+        has(`${base}.app.tar.gz`)
+          ? { filename: `${base}.app.tar.gz`, target: `darwin-${arch}-app` }
+          : { filename: `${base}.zip` },
+      ];
+    })
+    .filter((entries) => entries.some(({ filename }) => has(filename)))
+    .flat();
+  const missing = packages
+    .flatMap(({ filename }) => [filename, `${filename}.sha256`])
+    .filter((name) => !has(name));
+  if (missing.length || !packages.length) {
+    throw new Error(
+      `Faltan paquetes de macOS ${version} en ${from}${missing.length ? `: ${missing.join(", ")}` : ""}. Compílalos con scripts/package-macos.sh (ver docs/RELEASES.md).`,
+    );
+  }
+  return packages.map((entry) => ({ ...entry, sha256: checkedSha256(from, entry.filename) }));
+}
+
 /** The SHA-256 of a package, once it matches the `.sha256` beside it. */
 function checkedSha256(from, filename) {
   const recorded = readFileSync(join(from, `${filename}.sha256`), "utf8").trim().split(/\s+/)[0];
@@ -268,6 +316,7 @@ export function ghReleaseArgs({
   portableName,
   target,
   linux = [],
+  macos = [],
 }) {
   const tag = `v${version}`;
   return [
@@ -279,7 +328,7 @@ export function ghReleaseArgs({
     join(outDir, "SHA256SUMS.txt"),
     join(outDir, "latest.json"),
     ...HOST_PACKAGES.flatMap((name) => [join(outDir, name), join(outDir, `${name}.sha256`)]),
-    ...linux.map(({ filename }) => join(outDir, filename)),
+    ...[...linux, ...macos].map(({ filename }) => join(outDir, filename)),
     "--repo",
     repo,
     "--title",
@@ -320,6 +369,8 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   verifyHostPackages(hostPackagesDir);
   const linuxDir = options.linuxPackages && resolve(options.linuxPackages);
   const linux = linuxDir ? verifyLinuxPackages(linuxDir, version.raw) : [];
+  const macosDir = options.macosPackages && resolve(options.macosPackages);
+  const macos = macosDir ? verifyMacosPackages(macosDir, version.raw) : [];
 
   let notes;
   if (options.notesFile) {
@@ -434,6 +485,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
 
   const hostPackages = collectHostPackages(hostPackagesDir, outDir);
   for (const { filename } of linux) copyFileSync(join(linuxDir, filename), join(outDir, filename));
+  for (const { filename } of macos) copyFileSync(join(macosDir, filename), join(outDir, filename));
 
   const portableName = `native-code-${version.raw}-windows-x64.exe`;
   const portablePath = join(outDir, portableName);
@@ -474,6 +526,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     { filename: installer.filename, sha256: signedPackage.sha256 },
     ...hostPackages,
     ...linux,
+    ...macos,
   ];
   writeFileSync(
     join(outDir, "SHA256SUMS.txt"),
@@ -483,8 +536,8 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
 
   const assetUrl = (filename) =>
     `https://github.com/${repo}/releases/download/v${version.raw}/${filename}`;
-  const linuxTargets = Object.fromEntries(
-    linux
+  const otherTargets = Object.fromEntries(
+    [...linux, ...macos]
       .filter((entry) => entry.target)
       .map(({ filename, target }) => {
         const signed = signArtifact(readFileSync(join(outDir, filename)), {
@@ -508,7 +561,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
         size: signedPackage.size,
         signature: signedPackage.signature,
       },
-      ...linuxTargets,
+      ...otherTargets,
     },
   });
   const feed = signFeed(feedFields, signingKey, {
@@ -537,6 +590,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
       portableName,
       authenticodeSigned: portableSigned,
       linux,
+      macos,
     }),
     "utf8",
   );
@@ -609,6 +663,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
     portableName,
     target,
     linux,
+    macos,
   });
   console.log(`[release] Publicando ${tag} en ${repo} con gh release create…`);
   run("gh", args, { cwd: root, env });

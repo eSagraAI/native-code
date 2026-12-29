@@ -23,7 +23,9 @@ vault cifrado integrados. Interfaz GPUI, lógica Rust: sin webview, sin React,
 sin Node.js en tiempo de ejecución.
 
 **Windows 10/11 x64** es la plataforma principal. Hay versión de escritorio para
-**Linux x86_64** ([instalar](docs/INSTALL.md#linux)); macOS es un puerto futuro.
+**Linux x86_64** ([instalar](docs/INSTALL.md#linux)) y para **macOS** Intel y
+Apple Silicon ([compilar y empaquetar](docs/INSTALL.md#macos)); sus límites
+están en [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 
 ## Descarga
 

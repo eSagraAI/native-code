@@ -23,7 +23,9 @@ vault. GPUI interface, Rust logic: no webview, no React, no Node.js at
 runtime.
 
 **Windows 10/11 x64** is the main platform. There is a desktop version for
-**Linux x86_64** ([install](docs/INSTALL.md#linux)); macOS is a future port.
+**Linux x86_64** ([install](docs/INSTALL.md#linux)) and **macOS**, Intel and
+Apple Silicon ([build and package](docs/INSTALL.md#macos)); their limits are in
+[`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 
 ## Download
 

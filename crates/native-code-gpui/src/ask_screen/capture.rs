@@ -430,20 +430,9 @@ mod platform {
 #[path = "capture_linux.rs"]
 mod platform;
 
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    use super::FrozenDesktop;
-
-    pub(crate) fn capture_desktop() -> Result<FrozenDesktop, String> {
-        Err("Ask the screen is available on Windows.".into())
-    }
-
-    pub(crate) fn foreground_window() -> Option<isize> {
-        None
-    }
-
-    pub(crate) fn restore_foreground(_raw: isize) {}
-}
+#[cfg(target_os = "macos")]
+#[path = "capture_macos.rs"]
+mod platform;
 
 pub(crate) use platform::{capture_desktop, foreground_window, restore_foreground};
 

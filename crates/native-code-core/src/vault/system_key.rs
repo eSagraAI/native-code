@@ -21,7 +21,12 @@ pub const WAITING: &str = "The system keyring has not answered yet. If it is ask
 pub fn save(account: &str, key: &[u8; KEY_BYTES]) -> Result<(), String> {
     let encoded = Zeroizing::new(STANDARD.encode(key));
     store::save(account, &encoded).map_err(|error| {
-        format!("No system keyring is available to protect the vault ({error}). Install GNOME Keyring or KWallet, or protect the vault with a master passphrase.")
+        let help = if cfg!(target_os = "macos") {
+            "Unlock the login keychain in Keychain Access"
+        } else {
+            "Install GNOME Keyring or KWallet"
+        };
+        format!("No system keyring is available to protect the vault ({error}). {help}, or protect the vault with a master passphrase.")
     })
 }
 

@@ -57,13 +57,13 @@ adelante.
 | `assets/branding/native-code-wordmark-inverse.svg` | SVG | Logotipo horizontal para fondo oscuro |
 | `assets/branding/icon.png` | PNG 1024 RGBA | Icono maestro; escritorios Linux y documentación |
 | `assets/branding/icon.ico` | ICO | 9 tamaños (16, 20, 24, 32, 40, 48, 64, 128, 256); `.exe` y NSIS |
-| `assets/branding/icon.icns` | ICNS | 7 tamaños (16–1024); bundle macOS futuro |
-| `assets/branding/native-code-menubar.png` | PNG 64 RGBA | Plantilla monocroma para la barra de menú de macOS |
+| `assets/branding/icon.icns` | ICNS | 7 tamaños (16–1024); bundle macOS (`Native Code.app`) |
+| `assets/branding/native-code-menubar.png` | PNG 64 RGBA | Plantilla monocroma para el icono de la barra de menú de macOS |
 | `crates/native-code-gpui/assets/native-code.png` | PNG 1024 RGBA | Icono embebido en la UI (pantalla vacía, actividad, actualizaciones) |
 
 `Assets.car` (icono Liquid Glass de macOS 26) se retiró junto con los recursos
-heredados: no puede generarse en Windows y se producirá al verificar el port de
-macOS. Hasta entonces el bundle usa `icon.icns`.
+heredados: no puede generarse en Windows y queda pendiente para macOS 26. El
+bundle de macOS usa `icon.icns` y la barra de menú la plantilla monocroma.
 
 ## Regeneración
 

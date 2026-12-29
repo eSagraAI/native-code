@@ -574,7 +574,6 @@ impl Shell {
         let entity = cx.entity();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                #[cfg(any(windows, target_os = "linux"))]
                 crate::tray::show(window);
                 window.activate_window();
                 entity.update(cx, |shell, cx| {
