@@ -238,14 +238,15 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    ```sh
    # Mac Intel: darwin-x64 y darwin-arm64
    # (una vez: rustup target add aarch64-apple-darwin)
+   # Conserva el clon y su target/ entre releases: las builds pasan a ser incrementales.
    scripts/package-host.sh --out dist/host
    scripts/package-host.sh --arch arm64 --out dist/host
 
-   # Linux x64 (glibc 2.28+, p. ej. contenedor almalinux:8): linux-x64 y linux-arm64
-   # (para arm64: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-   #  y rustup target add aarch64-unknown-linux-gnu)
-   scripts/package-host.sh --out dist/host
-   scripts/package-host.sh --arch arm64 --out dist/host
+   # Linux x64 en almalinux:8 nativo (glibc 2.28): linux-x64
+   # Linux arm64 cruzado en ubuntu:20.04 (glibc 2.30+, sin qemu, ~3 min):
+   #   apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu y rustup target add aarch64-unknown-linux-gnu
+   scripts/package-host.sh --out dist/host              # dentro de almalinux:8
+   scripts/package-host.sh --arch arm64 --out dist/host # dentro de ubuntu:20.04
    ```
 
 5. Prueba en seco el release (no publica nada; sin clave usa una clave efímera
@@ -290,15 +291,26 @@ arquitectura:
 - **Mac Intel** (`darwin-x64`): `scripts/package-host.sh`; y `darwin-arm64` con
   `scripts/package-host.sh --arch arm64` tras
   `rustup target add aarch64-apple-darwin`.
-- **Linux x64** (`linux-x64`): `scripts/package-host.sh`; y `linux-arm64` con
-  `--arch arm64` tras `rustup target add aarch64-unknown-linux-gnu` e instalar
-  `gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu`. Compila en un contenedor
+- **Linux x64** (`linux-x64`): `scripts/package-host.sh` dentro de un contenedor
   con glibc 2.28 (p. ej. `almalinux:8`) para que el paquete arranque en
   cualquier distribución.
+- **Linux arm64** (`linux-arm64`): compílalo cruzado en x64 dentro de un
+  contenedor `ubuntu:20.04` con `gcc-aarch64-linux-gnu`,
+  `g++-aarch64-linux-gnu` y `rustup target add aarch64-unknown-linux-gnu`, y
+  ejecuta `scripts/package-host.sh --arch arm64 --out /out`. Tarda unos 3 min
+  (frente a ~45 min con emulación) y el binario pide glibc 2.30 o posterior
+  (Ubuntu 20.04+, Debian 11+, RHEL 9+). Si necesitas glibc 2.28 también en
+  arm64, usa `almalinux:8` con `--platform linux/arm64` (emulado con qemu).
 
 Copia los cuatro paquetes (con sus `.sha256`) a `dist/host` en el PC de la
 release. `npm run release` comprueba antes de compilar que están todos y que
 cada SHA-256 coincide; si falta alguno o no cuadra, se detiene.
+
+**Tiempos**: los paquetes de Linux y macOS se pueden compilar en paralelo antes
+de lanzar `npm run release`; el build release de Windows domina el total
+(~15 min con Cargo caliente, ~35 min en frío). Conservar el clon y `target/` del
+Mac, el volumen Docker `native-code-linux:/work` y los contenedores/volúmenes de
+los hosts hace que las releases siguientes sean incrementales.
 
 ### App de Linux
 
