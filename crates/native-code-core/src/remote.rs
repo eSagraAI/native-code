@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -145,6 +146,8 @@ struct StoredMachine {
     token: String,
     #[serde(default)]
     ssh: Option<SshTarget>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -155,6 +158,9 @@ pub struct Machine {
     pub endpoint: String,
     pub environment_id: String,
     pub ssh: Option<SshTarget>,
+    /// The person disconnected it here; it stays paired and keeps working.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl StoredMachine {
@@ -165,6 +171,7 @@ impl StoredMachine {
             endpoint: self.endpoint.clone(),
             environment_id: self.environment_id.clone(),
             ssh: self.ssh.clone(),
+            paused: self.paused,
         }
     }
 }
@@ -227,8 +234,55 @@ fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
 }
 
 /// Hosts split large session syncs into pieces below this cap
-/// (`host/sync-transfer.ts`), so it bounds memory without limiting transcripts.
+/// (`native-code-host/src/transfer.rs`), so it bounds memory without limiting transcripts.
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Trades a one-time pairing code for this desktop's own credential.
+fn redeem(endpoint: &str, code: &str) -> Result<(String, String), String> {
+    let result = post(
+        endpoint,
+        "/pair",
+        None,
+        &json!({"code":code}),
+        REQUEST_TIMEOUT,
+    )?;
+    let token = result["token"]
+        .as_str()
+        .filter(|token| valid_token(token))
+        .ok_or("Host returned an invalid device credential")?;
+    let environment = result["environmentId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Host identity is missing")?;
+    Ok((token.into(), environment.into()))
+}
+
+const UNREACHABLE: &str = "Machine is unreachable.";
+const NO_ANSWER: &str = "The host request did not complete. Retry to confirm its result.";
+
+/// Whether a request failed on the way, so the machine may answer it later.
+pub fn unreachable(error: &str) -> bool {
+    error.starts_with(UNREACHABLE) || error == NO_ANSWER
+}
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Git may talk to its own server, and listing models starts every agent.
+const SLOW_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
+
+fn request_timeout(method: &str) -> Duration {
+    match method {
+        "workspace.run" | "git.worktreeCreate" | "models.list" | "computer.status"
+        | "computer.install" | "computer.ask" => SLOW_REQUEST_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
+}
 
 fn rpc(
     endpoint: &str,
@@ -237,28 +291,44 @@ fn rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    let payload = json!({ "version": 1, "environmentId": environment_id, "method": method, "params": params });
+    post(
+        endpoint,
+        "/rpc",
+        Some(token),
+        &payload,
+        request_timeout(method),
+    )
+}
+
+fn post(
+    endpoint: &str,
+    route: &str,
+    token: Option<&str>,
+    payload: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(timeout)
         .build();
-    let payload = json!({ "version": 1, "environmentId": environment_id, "method": method, "params": params });
-    let response = agent
-        .post(&format!("{endpoint}/rpc"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string());
+    let mut request = agent
+        .post(&format!("{endpoint}{route}"))
+        .set("Content-Type", "application/json");
+    if let Some(token) = token {
+        request = request.set("Authorization", &format!("Bearer {token}"));
+    }
+    let response = request.send_string(&payload.to_string());
     let response = match response {
         Ok(response) => response,
         Err(ureq::Error::Status(_, response)) => response,
         Err(ureq::Error::Transport(error)) if connection_refused(&error) => {
-            return Err(
-                "Machine is unreachable. Check the host and SSH tunnel, then reconnect.".into(),
-            )
+            return Err(format!(
+                "{UNREACHABLE} Check the host and SSH tunnel, then reconnect."
+            ))
         }
-        Err(_) => {
-            return Err("The host request did not complete. Retry to confirm its result.".into())
-        }
+        Err(_) => return Err(NO_ANSWER.into()),
     };
     let status = response.status();
     let mut bytes = Vec::new();
@@ -266,7 +336,7 @@ fn rpc(
         .into_reader()
         .take(MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| NO_ANSWER)?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
         return Err("Host response is too large".into());
     }
@@ -313,14 +383,17 @@ impl Connections {
 
     pub fn connect(&self, name: String, url: String, token: String) -> Result<Machine, String> {
         let endpoint = endpoint(&url)?;
-        let token = token.trim().to_string();
-        if token.len() != 43
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
-            return Err("Enter the device token issued by monocode-host pair".into());
-        }
+        let token = match token.trim() {
+            token if valid_token(token) => token.to_string(),
+            code if code.chars().filter(char::is_ascii_alphanumeric).count() == 15 => {
+                redeem(&endpoint, code)?.0
+            }
+            _ => {
+                return Err(
+                    "Enter the code that native-code-host pair prints on the machine".into(),
+                )
+            }
+        };
         let descriptor = rpc(
             &endpoint,
             &token,
@@ -363,11 +436,32 @@ impl Connections {
             environment_id,
             token,
             ssh: existing.and_then(|m| m.ssh.clone()),
+            paused: false,
         };
         machines.retain(|m| m.id != id);
         machines.push(machine.clone());
         write(&path, &machines)?;
         Ok(machine.public())
+    }
+
+    /// Stops talking to a machine, or starts again, without forgetting it.
+    pub fn pause(&self, machine_id: &str, paused: bool) -> Result<(), String> {
+        let _guard = self
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        let path = self.store_path();
+        let mut machines = read(&path)?;
+        let machine = machines
+            .iter_mut()
+            .find(|m| m.id == machine_id)
+            .ok_or("Machine is no longer connected")?;
+        machine.paused = paused;
+        write(&path, &machines)?;
+        if paused {
+            self.tunnels.remove(machine_id);
+        }
+        Ok(())
     }
 
     pub fn disconnect(&self, machine_id: &str) -> Result<(), String> {
@@ -410,8 +504,17 @@ impl Connections {
                 .find(|m| m.id == machine_id)
                 .ok_or("Machine is no longer connected")?
         };
+        if machine.paused {
+            return Err(format!(
+                "{UNREACHABLE} You disconnected it. Connect it again in Settings → Connections."
+            ));
+        }
         let tunnel_lease = if let Some(target) = &machine.ssh {
-            Some(self.tunnels.endpoint(&machine.id, target)?)
+            Some(
+                self.tunnels
+                    .endpoint(&machine.id, target)
+                    .map_err(|error| format!("{UNREACHABLE} {error}"))?,
+            )
         } else {
             None
         };
@@ -429,7 +532,7 @@ impl Connections {
         if response
             .as_ref()
             .err()
-            .is_some_and(|error| error.starts_with("Machine is unreachable"))
+            .is_some_and(|error| error.starts_with(UNREACHABLE))
         {
             if let Some(lease) = &tunnel_lease {
                 self.tunnels.invalidate(&machine.id, lease);
@@ -463,23 +566,20 @@ fn supported_remote_method(method: &str) -> bool {
             | "attachments.upload"
             | "attachments.read"
             | "devices.revokeSelf"
-            | "git.diff"
             | "git.branches"
             | "git.switch"
             | "git.createBranch"
             | "git.worktrees"
             | "git.worktreeCreate"
-            | "files.read"
-            | "files.list"
-            | "files.index"
             | "workspace.run"
-            | "files.search"
-            | "files.searchContent"
-            | "files.create"
-            | "files.write"
-            | "git.index"
-            | "git.fileDiff"
-            | "git.action"
+            | "bridge.poll"
+            | "bridge.reply"
+            | "bots.open"
+            | "policy.set"
+            | "audit.list"
+            | "computer.status"
+            | "computer.install"
+            | "computer.ask"
     )
 }
 
@@ -511,85 +611,70 @@ impl Connections {
             let prepared = (|| -> Result<(StoredMachine, Tunnel), String> {
                 let askpass = job.askpass()?;
                 let mut target = target;
-                let mut machine = if let Some(mut existing) = existing {
-                    if upgrade {
-                        let platform = ssh::detect_platform(&target, &job, &askpass)?;
-                        job.message("Updating Native Code Host on the machine…");
-                        let output = ssh::run_script(
-                            &target,
-                            platform,
-                            ssh::upgrade_script(platform, target.remote_port),
-                            &job,
-                            &askpass,
-                        )?;
-                        let info: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
-                            .map_err(|_| "Host update returned an invalid response")?;
-                        target.remote_port = info
-                            .get("port")
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u16::try_from(v).ok())
-                            .filter(|p| *p > 0)
-                            .ok_or("Host did not report a valid port")?;
-                        existing.ssh = Some(target.clone());
-                    } else {
-                        job.message("Reconnecting to the machine…");
-                    }
-                    existing
-                } else {
-                    let platform = ssh::detect_platform(&target, &job, &askpass)?;
-                    job.message("Installing or starting Native Code Host…");
-                    let output = ssh::run_script(
-                        &target,
-                        platform,
-                        ssh::bootstrap_script(platform),
-                        &job,
-                        &askpass,
-                    )?;
-                    let info: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
-                        .map_err(|_| "Host setup returned an invalid response")?;
-                    target.remote_port = info
-                        .get("port")
-                        .and_then(Value::as_u64)
-                        .and_then(|v| u16::try_from(v).ok())
-                        .filter(|p| *p > 0)
-                        .ok_or("Host did not report a valid port")?;
-                    job.message("Pairing this desktop with the host…");
-                    let pair = ssh::run_script(
-                        &target,
-                        platform,
-                        ssh::pairing_script(platform, &ssh::device_name()),
-                        &job,
-                        &askpass,
-                    )?;
-                    let pair: Value = serde_json::from_str(pair.lines().last().unwrap_or(""))
-                        .map_err(|_| "Host pairing returned an invalid response")?;
-                    let token = pair
-                        .get("token")
-                        .and_then(Value::as_str)
-                        .filter(|s| {
-                            s.len() == 43
-                                && s.bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                        })
-                        .ok_or("Host returned an invalid device credential")?
-                        .to_string();
-                    let environment_id = pair
-                        .get("environmentId")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .ok_or("Host identity is missing")?
-                        .to_string();
-                    StoredMachine {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        name,
-                        endpoint: format!("ssh://{}", target.target),
-                        environment_id,
-                        token,
-                        ssh: Some(target.clone()),
-                    }
+                let package = |job: &Arc<Job>| -> Result<Option<ssh::Package>, String> {
+                    let Some(directory) = ssh::Package::directory() else {
+                        return Ok(None);
+                    };
+                    let uname = ssh::run_script(&target, "uname -sm\n".into(), job, &askpass)?;
+                    ssh::Package::choose(&directory, &uname).map(Some)
                 };
+                let mut code = None;
+                if existing.is_none() || upgrade {
+                    ssh::probe(&target, &job, &askpass)?;
+                    let package = package(&job)?;
+                    let script = if upgrade {
+                        job.message("Updating Native Code Host on the machine…");
+                        ssh::upgrade_script(package.as_ref(), target.remote_port)?
+                    } else {
+                        job.message("Installing or starting Native Code Host…");
+                        ssh::bootstrap_script(package.as_ref())?
+                            + &ssh::pairing_script(&ssh::device_name())
+                    };
+                    let output = ssh::run_script(&target, script, &job, &askpass)?;
+                    let mut lines = output.lines().rev();
+                    let mut reported = || -> Result<Value, String> {
+                        serde_json::from_str(lines.next().unwrap_or_default())
+                            .map_err(|_| "Host setup returned an invalid response".into())
+                    };
+                    if !upgrade {
+                        code = reported()?["code"].as_str().map(str::to_owned);
+                        if code.is_none() {
+                            return Err("Host pairing returned an invalid response".into());
+                        }
+                    }
+                    target.remote_port = reported()?["port"]
+                        .as_u64()
+                        .and_then(|port| u16::try_from(port).ok())
+                        .filter(|port| *port > 0)
+                        .ok_or("Host did not report a valid port")?;
+                } else {
+                    job.message("Reconnecting to the machine…");
+                }
                 job.message("Opening the secure connection…");
                 let tunnel = Tunnel::start(&target, Some(&job), Some(&askpass))?;
+                let mut machine = match existing {
+                    Some(existing) => StoredMachine {
+                        ssh: Some(target.clone()),
+                        paused: false,
+                        ..existing
+                    },
+                    None => {
+                        job.message("Pairing this desktop with the host…");
+                        let (token, environment_id) = redeem(
+                            &format!("http://127.0.0.1:{}", tunnel.port),
+                            &code.unwrap_or_default(),
+                        )?;
+                        StoredMachine {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            name,
+                            endpoint: format!("ssh://{}", target.target),
+                            environment_id,
+                            token,
+                            ssh: Some(target.clone()),
+                            paused: false,
+                        }
+                    }
+                };
                 let descriptor = rpc(
                     &format!("http://127.0.0.1:{}", tunnel.port),
                     &machine.token,
@@ -608,20 +693,8 @@ impl Connections {
                             .into(),
                     );
                 }
-                if upgrade {
-                    let capabilities = descriptor.get("capabilities").and_then(Value::as_array);
-                    let supports = |name: &str| {
-                        capabilities.is_some_and(|entries| {
-                            entries.iter().any(|entry| entry.as_str() == Some(name))
-                        })
-                    };
-                    if !supports("git.index")
-                        || !supports("files.list")
-                        || !supports("files.create")
-                        || !supports("files.searchContent")
-                    {
-                        return Err("The installed host package still lacks Explorer and Changes. Install a newer Native Code release with updated host packages.".into());
-                    }
+                if upgrade && descriptor["hostVersion"] != env!("CARGO_PKG_VERSION") {
+                    return Err("The host did not update. Try again, or check its log.".into());
                 }
                 if machine.name.trim().is_empty() {
                     machine.name = descriptor
@@ -663,13 +736,16 @@ impl Connections {
         target: String,
         name: String,
         port: Option<u16>,
+        identity: &str,
     ) -> Result<String, String> {
         let target = ssh::validate_target(&target, port)?;
+        let identity = ssh::validate_identity(identity)?;
         self.start_ssh_job(
             SshTarget {
                 target,
                 port,
                 remote_port: 3774,
+                identity,
             },
             name.trim().chars().take(100).collect(),
             None,
@@ -844,6 +920,37 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_machine_is_never_contacted_until_it_is_resumed() {
+        let descriptor =
+            json!({ "result": { "protocolVersion": 1, "environmentId": "env", "name": "Server" }});
+        let (url, requests, server) = host_fixture(vec![descriptor.clone(), descriptor]);
+        let dir = tempfile::tempdir().unwrap();
+        let connections = Connections::new(dir.path());
+        let id = connections
+            .connect(String::new(), url, "a".repeat(43))
+            .unwrap()
+            .id;
+        requests.recv().unwrap();
+
+        connections.pause(&id, true).unwrap();
+        let error = connections
+            .request(&id, "environment.describe", json!({}))
+            .unwrap_err();
+        assert!(unreachable(&error), "{error}");
+        assert!(requests.try_recv().is_err());
+        assert!(Connections::new(dir.path()).list().unwrap()[0].paused);
+
+        connections.pause(&id, false).unwrap();
+        connections
+            .request(&id, "environment.describe", json!({}))
+            .unwrap();
+        requests.recv().unwrap();
+        assert!(!connections.list().unwrap()[0].paused);
+        assert!(connections.pause("gone", true).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn incompatible_pairing_does_not_create_a_machine() {
         let (url, _, server) = host_fixture(vec![
             json!({ "result": { "protocolVersion": 2, "environmentId": "env" } }),
@@ -871,7 +978,11 @@ mod tests {
         );
         assert_eq!(
             connections
-                .request("missing", "files.read", json!({ "path": "/tmp/private" }))
+                .request(
+                    "missing",
+                    "workspace.run",
+                    json!({ "path": "/tmp/private" })
+                )
                 .unwrap_err(),
             "Machine is no longer connected"
         );
@@ -985,6 +1096,7 @@ mod tests {
             environment_id: "env".into(),
             token: "secret".into(),
             ssh: None,
+            paused: false,
         };
         let value = serde_json::to_string(&stored.public()).unwrap();
         assert!(!value.contains("secret"));

@@ -67,6 +67,19 @@ impl std::fmt::Display for McpError {
     }
 }
 
+/// Only Native Code decides what its driver may do.
+pub(super) fn clear_inherited_authority(command: &mut Command) {
+    for key in [
+        "CUA_DRIVER_PERMISSION_MODE",
+        "CUA_DRIVER_CAPABILITY_MANIFEST_FILE",
+        "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED",
+        "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS",
+        "CUA_DRIVER_EMBEDDED",
+    ] {
+        command.env_remove(key);
+    }
+}
+
 type PendingResponses = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
 pub struct McpClient {
@@ -100,15 +113,7 @@ impl McpClient {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        for key in [
-            "CUA_DRIVER_PERMISSION_MODE",
-            "CUA_DRIVER_CAPABILITY_MANIFEST_FILE",
-            "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED",
-            "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS",
-            "CUA_DRIVER_EMBEDDED",
-        ] {
-            command.env_remove(key);
-        }
+        clear_inherited_authority(&mut command);
         for (key, value) in environment {
             command.env(key, value);
         }

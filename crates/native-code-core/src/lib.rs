@@ -10,6 +10,7 @@ pub mod backdrop;
 pub mod backup;
 pub mod bloub;
 pub mod bot;
+pub mod bridge_cli;
 pub mod browser;
 pub mod browser_bridge;
 pub mod capabilities;

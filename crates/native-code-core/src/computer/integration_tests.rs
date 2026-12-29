@@ -24,7 +24,6 @@ fn real_driver() -> Option<PathBuf> {
     (version >= minimum).then_some(path)
 }
 
-#[cfg(windows)]
 mod win {
     #[repr(C)]
     pub struct Point {
@@ -68,7 +67,6 @@ mod win {
     }
 }
 
-#[cfg(windows)]
 fn assert_untouched(before: (isize, i32, i32), context: &str) {
     let after = win::foreground_and_cursor();
     assert_eq!(

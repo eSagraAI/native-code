@@ -19,7 +19,7 @@ pub struct BrowserLaunch {
 
 impl BrowserLaunch {
     pub fn kill(&mut self) {
-        kill_tree(self.pid, &mut self.child);
+        kill_tree(&mut self.child);
         let _ = fs::remove_file(&self.pid_file);
     }
 }
@@ -442,7 +442,7 @@ fn launch_once(
             ));
         }
         if Instant::now() >= deadline {
-            kill_tree(pid, &mut child);
+            kill_tree(&mut child);
             let tail = log_tail(&log_path);
             return Err(format!(
                 "{} did not open its DevTools port within 20s. The isolated profile may be locked by another process. {tail}",
@@ -483,13 +483,13 @@ fn log_tail(path: &Path) -> String {
     }
 }
 
-pub fn kill_tree(pid: u32, child: &mut Child) {
+pub fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -126,8 +126,33 @@ variables are already in your environment; never print them.
   private driver runtime is killed when the app exits or Computer Use is disabled.
 "#;
 
+const MAC_NOTES: &str = r#"# This computer runs macOS
+
+The guide below was written for Windows and applies here with these differences:
+- Apps are bundles: pass `aumid` with the bundle identifier (`com.apple.TextEdit`),
+  `name` with the app name, or `path` with the absolute `.app` path.
+- Shortcuts use Command: `modifiers: ["cmd"]`. `alt` is Option and `win` means Command.
+- The accessibility tree is AX instead of UIA, and `windowId` is a CGWindowID.
+- macOS has to allow CuaDriver in System Settings → Privacy & Security, under
+  Accessibility and under Screen & System Audio Recording. When a tool reports a missing
+  permission, tell the user; never try to grant it yourself.
+"#;
+
+const LINUX_NOTES: &str = r#"# This computer runs Linux
+
+The guide below was written for Windows and applies here with these differences:
+- Apps are found by `name` or by the `path` of their executable; `aumid` does not apply.
+- The accessibility tree comes from AT-SPI, which some apps do not provide. Use pixel
+  coordinates from the snapshot there.
+"#;
+
 pub fn documentation_text() -> String {
-    COMPUTER_GUIDE.trim().to_owned()
+    let notes = match std::env::consts::OS {
+        "macos" => MAC_NOTES,
+        "linux" => LINUX_NOTES,
+        _ => return COMPUTER_GUIDE.trim().to_owned(),
+    };
+    format!("{notes}\n{}", COMPUTER_GUIDE.trim())
 }
 
 fn empty_schema() -> Value {
@@ -295,13 +320,13 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_launch",
-            "Launch a Windows app hidden in the background (does not take focus). Prefer aumid or name for packaged apps and path for classic .exe files. Returns the pid and any window already created; hosted Store apps also report app_pid (their own process for computer_quit). Call computer_windows if the windows array is empty.",
+            "Launch an app hidden in the background (does not take focus). Prefer aumid or name for packaged apps and path for classic .exe files. Returns the pid and any window already created; hosted Store apps also report app_pid (their own process for computer_quit). Call computer_windows if the windows array is empty.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Absolute executable path (or shell:AppsFolder\\... launch path)"},
                     "name": {"type": "string", "description": "App display name or Start-menu name"},
-                    "aumid": {"type": "string", "description": "Packaged app id (AUMID) such as Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"},
+                    "aumid": {"type": "string", "description": "Packaged app id (AUMID) such as Microsoft.WindowsNotepad_8wekyb3d8bbwe!App; on macOS, the bundle identifier such as com.apple.TextEdit"},
                     "args": {"type": "array", "items": {"type": "string"}, "description": "Additional arguments"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "Files or URLs to open"}
                 },

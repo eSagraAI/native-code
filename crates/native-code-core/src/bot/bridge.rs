@@ -276,16 +276,26 @@ pub fn client(args: &[String]) -> Result<Value, String> {
 /// One authenticated request to the running app, with the capability this
 /// provider process inherited.
 fn call(action: String, input: Value, request_id: String) -> Result<Value, String> {
-    let endpoint: SocketAddr = std::env::var("NATIVE_CODE_APP_ENDPOINT")
-        .map_err(|_| "App access is unavailable outside a Bot's provider process")?
+    call_with(|key| std::env::var(key).ok(), action, input, request_id)
+}
+
+/// The same request on behalf of a session whose credentials are held here.
+pub fn call_with(
+    credential: impl Fn(&str) -> Option<String>,
+    action: String,
+    input: Value,
+    request_id: String,
+) -> Result<Value, String> {
+    let endpoint: SocketAddr = credential("NATIVE_CODE_APP_ENDPOINT")
+        .ok_or("App access is unavailable outside a Bot's provider process")?
         .parse()
         .map_err(|_| "Invalid app endpoint")?;
     if !endpoint.ip().is_loopback() {
         return Err("App access requires a local endpoint".into());
     }
-    let token = std::env::var("NATIVE_CODE_APP_TOKEN").map_err(|_| "App capability missing")?;
-    let session = std::env::var("NATIVE_CODE_APP_SESSION")
-        .map_err(|_| "App session missing")?
+    let token = credential("NATIVE_CODE_APP_TOKEN").ok_or("App capability missing")?;
+    let session = credential("NATIVE_CODE_APP_SESSION")
+        .ok_or("App session missing")?
         .parse()
         .map_err(|_| "Invalid app session")?;
     let wire = Wire {

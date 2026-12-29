@@ -77,10 +77,31 @@ pub struct ComputerStatus {
     pub foreground_allowed: bool,
     pub active_sessions: usize,
     pub latest_activity: Option<String>,
+    /// Only macOS asks people for these.
+    #[serde(default)]
+    pub privacy: Option<PrivacyPermissions>,
 }
 
-/// Program, arguments and environment of a driver process.
-type Launch = (PathBuf, Vec<String>, Vec<(String, String)>);
+/// What macOS lets the driver do, as granted in Privacy & Security.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacyPermissions {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+}
+
+impl PrivacyPermissions {
+    pub fn granted(self) -> bool {
+        self.accessibility && self.screen_recording
+    }
+}
+
+/// How to start a driver process, with the service behind it on macOS.
+struct Launch {
+    program: PathBuf,
+    args: Vec<String>,
+    environment: Vec<(String, String)>,
+    daemon: Option<driver::Daemon>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ToolOutput {
@@ -214,6 +235,7 @@ impl StreamShared {
 
 struct DriverRuntime {
     client: Arc<McpClient>,
+    _daemon: Option<driver::Daemon>,
 }
 
 /// A Cua Driver that runs somewhere else, reached through a program that speaks
@@ -240,6 +262,7 @@ pub struct ComputerService {
     engine: Arc<Mutex<EngineInfo>>,
     doctor: Mutex<Option<DoctorReport>>,
     daemon: Mutex<Option<DaemonInfo>>,
+    privacy: Mutex<Option<PrivacyPermissions>>,
     runtime: Mutex<Option<Arc<DriverRuntime>>>,
     runtime_info: Mutex<RuntimeInfo>,
     runtime_lock: Mutex<()>,
@@ -334,6 +357,7 @@ impl ComputerService {
             engine,
             doctor: Mutex::new(None),
             daemon: Mutex::new(None),
+            privacy: Mutex::new(None),
             runtime: Mutex::new(None),
             runtime_info: Mutex::new(runtime_info),
             runtime_lock: Mutex::new(()),
@@ -472,6 +496,7 @@ impl ComputerService {
             foreground_allowed: !config.background_only,
             active_sessions: shared.sessions.len(),
             latest_activity,
+            privacy: self.privacy.lock().ok().and_then(|privacy| *privacy),
         }
     }
 
@@ -506,7 +531,55 @@ impl ComputerService {
         if let Ok(mut slot) = self.daemon.lock() {
             *slot = daemon;
         }
+        if cfg!(target_os = "macos") {
+            let privacy = self.read_privacy();
+            if let Ok(mut slot) = self.privacy.lock() {
+                *slot = privacy;
+            }
+        }
         self.status()
+    }
+
+    /// macOS answers a process from memory once it has asked, so a refusal is
+    /// only current when it comes from a driver that has just started.
+    fn read_privacy(&self) -> Option<PrivacyPermissions> {
+        let running = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let read = || -> Option<PrivacyPermissions> {
+            let runtime = self.ensure_runtime().ok()?;
+            let result = runtime
+                .client
+                .call_tool(
+                    "check_permissions",
+                    json!({"prompt": false}),
+                    Duration::from_secs(20),
+                )
+                .ok()?;
+            serde_json::from_value(result.structured?).ok()
+        };
+        let found = read();
+        let busy = self.status().active_sessions > 0;
+        if running && !busy && found.is_some_and(|found| !found.granted()) {
+            self.stop_runtime(None);
+            return read();
+        }
+        if !running {
+            self.stop_runtime(None);
+        }
+        found
+    }
+
+    /// Lets the driver's own app ask the person at this Mac for what is
+    /// missing. Returns once its window is up; the answer comes later.
+    pub fn request_privacy(&self) -> Result<(), String> {
+        if !cfg!(target_os = "macos") {
+            return Err("Only macOS asks for these permissions.".into());
+        }
+        self.stop_runtime(None);
+        self.launch_runtime(true).map(|_| ())
     }
 
     /// Downloads and installs the pinned Cua Driver into Native Code's managed
@@ -520,6 +593,10 @@ impl ComputerService {
 
     /// Starts (or reuses) the private Cua Driver MCP runtime.
     pub fn start_runtime(&self) -> Result<RuntimeInfo, String> {
+        self.launch_runtime(false)
+    }
+
+    fn launch_runtime(&self, ask: bool) -> Result<RuntimeInfo, String> {
         let _start_guard = self.runtime_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(runtime) = self
             .runtime
@@ -533,10 +610,15 @@ impl ComputerService {
         }
         let config = self.config();
         let launch = match &self.remote {
-            Some(remote) => Ok((remote.program.clone(), remote.args.clone(), Vec::new())),
-            None => self.host_launch(&config),
+            Some(remote) => Ok(Launch {
+                program: remote.program.clone(),
+                args: remote.args.clone(),
+                environment: Vec::new(),
+                daemon: None,
+            }),
+            None => self.host_launch(&config, ask),
         };
-        let (program, args, environment) = match launch {
+        let launch = match launch {
             Ok(launch) => launch,
             Err(error) => {
                 self.record_runtime_error(error.clone());
@@ -549,7 +631,7 @@ impl ComputerService {
             info.background_only = config.background_only;
             info.last_error = None;
         });
-        let client = match McpClient::spawn(&program, &args, &environment) {
+        let client = match McpClient::spawn(&launch.program, &launch.args, &launch.environment) {
             Ok(client) => match client.initialize() {
                 Ok(_) => Arc::new(client),
                 Err(error) => {
@@ -567,6 +649,7 @@ impl ComputerService {
         };
         let runtime = Arc::new(DriverRuntime {
             client: client.clone(),
+            _daemon: launch.daemon,
         });
         let generation = {
             let mut shared = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -590,9 +673,16 @@ impl ComputerService {
     }
 
     /// How to start the driver on this computer.
-    fn host_launch(&self, config: &ComputerConfig) -> Result<Launch, String> {
+    fn host_launch(&self, config: &ComputerConfig, ask: bool) -> Result<Launch, String> {
         if !driver::platform_supported() {
-            return Err("Computer Use requires Windows 10/11 x64 in this release.".into());
+            return Err("Computer Use is not available for this kind of computer.".into());
+        }
+        if cfg!(target_os = "linux")
+            && ["DISPLAY", "WAYLAND_DISPLAY"]
+                .iter()
+                .all(|name| std::env::var_os(name).is_none())
+        {
+            return Err("Computer Use needs a desktop session on this Linux machine.".into());
         }
         let engine = self.refresh_engine_only();
         if !engine.found {
@@ -620,11 +710,28 @@ impl ComputerService {
         // Code maps its curated computer_* onto the individual tools, so ask
         // for the full registry on drivers that have the flag. 0.76–0.81 do not
         // know `--legacy-mcp` and serve the individual tools by default.
-        let mut args = vec!["mcp".to_owned(), "--direct".to_owned()];
+        let daemon = if cfg!(target_os = "macos") {
+            Some(driver::Daemon::start(&program, &environment, ask)?)
+        } else {
+            None
+        };
+        let mut args = vec!["mcp".to_owned()];
+        match &daemon {
+            Some(daemon) => args.extend([
+                "--socket".to_owned(),
+                daemon.socket().to_string_lossy().into_owned(),
+            ]),
+            None => args.push("--direct".to_owned()),
+        }
         if driver_supports_legacy_mcp(engine.version.as_deref()) {
             args.push("--legacy-mcp".to_owned());
         }
-        Ok((program, args, environment))
+        Ok(Launch {
+            program,
+            args,
+            environment,
+            daemon,
+        })
     }
 
     /// The whole-desktop preview target of this service.
@@ -636,7 +743,7 @@ impl ComputerService {
             },
             None => StreamTarget::Desktop {
                 title: "Primary display".into(),
-                app: "Windows desktop".into(),
+                app: format!("{} desktop", driver::platform_name()),
             },
         }
     }
@@ -758,7 +865,7 @@ impl ComputerService {
             shared.preview.meta = PreviewSnapshot {
                 sequence: shared.preview.meta.sequence,
                 title: "Primary display".into(),
-                app: "Windows desktop".into(),
+                app: format!("{} desktop", driver::platform_name()),
                 action: "Preview test".into(),
                 state: "waiting".into(),
                 updated_at_ms: now_ms(),
@@ -1745,7 +1852,10 @@ fn preview_identity(result: &ToolResult, args: &Value) -> (String, String) {
         }
         let sw = structured.get("screen_width").and_then(Value::as_i64);
         if sw.is_some() {
-            return ("Primary display".into(), "Windows desktop".into());
+            return (
+                "Primary display".into(),
+                format!("{} desktop", driver::platform_name()),
+            );
         }
     }
     if let Some(window_id) = args.get("windowId").and_then(Value::as_i64) {

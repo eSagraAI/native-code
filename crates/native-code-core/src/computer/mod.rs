@@ -1,4 +1,4 @@
-//! Native Windows Computer Use powered by a private Cua Driver MCP runtime.
+//! Native Computer Use powered by a private Cua Driver MCP runtime.
 //!
 //! The desktop shell owns one [`ComputerService`] per app process. Model turns
 //! receive an ephemeral capability bridge (MCP stdio `computer-mcp` or the CLI
@@ -7,7 +7,7 @@
 //! child over stdio. Background delivery is the default and foreground use is
 //! an explicit, user-enabled fallback.
 mod driver;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod integration_tests;
 mod mcp;
 mod service;
@@ -15,14 +15,14 @@ mod tool_spec;
 mod tools;
 
 pub use driver::{
-    bounded_apps, discover_driver, install_pinned, platform_supported, probe_engine, run_doctor,
-    BoundedApp, DaemonInfo, DoctorReport, EngineInfo, ProbeInfo, DOCS_URL, INSTALL_COMMAND,
-    MIN_VERSION, PINNED_VERSION, RELEASE_TAG, RELEASE_ZIP_SHA256, RELEASE_ZIP_URL,
+    bounded_apps, discover_driver, install_pinned, platform_name, platform_supported, probe_engine,
+    run_doctor, BoundedApp, DaemonInfo, DoctorReport, EngineInfo, ProbeInfo, DOCS_URL,
+    INSTALL_COMMAND, MIN_VERSION, PINNED_VERSION, RELEASE_TAG,
 };
 pub use mcp::{ImageBlock, McpError, ToolResult};
 pub use service::{
     ComputerConfig, ComputerService, ComputerStatus, PreviewChannel, PreviewFrame, PreviewSnapshot,
-    RemoteDriver, RuntimeInfo, ToolOutput,
+    PrivacyPermissions, RemoteDriver, RuntimeInfo, ToolOutput,
 };
 pub use tool_spec::{
     definitions as tool_definitions, documentation_text, COMPUTER_GUIDE, TOOL_NAMES,

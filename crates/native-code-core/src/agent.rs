@@ -421,7 +421,7 @@ impl TurnInfo {
         self.duration_known || self.duration_ms > 0
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Handoff {
     pub from: String,

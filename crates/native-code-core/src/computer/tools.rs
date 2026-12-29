@@ -206,6 +206,15 @@ fn normalize_step(step: &mut Value) {
     }
 }
 
+fn modifier_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    if cfg!(target_os = "macos") && name == "win" {
+        "cmd".into()
+    } else {
+        name
+    }
+}
+
 fn require_window_target(args: &Map<String, Value>, tool: &str) -> Result<(i64, i64), String> {
     let pid = integer(args, "pid").ok_or_else(|| format!("{tool} requires \"pid\"."))?;
     let window_id =
@@ -380,14 +389,20 @@ pub fn build_call(
                         .into(),
                 );
             }
-            if let Some(path) = path {
-                driver.insert("path".into(), json!(path));
-            }
+            // On macOS an app is its bundle: an identifier, or a path as name.
+            let (path_key, id_key) = if cfg!(target_os = "macos") {
+                ("name", "bundle_id")
+            } else {
+                ("path", "aumid")
+            };
             if let Some(name) = name {
                 driver.insert("name".into(), json!(name));
             }
-            if let Some(aumid) = aumid {
-                driver.insert("aumid".into(), json!(aumid));
+            if let Some(path) = path {
+                driver.insert(path_key.into(), json!(path));
+            }
+            if let Some(id) = aumid {
+                driver.insert(id_key.into(), json!(id));
             }
             if let Some(arguments) = arguments {
                 driver.insert("additional_arguments".into(), json!(arguments));
@@ -521,7 +536,7 @@ pub fn build_call(
             driver.insert("key".into(), json!(key));
             if !modifiers.is_empty() {
                 let modifiers: Vec<String> =
-                    modifiers.iter().map(|item| item.to_lowercase()).collect();
+                    modifiers.iter().map(|item| modifier_name(item)).collect();
                 driver.insert("modifiers".into(), json!(modifiers));
             }
             ("press_key", Duration::from_secs(20))
