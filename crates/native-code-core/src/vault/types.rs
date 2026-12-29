@@ -21,14 +21,30 @@ pub const EXPORT_FORMAT: &str = "native-code-vault-export";
 pub enum KeyMode {
     /// Windows DPAPI, current-user scope. No passphrase to type.
     Dpapi,
+    /// A key in the desktop's keyring: the Secret Service on Linux, the login
+    /// keychain on macOS. No passphrase to type.
+    Keyring,
     /// PBKDF2-HMAC-SHA256 over the user's master passphrase.
     Passphrase,
 }
 
 impl KeyMode {
+    /// The mode that opens a vault with the signed-in user's own session.
+    pub const SYSTEM: Self = if cfg!(windows) {
+        Self::Dpapi
+    } else {
+        Self::Keyring
+    };
+
+    /// Whether the vault opens without typing anything.
+    pub fn is_automatic(self) -> bool {
+        self != Self::Passphrase
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Dpapi => "dpapi",
+            Self::Keyring => "keyring",
             Self::Passphrase => "passphrase",
         }
     }
@@ -36,6 +52,7 @@ impl KeyMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Dpapi => "Windows DPAPI",
+            Self::Keyring => "System keyring",
             Self::Passphrase => "Master passphrase",
         }
     }
@@ -43,6 +60,7 @@ impl KeyMode {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "dpapi" => Some(Self::Dpapi),
+            "keyring" => Some(Self::Keyring),
             "passphrase" => Some(Self::Passphrase),
             _ => None,
         }
@@ -417,6 +435,7 @@ pub fn unwrap_master(envelope: &Envelope, passphrase: Option<&str>) -> Result<Ma
     let aad = wrap_aad(&envelope.header)?;
     match envelope.header.key_mode {
         KeyMode::Dpapi => crypto::unwrap_with_dpapi(&wrapped),
+        KeyMode::Keyring => crypto::unwrap_with_keyring(&wrapped, &aad),
         KeyMode::Passphrase => {
             let passphrase = passphrase
                 .ok_or("This vault is protected with a master passphrase; enter it to unlock.")?;
@@ -471,6 +490,7 @@ pub fn new_header(
     };
     let wrapped = match mode {
         KeyMode::Dpapi => crypto::wrap_with_dpapi(master)?,
+        KeyMode::Keyring => crypto::wrap_with_keyring(master, &wrap_aad(&header)?)?,
         KeyMode::Passphrase => {
             let passphrase =
                 passphrase.ok_or("Choose a master passphrase to protect this vault.")?;

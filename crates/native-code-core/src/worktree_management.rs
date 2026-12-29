@@ -7,16 +7,14 @@ pub fn default_root(main: &Path) -> PathBuf {
     ))
 }
 pub fn status(cwd: &Path, tree: &crate::git::Worktree) -> (bool, Option<bool>, usize) {
-    let locked = crate::git::git(cwd, &["worktree", "list", "--porcelain", "-z"])
-        .ok()
-        .is_some_and(|s| {
-            s.split("\0\0").any(|block| {
-                block.starts_with(&format!("worktree {}\0", tree.path))
-                    && block
-                        .split('\0')
-                        .any(|v| v == "locked" || v.starts_with("locked "))
-            })
-        });
+    let locked = crate::git::worktree_fields(cwd).ok().is_some_and(|s| {
+        s.split("\0\0").any(|block| {
+            block.starts_with(&format!("worktree {}\0", tree.path))
+                && block
+                    .split('\0')
+                    .any(|v| v == "locked" || v.starts_with("locked "))
+        })
+    });
     let dirty = crate::git::git(
         Path::new(&tree.path),
         &["status", "--porcelain", "--untracked-files=normal"],

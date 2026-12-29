@@ -230,6 +230,14 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot, String> {
     })
 }
 
+/// `git worktree list` as NUL-separated fields, with an empty one after each
+/// worktree. Git before 2.36 (Ubuntu 22.04, Debian 11) only ends them in lines.
+pub(crate) fn worktree_fields(cwd: &Path) -> Result<String, String> {
+    git(cwd, &["worktree", "list", "--porcelain", "-z"]).or_else(|_| {
+        git(cwd, &["worktree", "list", "--porcelain"]).map(|lines| lines.replace('\n', "\0"))
+    })
+}
+
 /// Listing working copies does not require reading every local/remote branch.
 pub fn worktrees(cwd: &Path) -> Result<Vec<Worktree>, String> {
     if crate::files::remote::is_remote(cwd) {
@@ -237,7 +245,7 @@ pub fn worktrees(cwd: &Path) -> Result<Vec<Worktree>, String> {
     }
     let mut trees = Vec::new();
     let mut tree = Worktree::default();
-    for field in git(cwd, &["worktree", "list", "--porcelain", "-z"])?.split('\0') {
+    for field in worktree_fields(cwd)?.split('\0') {
         if field.is_empty() {
             if !tree.path.is_empty() {
                 tree.main = trees.is_empty();

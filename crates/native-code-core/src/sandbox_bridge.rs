@@ -545,7 +545,7 @@ fn local_vault_root(sandbox_root: &std::path::Path) -> std::path::PathBuf {
 /// Opens the local Settings connections and runs the tool without a turn
 /// capability. Used by `native-code sandbox ...` from a terminal; a turn's
 /// capability environment still takes precedence. Keys are read from the
-/// DPAPI Vault; a missing or legacy-passphrase Vault yields an actionable error.
+/// Vault; a missing or passphrase Vault yields an actionable error.
 pub fn client_local(args: &[String], root: &std::path::Path) -> Result<Value, String> {
     let vault_root = local_vault_root(root);
     let vault = Arc::new(crate::vault::VaultService::start(vault_root)?);

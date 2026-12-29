@@ -16,10 +16,12 @@ pub const TOOL_NAMES: &[&str] = &[
 pub const VAULT_GUIDE: &str = r#"# Native Code vault tools
 
 The vault stores the user's API keys, passwords, tokens and connection
-strings, encrypted at rest (AES-256-GCM; the master key is protected by the
-signed-in Windows user with DPAPI). **You never see a secret value.** The
-vault is ready and unlocked automatically when Native Code opens; there is no
-unlock step to ask the user for. These tools list metadata, ask the user for a
+strings, encrypted at rest (AES-256-GCM; the master key is protected for the
+signed-in user with DPAPI on Windows and with the system keyring on Linux and
+macOS). **You never see a secret value.** The vault is normally ready and
+unlocked when Native Code opens. On a computer without a keyring it uses a
+master passphrase: if it is locked, ask the user to unlock it in
+Settings -> Vault. These tools list metadata, ask the user for a
 secret through an inline native card in the conversation, and run commands
 with an approved secret injected — the value is never returned to you and is
 redacted from command output.

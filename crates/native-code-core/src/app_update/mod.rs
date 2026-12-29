@@ -22,6 +22,7 @@ use std::{
 
 pub const APP_ID: &str = "ai.esagra.nativecode";
 pub const CHANNEL: &str = "stable";
+const RELEASES_URL: &str = "https://github.com/eSagraAI/native-code/releases/latest";
 pub const FEED_SCHEMA: u32 = 1;
 const MAX_FEED: u64 = 2 * 1024 * 1024;
 const MAX_PACKAGE: u64 = 1024 * 1024 * 1024;
@@ -34,6 +35,9 @@ pub enum PackageKind {
     Deb,
     Rpm,
     Nsis,
+    /// Unpacked by hand on Linux: it hears about new versions, but nothing
+    /// replaces it.
+    Tarball,
 }
 
 impl PackageKind {
@@ -44,6 +48,7 @@ impl PackageKind {
             Self::Deb => "deb",
             Self::Rpm => "rpm",
             Self::Nsis => "nsis",
+            Self::Tarball => "tarball",
         }
     }
 }
@@ -102,7 +107,10 @@ impl Installation {
             let supported = if cfg!(windows) {
                 marker.kind == PackageKind::Nsis
             } else {
-                matches!(marker.kind, PackageKind::Deb | PackageKind::Rpm)
+                matches!(
+                    marker.kind,
+                    PackageKind::Deb | PackageKind::Rpm | PackageKind::Tarball
+                )
             };
             if marker.app_id != APP_ID || !supported {
                 return Err("Unsupported native installation".into());
@@ -366,7 +374,12 @@ fn select(manifest: Manifest, config: &Config, target: &str) -> Result<Option<Up
         .targets
         .get(target)
         .cloned()
-        .ok_or_else(|| format!("No native update package is available for {target}"))?;
+        .ok_or_else(|| {
+            format!(
+                "Native Code {} is out, but this installation ({target}) cannot update itself. Download it from {RELEASES_URL}",
+                manifest.version
+            )
+        })?;
     validate_artifact(&artifact)?;
     Ok(Some(Update {
         version: manifest.version,
