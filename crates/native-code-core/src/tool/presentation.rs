@@ -617,6 +617,7 @@ pub fn web_cli_action(command: &str) -> Option<WebStep> {
         match window[2].trim_matches(|c| c == '\'' || c == '"') {
             "search" | "web_search" => Some(WebStep::Search),
             "fetch" | "web_fetch" => Some(WebStep::Fetch),
+            "docs" | "web_docs" => Some(WebStep::Docs),
             _ => None,
         }
     })
@@ -1565,7 +1566,7 @@ mod visual_tests {
             (shown.action.as_str(), shown.target.as_str()),
             ("Read", "https://example.com/")
         );
-        assert_eq!(web_cli_action("native-code web docs"), None);
+        assert_eq!(web_cli_action("native-code web docs"), Some(WebStep::Docs));
         // Unrelated binaries and subcommands are ignored.
         assert_eq!(web_cli_action("other-tool web search"), None);
         assert_eq!(web_cli_action("native-code image generate"), None);

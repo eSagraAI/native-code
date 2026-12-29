@@ -9,6 +9,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Tarjetas premium para las tools web nativas** (`web_search`, `web_fetch`
+  y `web_docs`, en `crates/native-code-gpui/src/transcript/tools/web.rs`):
+  cabecera con icono, consulta o página, proveedor, contador, formato y
+  duración; resultados con glifo de sitio, título, URL legible, snippet a 3
+  líneas y enlaces clicables; lista plegable de 3 en 3 cuando es larga y
+  `next_offset` al pie; lectura de página con título, URL final, «Open page»,
+  vista previa Markdown renderizada (encabezados, listas, negritas, código),
+  «Show more»/«Show less», rango de caracteres, palabras, notas y paginación;
+  estados de carga con esqueleto animado (estático con `reduce-motion`), vacío,
+  error humano con CTA **Open Settings → Web** cuando falta clave o proveedor,
+  y cancelado; `web_docs` como tarjeta mínima plegable. La card entiende el
+  JSON del core, respuestas dobladas/envueltas (CLI `{"tool","text"}`,
+  `content` MCP, JSON-RPC, string doblemente codificado), alias camelCase,
+  errores JSON completados y resultados de `web_search` en texto numerado;
+  nunca muestra el antiguo mensaje críptico «without parseable results».
 - **Inbox con Gitea** ([`docs/INBOX.md`](docs/INBOX.md)): nuevo proveedor
   `gitea` para instancias propias (por ejemplo en una VPS accesible por
   Tailscale), con la misma integración que GitHub/GitLab en la página Inbox y
@@ -245,6 +260,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **La tarjeta de `web_search`/`web_fetch` ya no muestra «The search finished
+  without parseable results»**: además de aceptar los sobres reales con los
+  que llega `call.output`, el límite de salida guardada de las tools web sube
+  a 160 KiB para que un `web_fetch` máximo no pierda la cabecera del JSON, y
+  las respuestas de texto plano se presentan como resultados o extracto
+  legible en vez de caer en un mensaje críptico.
 - La app ya no se cierra cuando llega un parche del transcript más allá de las
   filas cargadas (un turno fallido, paralelo o una ventana reemplazada): el
   parche se descarta con aviso y la conversación recarga la transcripción desde

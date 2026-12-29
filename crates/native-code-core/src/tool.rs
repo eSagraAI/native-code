@@ -63,9 +63,17 @@ impl ToolCall {
     }
     pub fn bound_output(&mut self) {
         // Keep a useful tail without retaining unbounded command output in the UI.
+        // Web results are parsed as one JSON document by the native card; a
+        // maximal web_fetch window (50k characters plus JSON escaping) can
+        // exceed 64 KiB and must keep its head or the card cannot read it.
         const LIMIT: usize = 64 * 1024;
-        if self.output.len() > LIMIT {
-            let mut at = self.output.len() - LIMIT;
+        let limit = if matches!(self.web_step(), Some(WebStep::Search | WebStep::Fetch)) {
+            160 * 1024
+        } else {
+            LIMIT
+        };
+        if self.output.len() > limit {
+            let mut at = self.output.len() - limit;
             while !self.output.is_char_boundary(at) {
                 at += 1;
             }
