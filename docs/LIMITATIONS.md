@@ -81,7 +81,9 @@ resume el estado real; el registro de verificaciones está en
 - **Capacidades**: Browser y Computer Use comparten overrides por hilo y Bot
   (`Inherit/On/Off`) con precedencia hilo → Bot → global. Los overrides se
   aplican al siguiente turno (no en caliente a un proveedor ya lanzado) y las
-  sesiones remotas (`remote://`) no reciben el bridge local.
+  sesiones remotas (`remote://`) los reciben por el
+  [puente](REMOTE_ACCESS.md#qué-puede-usar-un-bot-en-una-máquina), con la app
+  abierta.
 
 ## Proveedores
 

@@ -657,19 +657,30 @@ pub(crate) fn run_with_client(
         }
         let machine = binding.machine(&client)?;
         let environment = binding.project.environment_id.clone();
-        let capabilities = {
+        let (owner, mut capabilities) = {
             let store = locked(&store)?;
-            store.resolve_session_capabilities(
-                summary.id,
-                settings.bot.as_ref().map(|context| &context.bot),
-            )
+            let roster = native_code_core::bot::Roster::load(&store).ok();
+            let owner =
+                native_code_core::desktops::turn_owner(summary.id, &settings, roster.as_ref());
+            let capabilities = store.resolve_session_capabilities(summary.id, owner.as_ref());
+            (owner, capabilities)
         };
-        let services = bridge::Context::new(
+        // Its place among the desktops here; the machine's own is `grant`'s.
+        let screen = owner.and_then(|mut bot| {
+            bot.workplace = bot.workplace_from_afar();
+            let router = bot_desktop_router(summary.id, &bot, &settings, capabilities)?;
+            let plan = router.plan();
+            capabilities.sandbox = plan.sandbox;
+            (!plan.desktop.is_empty()).then_some(router)
+        });
+        let mut services = bridge::Context::new(
             store.clone(),
             summary.clone(),
             environment.clone(),
+            machine.name.clone(),
             &settings,
             capabilities,
+            bridge::Own::granted(capabilities, screen),
         );
         let mut delivered = None;
         if !attaching && !retrying {
@@ -775,7 +786,11 @@ pub(crate) fn run_with_client(
                         .as_ref()
                         .is_ok_and(|descriptor| offers(descriptor, "bridge"))
                 {
+                    if let Ok(descriptor) = &described {
+                        services.limit_to(descriptor);
+                    }
                     send["bridges"] = json!(services.services);
+                    send["mcp"] = json!(services.mcp);
                 }
                 send["text"] = json!(prompt);
                 if operation == "send" {

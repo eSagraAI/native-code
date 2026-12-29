@@ -13,6 +13,7 @@ mod classic_surface_tests;
 mod classic_surfaces;
 mod dock;
 mod email_live;
+mod environments;
 mod external_commands;
 mod file_panes;
 mod github_star;
@@ -797,6 +798,8 @@ pub(crate) struct Shell {
     filter_anchor: AnchorSlot,
     folder_picker: Option<session_folders::Open>,
     pending_folder: Option<(i64, AnchorSlot)>,
+    /// The project here that an empty thread now on a machine came from.
+    thread_origins: HashMap<i64, String>,
     _session_clock: gpui::Task<()>,
     todos: Option<Entity<Todos>>,
     /// The sidebar's open To-dos count; `None` until the store has answered.
@@ -1385,6 +1388,7 @@ impl Shell {
             filter_anchor: AnchorSlot::default(),
             folder_picker: None,
             pending_folder: None,
+            thread_origins: HashMap::new(),
             _session_clock: session_clock,
             todos: None,
             todo_count: None,
@@ -1834,6 +1838,7 @@ impl Shell {
                 this.refresh_launch_cards_for(id, cx);
                 cx.notify();
             }));
+        self.watch_environment(&view, id, cx);
         self.observations
             .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
@@ -5642,15 +5647,14 @@ impl Shell {
         self.persist(cx);
         cx.notify();
     }
-    fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.active.is_some() || self.bot_active(cx) {
-            return;
-        }
-        if let Some(id) = self.order.iter().copied().find(|id| {
+    /// An empty thread of the project that no tab shows, to use before
+    /// creating another one.
+    fn spare_thread(&self, project: &str, working_copy: &str, cx: &App) -> Option<i64> {
+        self.order.iter().copied().find(|id| {
             let s = self.session_metadata(*id, cx);
-            s.summary.cwd == self.workspace.project
+            s.summary.cwd == project
                 && native_code_core::files::path_key(self.session_working_copy(*id, cx))
-                    == native_code_core::files::path_key(self.working_copy())
+                    == native_code_core::files::path_key(working_copy)
                 && !s.summary.archived
                 && !s.summary.has_messages
                 && !s.busy
@@ -5665,7 +5669,13 @@ impl Shell {
                     .reviews
                     .get(id)
                     .is_none_or(|r| r.tabs.is_empty())
-        }) {
+        })
+    }
+    fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.active.is_some() || self.bot_active(cx) {
+            return;
+        }
+        if let Some(id) = self.spare_thread(&self.workspace.project, self.working_copy(), cx) {
             self.activate_session(id, window, cx);
         } else {
             self.create_session(self.default_choice(), true, cx);

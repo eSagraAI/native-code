@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    machines::{Machines, host_for_test},
+    machines::{Machines, host_for_test, old_host_for_test},
     runtime::remote::live::Live,
 };
 use native_code_core::remote::Machine;
@@ -233,6 +233,7 @@ fn runs_on_shows_each_machine_and_says_why_one_cannot_be_used(cx: &mut TestAppCo
             vec![
                 (machine("mac", "Mac de casa"), Ok(host_for_test())),
                 (machine("nas", "NAS"), Err("Connection refused".into())),
+                (machine("old", "Old box"), Ok(old_host_for_test())),
             ],
             cx,
         )
@@ -279,6 +280,30 @@ fn runs_on_shows_each_machine_and_says_why_one_cannot_be_used(cx: &mut TestAppCo
         visual.debug_bounds("bot-workplace").is_none(),
         "the container desktop is for Bots on this computer"
     );
+    // Its screen here is a permission of its own, and nothing turns it on.
+    let allowed = |visual: &mut gpui::VisualTestContext| {
+        s.manager.read_with(visual, |m, _| {
+            let bot = m.roster.get(&s.id).unwrap();
+            bot.machine.as_ref().unwrap().allow_this_pc
+        })
+    };
+    assert!(!allowed(visual));
+    let toggle = visual.debug_bounds("bot-machine-this-pc").unwrap().center();
+    visual.simulate_click(toggle, Default::default());
+    draw(visual);
+    assert!(allowed(visual));
+
+    // An older host says what it lacks; one that never answered does not.
+    assert!(visual.debug_bounds("bot-machine-dated").is_none());
+    let tile = visual.debug_bounds("bot-runs-on-old").unwrap().center();
+    visual.simulate_click(tile, Default::default());
+    draw(visual);
+    assert!(!allowed(visual), "another machine starts without it");
+    assert!(visual.debug_bounds("bot-machine-dated").is_some());
+    let tile = visual.debug_bounds("bot-runs-on-nas").unwrap().center();
+    visual.simulate_click(tile, Default::default());
+    draw(visual);
+
     s.manager.update(visual, |m, cx| {
         m.settings = None;
         cx.notify();

@@ -186,6 +186,7 @@ fn request_flow_grants_a_handle_and_exec_redacts_the_value() {
                     scope: Scope::Global,
                     ttl_seconds: 600,
                     env_name: Some("OPENAI_API_KEY".into()),
+                    machine: None,
                 },
                 Duration::from_secs(30),
             )
@@ -315,6 +316,7 @@ fn denied_and_expired_requests_fail_without_a_handle() {
                     scope: Scope::Global,
                     ttl_seconds: 600,
                     env_name: None,
+                    machine: None,
                 },
                 Duration::from_secs(30),
             )
@@ -341,6 +343,7 @@ fn denied_and_expired_requests_fail_without_a_handle() {
                     scope: Scope::Global,
                     ttl_seconds: 600,
                     env_name: None,
+                    machine: None,
                 },
                 Duration::from_secs(30),
             )
@@ -393,6 +396,7 @@ fn locked_vault_fails_requests_fast() {
                 scope: Scope::Global,
                 ttl_seconds: 600,
                 env_name: None,
+                machine: None,
             },
             Duration::from_secs(5),
         )
@@ -538,6 +542,7 @@ fn approving_an_existing_entry_grants_a_handle_without_retyping_the_secret() {
                     scope: Scope::Global,
                     ttl_seconds: 600,
                     env_name: Some("OPENAI_API_KEY".into()),
+                    machine: None,
                 },
                 Duration::from_secs(30),
             )

@@ -279,7 +279,7 @@ impl GeneratedImageCard {
         for image in &output.images {
             let key = photo_key(image);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.photos.entry(key) {
-                let path = PathBuf::from(&image.path);
+                let path = native_code_core::image::local_file(image);
                 let photo = cx.new(|cx| GeneratedPhoto::new(path, max_side, cx));
                 entry.insert(photo);
             }
@@ -287,7 +287,7 @@ impl GeneratedImageCard {
     }
 
     fn download(&mut self, image: GeneratedImage, cx: &mut Context<Self>) {
-        let source = PathBuf::from(&image.path);
+        let source = native_code_core::image::local_file(&image);
         let filename = source
             .file_name()
             .and_then(|name| name.to_str())
@@ -420,7 +420,7 @@ impl GeneratedImageCard {
             },
             |photo| photo.into_any_element(),
         );
-        let path = PathBuf::from(&image.path);
+        let path = native_code_core::image::local_file(image);
         let alt: SharedString = format!("Generated image {}", image.id).into();
         let open = self.action_button(
             SharedString::from(format!("image-open-{}-{ix}", self.start)),

@@ -452,6 +452,14 @@ fn active_mcp(
     (servers, lazy_mcp)
 }
 
+/// The MCP servers turned on in Settings, with their credentials, and why any
+/// of them had to be left out. They stay inside this process.
+pub fn active_servers() -> (Vec<ControlMcpServer>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let (servers, _) = active_mcp(None, &mut warnings);
+    (servers, warnings)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ControlRoots<'a> {
     pub registry: Option<&'a Path>,

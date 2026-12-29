@@ -19,7 +19,9 @@ ajustes o `bots.update`. Los chats ya existentes conservan su `cwd` guardado.
 Mac o un Linux añadido en Settings → Connections: allí tiene su carpeta
 (`~/Native Code/Bots/<id>/workspace`), corre su agente y sigue trabajando con el
 PC apagado. Al moverlo conserva identidad, alma, memoria y hábitos; cada
-conversación se queda donde ocurrió y vuelve si el Bot regresa. Guía, permisos y
+conversación se queda donde ocurrió y vuelve si el Bot regresa. Allí también usa
+el Vault, los sandboxes, las imágenes, los MCP de la app y su escritorio Docker,
+que siguen en este PC y responden mientras la app está abierta. Guía, permisos y
 límites en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 
 ## Identidad y archivos

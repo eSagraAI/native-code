@@ -1,13 +1,20 @@
 //! What an agent can use while it works here. The browser, the web and this
 //! machine's desktop run on this machine; the app, questions, mail, connected
-//! apps and artifacts belong to the desktop and go through [`crate::proxy`].
-use crate::{engine::Engine, proxy, turn::Job};
+//! apps, artifacts and what needs the user's keys belong to the desktop and go
+//! through [`crate::desktop`].
+use crate::{
+    desktop::{self, Link},
+    engine::Engine,
+    proxy,
+    turn::Job,
+};
 use native_code_core::{
     agent::Settings,
     bot::proactivity::{self, NoteInbox, Proactivity, Refusal},
-    browser_bridge, computer, computer_bridge, connectors_bridge, email_bridge, interact,
+    browser_bridge, computer, computer_bridge, connectors_bridge, email_bridge, image_bridge,
+    interact, mcp_bridge,
     provider::Kind,
-    visual_bridge, web_bridge,
+    sandbox_bridge, vault_bridge, visual_bridge, web_bridge,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -47,14 +54,36 @@ pub fn machine_note(job: &Job) -> String {
         crate::machine::name(),
         platform_name()
     )];
-    lines.push(if job.policy.computer && job.send.tools.computer {
-        "You may use this machine's desktop through your Computer Use tools.".into()
+    let serves = |name: &str| job.send.bridges.iter().any(|bridge| bridge == name);
+    let own_desktop = job.policy.computer && job.send.tools.computer;
+    if own_desktop {
+        lines.push("You may use this machine's desktop through your Computer Use tools.".into());
     } else {
-        "You have no permission to control this machine's desktop. Do not work around that with scripts such as osascript or xdotool.".into()
-    });
-    lines.push(
-        "The encrypted Vault, cloud sandboxes and image generation are not available here.".into(),
-    );
+        lines.push("You have no permission to control this machine's desktop. Do not work around that with scripts such as osascript or xdotool.".into());
+        if serves("desktop") {
+            lines.push("Your Computer Use tools drive a separate desktop of yours on the user's computer. Its files and apps are not this machine's.".into());
+        } else if serves("pc") {
+            lines.push(
+                "Your Computer Use tools act on the user's own computer, not on this machine."
+                    .into(),
+            );
+        }
+    }
+    if serves("vault") {
+        lines.push("vault_exec runs its command on this machine with the secret the user approved. Never store that secret here.".into());
+    }
+    let missing: Vec<&str> = [
+        ("vault", "the encrypted Vault"),
+        ("sandbox", "cloud sandboxes"),
+        ("image", "image generation"),
+    ]
+    .into_iter()
+    .filter(|(service, _)| !serves(service))
+    .map(|(_, name)| name)
+    .collect();
+    if !missing.is_empty() {
+        lines.push(format!("Not available here: {}.", missing.join(", ")));
+    }
     format!("<machine>\n{}\n</machine>", lines.join("\n"))
 }
 
@@ -70,6 +99,10 @@ pub struct Tools {
     _web: Option<web_bridge::Server>,
     _email: Option<email_bridge::Server>,
     _connectors: Option<connectors_bridge::Server>,
+    _sandbox: Option<sandbox_bridge::Server>,
+    _vault: Option<vault_bridge::Server>,
+    _image: Option<image_bridge::Server>,
+    _mcp: Option<mcp_bridge::Server>,
 }
 
 pub struct Card {
@@ -131,13 +164,6 @@ impl Artifacts {
     }
 }
 
-fn text(value: Value) -> String {
-    match value {
-        Value::String(text) => text,
-        value => value.to_string(),
-    }
-}
-
 impl Tools {
     pub fn start(
         engine: &Arc<Engine>,
@@ -154,26 +180,16 @@ impl Tools {
         let hinted = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
             || (resuming && matches!(kind, Kind::Grok | Kind::Fx));
         let serves = |name: &str| job.send.bridges.iter().any(|bridge| bridge == name);
+        let link = Link::new(engine, job);
         let forward = |kind: &'static str, repeatable: bool| {
-            let engine = Arc::downgrade(engine);
-            let (device, session) = (job.device.clone(), session.clone());
+            let link = link.clone();
             Arc::new(move |tool: &str, arguments: &Value| {
-                let engine = engine.upgrade().ok_or("Host is stopping")?;
-                engine
-                    .proxy
-                    .request(proxy::Request {
-                        device: &device,
-                        session: &session,
-                        kind,
-                        payload: json!({"tool":tool,"arguments":arguments}),
-                        repeatable,
-                        wait: if tool == "ask_user" {
-                            PERSON_WAIT
-                        } else {
-                            SERVICE_WAIT
-                        },
-                    })
-                    .map(text)
+                let wait = if tool == "ask_user" {
+                    PERSON_WAIT
+                } else {
+                    SERVICE_WAIT
+                };
+                link.tool(kind, tool, arguments, repeatable, wait)
             })
         };
         let mut tools = Self::default();
@@ -227,6 +243,17 @@ impl Tools {
             settings.environment.extend(bridge.environment(executable));
             hints.push(computer_bridge::cli_hint(executable));
             tools._computer = Some(bridge);
+        } else if let Some(service) = ["desktop", "pc"].into_iter().find(|name| serves(name)) {
+            let own = service == "desktop";
+            let bridge =
+                computer_bridge::Server::start_forwarded(id, desktop::screen(&link, service), own)?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(if own {
+                computer_bridge::bot_desktop_cli_hint(executable)
+            } else {
+                computer_bridge::cli_hint(executable)
+            });
+            tools._computer = Some(bridge);
         }
         if native_code_core::web::available() {
             let bridge = web_bridge::Server::start(id)?;
@@ -245,6 +272,39 @@ impl Tools {
             settings.environment.extend(bridge.environment(executable));
             hints.push(connectors_bridge::cli_hint(executable));
             tools._connectors = Some(bridge);
+        }
+        if serves("sandbox") {
+            let bridge = sandbox_bridge::Server::start_with(id, desktop::sandbox(&link))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(sandbox_bridge::cli_hint(executable));
+            tools._sandbox = Some(bridge);
+        }
+        if serves("vault") {
+            let bridge = vault_bridge::Server::start_with(id, desktop::vault(&link))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(vault_bridge::cli_hint(executable));
+            tools._vault = Some(bridge);
+        }
+        if serves("image") {
+            let bridge = image_bridge::Server::start_with(id, desktop::image(&link))?;
+            settings.environment.extend(bridge.environment(executable));
+            hints.push(image_bridge::cli_hint(executable));
+            tools._image = Some(bridge);
+        }
+        if serves("mcp")
+            && !job.send.mcp.is_empty()
+            && let Some(control) = &mut settings.control
+        {
+            let bridge = mcp_bridge::Server::start_with(id, desktop::mcp(&link))?;
+            control.mcp.push(bridge.control_server(executable));
+            if !control.instructions.trim().is_empty() {
+                control.instructions.push_str("\n\n");
+            }
+            let names: Vec<&str> = job.send.mcp.iter().map(String::as_str).collect();
+            control
+                .instructions
+                .push_str(&mcp_bridge::instructions(&names));
+            tools._mcp = Some(bridge);
         }
         if let Some(bot) = &job.send.bot
             && serves("app")

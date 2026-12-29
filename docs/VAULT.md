@@ -179,6 +179,15 @@ Si el vault no está disponible (p. ej. migración legacy pendiente),
 turno. Los handles expiran por TTL, se revocan al acabar el turno y mueren con
 el proceso (no se persisten).
 
+### En una máquina remota
+
+Un Bot o un thread que corre en otra máquina usa las mismas herramientas. La
+bóveda, la búsqueda y la tarjeta siguen en este PC, y la tarjeta dice en qué
+máquina se usará el secreto. `vault_exec` se ejecuta allí: el host pide el valor
+con el handle aprobado, lo inyecta en el comando, lo borra de la salida y lo
+olvida. El agente no puede pedirlo por su cuenta. Ver
+[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md#qué-puede-usar-un-bot-en-una-máquina).
+
 ## CLI y MCP por turno
 
 Mismo patrón de capability efímera que sandbox/browser/computer

@@ -4,6 +4,7 @@
 pub mod attachments;
 pub mod cli;
 pub mod command;
+mod desktop;
 pub mod engine;
 pub mod home;
 pub mod http;

@@ -648,6 +648,7 @@ fn image_artifacts_and_local_sources_are_validated_for_edits() {
     let context = ToolContext {
         cwd: dir.path().to_path_buf(),
         store: Some(store.clone()),
+        ..Default::default()
     };
     let result = execute_tool(
         "edit_image",

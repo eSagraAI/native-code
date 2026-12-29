@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 const MAX_STREAM: usize = 12_000;
 const MAX_CONTENT: usize = 262_144;
+/// The most one file may hold on its way to or from a sandbox.
+pub const MAX_FILE: usize = 8 * 1024 * 1024;
 
 pub fn execute(tool: &str, arguments: &Value, service: &SandboxService) -> Result<String, String> {
     if !TOOL_NAMES.contains(&tool) {
@@ -246,7 +248,7 @@ fn upload(arguments: &Value, service: &SandboxService) -> Result<String, String>
     let id = sandbox_id(arguments)?;
     let path = required_text(arguments, "path", 4096)?;
     let encoding = text_arg(arguments, "encoding", 16)?.unwrap_or_else(|| "utf8".into());
-    let bytes = match text_arg(arguments, "contentBase64", 2 * 1024 * 1024)? {
+    let bytes = match text_arg(arguments, "contentBase64", MAX_FILE.div_ceil(3) * 4)? {
         Some(encoded) => super::adapters::util::unb64(&encoded)
             .map_err(|_| "contentBase64 is not valid base64.".to_owned())?,
         None => match text_arg(arguments, "content", 1024 * 1024)? {
@@ -276,7 +278,7 @@ fn download(arguments: &Value, service: &SandboxService) -> Result<String, Strin
         .get("maxBytes")
         .and_then(Value::as_u64)
         .unwrap_or(MAX_CONTENT as u64)
-        .clamp(1, 1024 * 1024) as usize;
+        .clamp(1, MAX_FILE as u64) as usize;
     let bytes = service
         .read_file(provider, &id, &path)
         .map_err(|error| error.into_message())?;

@@ -129,6 +129,16 @@ impl Server {
         Ok(server)
     }
 
+    /// Serves a desktop that another computer owns; `handler` forwards the
+    /// calls and nothing on this one is touched.
+    pub fn start_forwarded(
+        session: i64,
+        handler: Handler,
+        bot_desktop: bool,
+    ) -> Result<Self, String> {
+        Self::listen(session, handler, Arc::new(|| {}), bot_desktop)
+    }
+
     fn listen(
         session: i64,
         handler: Handler,

@@ -519,6 +519,49 @@ pub fn direct_servers(environment: &HashMap<String, String>) -> Vec<DirectServer
         .unwrap_or_default()
 }
 
+/// The direct servers with their credentials, for a gateway in this process.
+pub fn direct_control_servers(
+    service: &ConnectorsService,
+) -> Vec<crate::control::ControlMcpServer> {
+    let servers = service.direct_servers();
+    let mut environment = service.direct_detection().environment_for(&servers);
+    servers
+        .into_iter()
+        .filter_map(|server| {
+            let name = server.name().to_owned();
+            let transport = match server {
+                DirectServer::Http {
+                    url, bearer_env, ..
+                } => crate::mcp_registry::ResolvedTransport::Http {
+                    url,
+                    headers: vec![(
+                        "Authorization".into(),
+                        format!("Bearer {}", environment.remove(&bearer_env)?),
+                    )],
+                },
+                DirectServer::Stdio {
+                    command, args, env, ..
+                } => crate::mcp_registry::ResolvedTransport::Stdio {
+                    command,
+                    args,
+                    env: env
+                        .into_iter()
+                        .map(|key| environment.get(&key).cloned().map(|value| (key, value)))
+                        .collect::<Option<Vec<_>>>()?,
+                    cwd: None,
+                },
+            };
+            Some(crate::control::ControlMcpServer {
+                name,
+                description: None,
+                transport,
+                timeout_ms: crate::mcp_registry::DEFAULT_TIMEOUT_MS,
+                tool_loading: Default::default(),
+            })
+        })
+        .collect()
+}
+
 /// Claude-style MCP servers: the bridge plus any direct servers. Secrets are
 /// referenced through `${VAR}` placeholders expanded by Claude Code from the
 /// provider's ephemeral environment, never embedded in argv.

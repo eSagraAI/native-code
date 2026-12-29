@@ -9,9 +9,9 @@ use std::{
     time::Instant,
 };
 
-struct Directory(PathBuf);
+pub(super) struct Directory(pub(super) PathBuf);
 impl Directory {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "native-code-remote-runtime-{}",
             native_code_core::bot::new_id()
@@ -19,7 +19,7 @@ impl Directory {
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
-    fn store(&self) -> Database {
+    pub(super) fn store(&self) -> Database {
         Arc::new(Mutex::new(Store::open(&self.0.join("native.db")).unwrap()))
     }
 }

@@ -32,6 +32,17 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   ajuste **Runs on** lleva un Bot a tu Mac o Linux. Trabaja allí con su propia
   carpeta, shell, archivos, Git, web y navegador, y sigue aunque cierres el PC.
   Las acciones de la app siguen pasando por este PC con los mismos permisos.
+- **Elige la máquina al abrir un thread**
+  ([`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md)): el selector
+  **Environment** del composer lista este PC, tus máquinas con su estado y los
+  sandboxes. Un thread vacío se mueve a una carpeta de la máquina sin perder lo
+  escrito, y el selector enseña dónde corre de verdad.
+- **Un Bot remoto usa lo mismo que uno local**: Vault, sandboxes, imágenes, los
+  MCP de la app y su escritorio Docker, sin copiar claves a la máquina. La
+  tarjeta del Vault dice dónde se usará el secreto. Usar la pantalla de este PC
+  desde otra máquina es un permiso aparte, apagado al principio.
+- **`localPath` en `sandbox_upload` y `sandbox_download`**: mueve archivos de la
+  carpeta de trabajo sin pasar su contenido por el agente.
 - **Computer Use en un Mac remoto**
   ([`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md)): con permiso de la máquina y
   del Bot, ambos apagados al principio, y guía para Accesibilidad y Grabación de
@@ -217,6 +228,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- Un thread remoto cuya máquina no responde se reintentaba sin pausa al abrirlo;
+  ahora lo hace cada tres segundos.
 - **Projects & threads**: un hilo que espera una aprobación aparece como
   `Needs input` y no como `Running`, y `Esc` en la búsqueda la limpia en vez de
   cerrar la página.

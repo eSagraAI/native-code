@@ -21,8 +21,8 @@ pub use config::{
 };
 pub use providers::{ProviderImage, ProviderRequest, SourceImage};
 pub use service::{
-    available, global, init_global, GeneratedImage, ImageService, ImageToolOutput, GENERATED_DIR,
-    MAX_IMAGE_BYTES,
+    available, global, init_global, is_generated_id, local_file, GeneratedImage, ImageService,
+    ImageToolOutput, GENERATED_DIR, MAX_IMAGE_BYTES,
 };
 pub use tool_spec::{definitions as tool_definitions, documentation_text, IMAGE_GUIDE, TOOL_NAMES};
-pub use tools::{execute_tool, ToolContext, TurnMeter};
+pub use tools::{execute_tool, read_source, Files, ToolContext, TurnMeter};

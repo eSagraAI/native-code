@@ -72,6 +72,13 @@ Las plantillas de Bots no exportan ni el lugar ni estos permisos.
 > no cambian. Los rosters antiguos se leen sin migración: sin campo
 > `workplace`, el Bot hereda el valor global y no toca este PC.
 
+### Un Bot en otra máquina
+
+Usa primero la pantalla de su máquina, si ambos permisos lo admiten. Si no, su
+escritorio Docker de aquí. Este PC exige **Use this computer's screen when you
+are here** en **Runs on**, que viene apagado y no hereda los permisos de esta
+sección; en trabajo desatendido nunca se ofrece.
+
 ### Capacidades
 
 `Capability::Desktop` (`desktop`, "Bot desktops") se suma al modelo de

@@ -29,7 +29,7 @@ pub use service::{global, init_global, ConnectInput, SandboxService};
 pub use tool_spec::{
     definitions as tool_definitions, documentation_text, SANDBOX_GUIDE, TOOL_NAMES,
 };
-pub use tools::execute as execute_tool;
+pub use tools::{execute as execute_tool, MAX_FILE};
 pub use types::{
     Binding, CreateOptions, ExecOutput, ProviderId, ProviderView, Sandbox, SandboxError,
     SandboxState,

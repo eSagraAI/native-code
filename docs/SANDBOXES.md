@@ -70,10 +70,11 @@ cuando pueda validarse contra su API real.
   passphrase pendiente de migrar, guardar/validar/desconectar devuelve un error
   accionable que indica abrir Settings → Vault; la migración de arranque deja un
   aviso (`notice`) sin reescribir `providers.json` si no puede completarse.
-- **Selector Environment del composer**: al crear un hilo nuevo, la fila
-  inferior del composer muestra `Environment (Local default)`; al pulsarlo
-  lista el sandbox local y los sandboxes configurados/creados para este
-  proveedor. Si se elige uno, queda enlazado al hilo y las herramientas pueden
+- **Selector Environment del composer**: la fila inferior del composer muestra
+  dónde trabaja el hilo; al pulsarlo lista **This computer**, las
+  [máquinas remotas](REMOTE_ACCESS.md#5-abre-un-thread-tuyo-en-la-máquina) y los
+  sandboxes de los proveedores conectados. Un hilo que corre en una máquina no
+  se enlaza a un sandbox. Si se elige uno, queda enlazado al hilo y las herramientas pueden
   omitir `id`. La visibilidad se actualiza en vivo al conectar/desconectar el
   proveedor en Settings.
 - **Capacidad Cloud sandboxes**: activable/desactivable por hilo o Bot como
@@ -92,6 +93,9 @@ Los turnos reciben el bridge MCP `native_code_sandbox` y el CLI por turno
 - `sandbox_exec {provider, id, command, timeout?}`.
 - `sandbox_upload {provider, id, path, content? | contentBase64?, encoding?}`.
 - `sandbox_download {provider, id, path, encoding?, maxBytes?}`.
+  En las dos, `localPath` lee o guarda un archivo de la carpeta de trabajo (hasta
+  8 MiB, sin sobrescribir) sin pasar su contenido por el agente. En una máquina
+  remota es la carpeta de esa máquina.
 - `sandbox_url {provider, id, port?}`.
 - `sandbox_desktop {provider, id, action?, width?, height?, control?, ttl?}` —
   escritorio gráfico del sandbox: `status`, `install`, `start`, `link` (enlace
