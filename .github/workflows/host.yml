@@ -64,7 +64,7 @@ jobs:
       - name: Test the host
         run: cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host
       - name: Test the connection to it
-        run: cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib -- --test-threads=1 remote computer::driver bridge_cli
+        run: cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-host --lib -- --test-threads=1 remote computer::driver bridge_cli
       - name: Package
         run: scripts/package-host.sh --out dist/host
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
