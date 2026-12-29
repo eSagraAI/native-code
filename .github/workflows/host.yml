@@ -72,3 +72,38 @@ jobs:
           name: native-code-host-${{ matrix.package }}
           path: dist/host/*
           if-no-files-found: error
+      - name: Build the SSH test
+        if: matrix.package == 'linux-x64'
+        run: |
+          cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --test ssh --no-run 2>&1 | tee build.log
+          mkdir -p dist/ssh
+          strip -o dist/ssh/ssh-test "$(sed -n 's/.*Executable tests\/ssh.rs (\(.*\))/\1/p' build.log)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.package == 'linux-x64'
+        with:
+          name: ssh-test
+          path: dist/ssh/ssh-test
+          if-no-files-found: error
+          retention-days: 1
+
+  ssh:
+    name: add machines over SSH
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-code-host-linux-x64
+          path: dist/host
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ssh-test
+          path: dist/ssh
+      - name: Add, update, revoke and uninstall
+        run: |
+          chmod +x dist/ssh/ssh-test
+          scripts/test-host-ssh.sh dist/ssh/ssh-test dist/host
