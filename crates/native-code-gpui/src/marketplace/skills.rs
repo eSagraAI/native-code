@@ -841,13 +841,7 @@ impl Marketplace {
                     .text_color(content(0.68))
                     .child("Loading skills…"),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(card_rows(cards, usize::from(cols))),
-            )
+            .children(card_rows(cards, usize::from(cols)))
             .into_any_element()
     }
 
