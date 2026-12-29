@@ -6168,12 +6168,17 @@ aarch64-unknown-linux-gnu`, sobre el árbol de `fc76d66` (v0.9.1):
 
 ```sh
 docker run --rm -v C:/tmp/src.tar:/io/src.tar -v C:/tmp/out:/out ubuntu:20.04 \
-  bash -c 'apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu build-essential make perl ca-certificates \
-    && curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
+  bash -c 'apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates make perl gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+    && curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh && sh /tmp/rustup.sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
+    && . "$HOME/.cargo/env" \
     && rustup target add aarch64-unknown-linux-gnu \
-    && tar -xf /io/src.tar -C /work && cd /work \
+    && mkdir -p /work && tar -xf /io/src.tar -C /work && cd /work \
     && scripts/package-host.sh --arch arm64 --out /out'
 ```
+
+El instalador de rustup se descarga a `/tmp/rustup.sh` antes de ejecutarlo; en
+la ejecución real se usó la variante equivalente `curl ... | sh`.
 
 | Comprobación | Resultado observado |
 | --- | --- |

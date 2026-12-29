@@ -265,7 +265,8 @@ Debian 11+ o RHEL 9+). Para que el paquete x64 arranque en cualquier
 distribución de Linux, compílalo en un contenedor con glibc 2.28 (p. ej.
 `almalinux:8`); si necesitas glibc 2.28 en arm64, usa `almalinux:8` con
 `--platform linux/arm64` (emulado con qemu, mucho más lento). En Windows, los
-paquetes de Linux se pueden hacer en un contenedor. No hay CI en la nube: los
+paquetes de Linux se pueden hacer en un contenedor Linux con Docker Desktop
+(no hace falta toolchain de Windows). No hay CI en la nube: los
 cuatro paquetes (`darwin-x64`,
 `darwin-arm64`, `linux-x64` y `linux-arm64`) se compilan en tus equipos y
 `npm run release` los toma de `dist/host` (o `--host-packages`), comprueba que

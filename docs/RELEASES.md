@@ -242,11 +242,13 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    scripts/package-host.sh --out dist/host
    scripts/package-host.sh --arch arm64 --out dist/host
 
-   # Linux x64 en almalinux:8 nativo (glibc 2.28): linux-x64
-   # Linux arm64 cruzado en ubuntu:20.04 (glibc 2.30+, sin qemu, ~3 min):
-   #   apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu y rustup target add aarch64-unknown-linux-gnu
-   scripts/package-host.sh --out dist/host              # dentro de almalinux:8
-   scripts/package-host.sh --arch arm64 --out dist/host # dentro de ubuntu:20.04
+   # Linux x64: en un contenedor almalinux:8 (glibc 2.28)
+   scripts/package-host.sh --out dist/host
+
+   # Linux arm64: en OTRO contenedor, ubuntu:20.04 (glibc 2.30+, cruzado, sin qemu, ~3 min)
+   # (una vez: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+   #  y rustup target add aarch64-unknown-linux-gnu)
+   scripts/package-host.sh --arch arm64 --out dist/host
    ```
 
 5. Prueba en seco el release (no publica nada; sin clave usa una clave efímera
