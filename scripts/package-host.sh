@@ -46,13 +46,18 @@ if [ "$arch" != "$native" ]; then
       echo "Para compilar Linux $arch hacen falta las herramientas cruzadas ($linker). En Debian/Ubuntu: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu" >&2
       exit 1
     fi
-    token="$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')"
-    lower="$(printf '%s' "$triple" | tr '-' '_')"
-    cc_var="CC_$lower"
-    ar_var="AR_$lower"
-    export "CARGO_TARGET_${token}_LINKER=$linker"
-    [ -n "${!cc_var:-}" ] || export "$cc_var=$linker"
-    [ -n "${!ar_var:-}" ] || export "$ar_var=$(printf '%s-linux-gnu-ar' "${triple%%-*}")"
+    case "$triple" in
+      aarch64-unknown-linux-gnu)
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$linker"
+        export CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-$linker}"
+        export AR_aarch64_unknown_linux_gnu="${AR_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-ar}"
+        ;;
+      x86_64-unknown-linux-gnu)
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$linker"
+        export CC_x86_64_unknown_linux_gnu="${CC_x86_64_unknown_linux_gnu:-$linker}"
+        export AR_x86_64_unknown_linux_gnu="${AR_x86_64_unknown_linux_gnu:-x86_64-linux-gnu-ar}"
+        ;;
+    esac
   fi
 fi
 
