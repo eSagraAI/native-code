@@ -7,6 +7,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Versión de escritorio para Linux x86_64** ([`docs/INSTALL.md`](docs/INSTALL.md#linux)):
+  la misma app nativa en X11 y Wayland, desde Ubuntu 22.04, Debian 12 o Fedora 41.
+  - Paquetes `.deb`, `.AppImage` y tarball con icono y entrada de menú,
+    generados por `scripts/package-linux.sh` o dentro de `scripts/linux/Dockerfile`.
+    `npm run release -- --linux-packages dist/linux` los firma y los añade al feed;
+    sin esa opción la release de Windows no cambia.
+  - **Vault** protegido por el llavero del escritorio, o por una passphrase maestra
+    si no hay llavero. DPAPI sigue igual en Windows.
+  - **Dock**, **Ask the screen** y su atajo global en X11; **bandeja** y
+    **notificaciones** por D-Bus. Lo que el escritorio no permite no se ofrece.
+  - **Updater**: AppImage y `.deb` se actualizan desde el feed firmado; el tarball,
+    o un feed sin paquete de Linux, avisa de la versión nueva y dónde descargarla.
+
+### Corregido
+
+- La lista de worktrees salía vacía con un Git anterior a 2.36, que no conoce
+  `git worktree list -z`.
+- Ask the screen mostraba la captura con el rojo y el azul cambiados, también en
+  Windows. La imagen que recibía el agente ya era correcta.
+
 ## [0.9.0] - 2026-12-29
 
 ### Añadido

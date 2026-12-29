@@ -17,7 +17,9 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
   comprobaciones, el empaquetado y las pruebas manuales se centran en Windows
   durante F0–F5. Las fases y criterios de aceptación se refieren a Windows salvo
   que se indique lo contrario.
-- **macOS y Linux quedan aplazados** como puertos futuros para cuando la app
+- **Linux x86_64** tiene versión de escritorio desde el 29 de diciembre de 2026
+  (ver [`INSTALL.md`](INSTALL.md#linux)); Windows sigue siendo la referencia.
+- **macOS queda aplazado** como puerto futuro para cuando la app
   esté lista (final de F6 o fase posterior). Su código y sus scripts se
   conservan en el repositorio para no perderlos y evitar romper el workspace,
   pero no se invierte tiempo en verificarlos, empaquetarlos ni adaptar su

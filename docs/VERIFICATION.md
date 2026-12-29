@@ -16,6 +16,81 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-29**.
 
+## Versión de escritorio para Linux (2026-12-29)
+
+Rama `nc/native-4294401946981863-1798564948475` sobre `dev` (`27995f7`), Rust
+1.100.1. Todo se hizo en contenedores de Docker Desktop (x86_64) con datos aislados
+(`NATIVE_CODE_DATA_DIR`), Xvfb y **GPU por software**. No se ha probado en un PC con
+Linux, escritorio completo y GPU reales, ni en ARM64. La VPS de pruebas no respondió
+por SSH, así que no se usó. Las capturas no están versionadas.
+
+### Compilación y paquetes
+
+- `scripts/package-linux.sh` dentro de `scripts/linux/Dockerfile` (Ubuntu 20.04):
+  release correcta y tres paquetes con su `.sha256`: `.deb` 34,5 MB, `.AppImage`
+  46,6 MB y tarball 50,3 MB. `sha256sum -c` y `desktop-file-validate`, correctos.
+- El ejecutable pide como mucho glibc 2.30 y solo enlaza xkbcommon, xcb, libgcc y
+  glibc; OpenSSL y D-Bus van dentro.
+
+| Sistema limpio | Paquete | Instala y CLI | Ventana desde la entrada de menú |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 | `.deb` | Sí | Sí |
+| Ubuntu 24.04 | `.AppImage` (`--appimage-extract-and-run`, sin menú) | Sí | Sí |
+| Ubuntu 22.04 | `.deb` | Sí | Sí |
+| Debian 12 | `.deb` y tarball | Sí | Sí |
+| Fedora 41 | tarball | Sí | Sí |
+| Ubuntu 20.04, Debian 11 | `.deb` | Sí | **No** sin GPU: «No GPU adapter found» |
+
+`apt remove` deja el sistema sin restos de la app.
+
+En Ubuntu 22.04 y Debian 12 la ventana salía **negra** con el Vulkan por software de
+su Mesa (23.2 y 22.3). La app lo aparta al arrancar y pinta por OpenGL cuando no hay
+otra cosa; la tabla es posterior a ese arreglo.
+
+### Interfaz
+
+Con capturas de cada pantalla en openbox (sin bandeja, llavero ni compositor), XFCE
+(con los tres) y sway (Wayland):
+
+- Onboarding, inicio, Projects, Needs you, Inbox, Email, To-dos, Artifacts,
+  Automations, Marketplace, Settings (General, Keybindings, Vault) y alta de un Bot.
+- Un turno de chat completo con streaming contra un motor local de prueba compatible
+  con OpenAI, terminal integrado y teclado español (`ñ é ú ç @ €`).
+- Vault con llavero (la clave queda en Secret Service y el archivo no la contiene) y
+  con passphrase, incluido el error cuando no coinciden.
+- Dock (reposo, hover, chat, menú), chat en ventana propia y Ask the screen con
+  `Alt+Q`, región y colores correctos.
+- Bandeja: icono, clic, menú y aviso de «sigue en marcha». Sin bandeja, cerrar la
+  ventana termina el proceso con código 0.
+- Wayland: onboarding y ventana principal; dock y Ask the screen no se ofrecen.
+- CLI: `--version`, `--help` y `status --all --grant`. Sin `DISPLAY` ni
+  `WAYLAND_DISPLAY`, la app lo dice y sale con código 1.
+- CPU sin GPU: unos dos núcleos con la ventana enfocada y animaciones a la vista,
+  1 % minimizada.
+
+Sin ejecutar: actualización real desde un feed firmado con paquetes de Linux, sonidos,
+envío real de correo, el navegador integrado, Computer Use sobre el PC, KDE y GNOME.
+
+### Tests y checks
+
+- **Linux** (Ubuntu 24.04, `--test-threads=1` por proceso):
+  - Core: 1563 tests, 1556 pasan, 6 ignorados. `rejected_idle_falls_back…` falló en
+    paralelo y pasa solo.
+  - App: 1426 tests, 1420 pasan, 1 ignorado. `the_environment_menu…` pasa solo. Fallan
+    cuatro que también fallan en `dev` sin estos cambios: `grouped_endpoint_expansion…`
+    (aserción de depuración de `mermaid-rs-renderer`), `focused_new_button…`,
+    `a_failed_job…` y `banked_cards…`.
+  - Host: 13 de 13. El test ignorado del atajo X11 pasa con Xvfb.
+- **Windows**:
+  - Core: 1542 tests, 1535 pasan y `real_browser_end_to_end…` falló en paralelo y pasa
+    solo.
+  - App: 1423 tests, 1418 pasan. `the_environment_menu…` pasa solo y fallan los mismos
+    tres de `dev` (`focused_new_button…`, `a_failed_job…`, `banked_cards…`).
+- `cargo clippy --all-targets -- -D warnings` en core y app: limpio en Windows y Linux.
+- `cargo fmt --all -- --check`, `cargo check --locked --all-targets --profile
+  native-dev`, `node scripts/check-repo.mjs` y `npm run check:fast` (31 tests, 28
+  pasan, 3 omitidos): correctos en Windows.
+
 ## Marketplace virtualizado y filas flex en toda la app (2026-12-29)
 
 Rama `nc/native-8786386217302397-1798552777869` sobre `dev` (`091d55e`),

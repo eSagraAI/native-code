@@ -22,7 +22,8 @@ identidade, histórico e memória trabalham por você entre projetos, com
 e-mail e vault criptografado integrados. Interface GPUI, lógica Rust: sem
 webview, sem React, sem Node.js em tempo de execução.
 
-**Windows 10/11 x64** é a plataforma ativa. macOS e Linux são ports futuros.
+**Windows 10/11 x64** é a plataforma principal. Há versão de desktop para
+**Linux x86_64** ([instalar](docs/INSTALL.md#linux)); macOS é um port futuro.
 
 ## Download
 
