@@ -376,7 +376,19 @@ impl Bots {
             });
 
         let workspace_path = bot.workspace(&self.root);
-        let workspace_label = workspace_path.to_string_lossy().into_owned();
+        let there = bot.machine.as_ref().map(|machine| {
+            machine
+                .workspace
+                .as_deref()
+                .and_then(native_code_core::remote::parse_remote_path)
+                .map_or_else(
+                    || format!("Created on {} when it starts there", machine.name),
+                    |path| path.host_path,
+                )
+        });
+        let here = there.is_none();
+        let workspace_label =
+            there.unwrap_or_else(|| workspace_path.to_string_lossy().into_owned());
         let workspace_root = self.root.clone();
         let workspace_id = id.clone();
         let workspace = div()
@@ -416,23 +428,26 @@ impl Bots {
                                 })
                             }),
                     )
-                    .child(
-                        icon_button(
-                            "bot-profile-open-workspace",
-                            "Open workspace folder",
-                            "folder-open",
+                    .when(here, |d| {
+                        d.child(
+                            icon_button(
+                                "bot-profile-open-workspace",
+                                "Open workspace folder",
+                                "folder-open",
+                            )
+                            .on_click({
+                                let root = workspace_root.clone();
+                                let id = workspace_id.clone();
+                                cx.listener(move |_, _, _, _| {
+                                    if let Ok(dir) =
+                                        native_code_core::bot::ensure_workspace(&root, &id)
+                                    {
+                                        let _ = native_code_core::files::reveal_path(&dir);
+                                    }
+                                })
+                            }),
                         )
-                        .on_click({
-                            let root = workspace_root.clone();
-                            let id = workspace_id.clone();
-                            cx.listener(move |_, _, _, _| {
-                                if let Ok(dir) = native_code_core::bot::ensure_workspace(&root, &id)
-                                {
-                                    let _ = native_code_core::files::reveal_path(&dir);
-                                }
-                            })
-                        }),
-                    ),
+                    }),
             )
             .child(
                 div()
@@ -772,7 +787,10 @@ impl Bots {
             .child(divider())
             .child(self.profile_budget(bot, cx))
             .child(divider())
-            .child(self.profile_workplace(bot, cx))
+            .child(match self.profile_machine(bot, cx) {
+                Some(machine) => machine,
+                None => self.profile_workplace(bot, cx),
+            })
             .child(divider())
             .child(self.profile_chats(bot, cx))
             .child(divider())

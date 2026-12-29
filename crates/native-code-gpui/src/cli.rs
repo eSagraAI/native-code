@@ -1,37 +1,17 @@
 //! Command-line entry points: bridge subcommands (MCP/CLI clients) and the
 //! desktop launch flags. Kept apart from `main.rs` so dispatch is table-driven
 //! and launch parsing is unit-testable without starting GPUI.
+use native_code_core::bridge_cli::text_client;
 use std::path::PathBuf;
 
 pub(crate) const HELP: &str = "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --activity-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\nmcp serve runs the external MCP server (threads and Bots) over standard input/output; see docs/MCP.md.\nrun <prompt>, send <session> <prompt>, wait <session>, status, stop <session>, export <session> [dir] and automations run <id> drive the running app through the same grant file (see docs/CLI.md and `<command> --help`).\ninbox list, allow, deny, dismiss, choose and answer read and resolve what waits on the user (see docs/INBOX.md).\nbot-desktop status, build, start, stop, restart and remove manage the Linux desktops Bots work in (see docs/BOT_DESKTOPS.md).\nwebhooks docs prints the incoming webhooks agent guide; webhooks <action> forwards webhooks.* app actions.\n--check-data validates and lists the selected store read-only, then exits.";
 
 /// Runs a bridge or MCP subcommand when `args[0]` names one. Returns the
 /// process exit code, or `None` when the arguments belong to the desktop app.
-/// `sandbox_root` is only invoked for the `sandbox` client so other commands
-/// keep the previous launch path untouched.
+/// `sandbox_root` is only invoked for the clients that keep data there.
 pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Option<i32> {
-    let command = args.first()?.as_str();
     let rest = args.get(1..).unwrap_or(&[]);
-    Some(match command {
-        "visual-mcp" => mcp(native_code_core::visual_bridge::mcp_stdio),
-        "interact-mcp" => mcp(native_code_core::interact::mcp_stdio),
-        "app-mcp" => mcp(native_code_core::bot::bridge::mcp_stdio),
-        "mcp-gateway" => status(native_code_core::mcp_gateway::mcp_stdio(rest)),
-        "mcp" => status(native_code_core::external_bridge::mcp_main(rest)),
-        "run" | "send" | "wait" | "status" | "stop" | "export" | "automations" | "inbox" => {
-            native_code_core::headless_cli::cli_main(command, rest)
-        }
-        "browser-mcp" => mcp(native_code_core::browser_bridge::mcp_stdio),
-        "sandbox-mcp" => mcp(native_code_core::sandbox_bridge::mcp_stdio),
-        "computer-mcp" => mcp(native_code_core::computer_bridge::mcp_stdio),
-        "vault-mcp" => mcp(native_code_core::vault_bridge::mcp_stdio),
-        "email-mcp" => mcp(native_code_core::email_bridge::mcp_stdio),
-        "image-mcp" => mcp(native_code_core::image_bridge::mcp_stdio),
-        "web-mcp" => mcp(native_code_core::web_bridge::mcp_stdio),
-        "connectors-mcp" => mcp(native_code_core::connectors_bridge::mcp_stdio),
-        "connectors" => text_client(native_code_core::connectors_bridge::client(rest)),
-        "webhooks" => text_client(native_code_core::webhooks_bridge::client(rest)),
-        "telegram" => text_client(native_code_core::telegram_bridge::client(rest)),
+    Some(match args.first()?.as_str() {
         "sandbox" => text_client(native_code_core::sandbox_bridge::client_auto(
             rest,
             &sandbox_root(),
@@ -40,71 +20,8 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
             rest,
             &sandbox_root().with_file_name("desktops"),
         )),
-        "computer" => text_client(native_code_core::computer_bridge::client(rest)),
-        "vault" => text_client(native_code_core::vault_bridge::client(rest)),
-        "email" => text_client(native_code_core::email_bridge::client(rest)),
-        "image" => text_client(native_code_core::image_bridge::client(rest)),
-        "web" => text_client(native_code_core::web_bridge::client(rest)),
-        "browser" => text_client(native_code_core::browser_bridge::client(rest)),
-        "visual" => json_client(native_code_core::visual_bridge::client(rest)),
-        "interact" => text_client(native_code_core::interact::client(rest)),
-        "artifact" => json_client(native_code_core::visual_bridge::artifact_client(rest)),
-        "app" => json_client(native_code_core::bot::bridge::client(rest)),
-        "context" => json_client(native_code_core::context_audit::client(rest)),
-        _ => return None,
+        _ => return native_code_core::bridge_cli::run(args),
     })
-}
-
-fn status(result: Result<(), String>) -> i32 {
-    match result {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("{error}");
-            1
-        }
-    }
-}
-
-fn mcp(server: fn() -> Result<(), String>) -> i32 {
-    status(server())
-}
-
-fn text_client(result: Result<serde_json::Value, String>) -> i32 {
-    match result {
-        Ok(value) => {
-            if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                println!("{text}");
-            } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                println!("{help}");
-            } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                println!("{guide}");
-            } else {
-                println!("{value}");
-            }
-            0
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            1
-        }
-    }
-}
-
-fn json_client(result: Result<serde_json::Value, String>) -> i32 {
-    match result {
-        Ok(value) => {
-            println!("{value}");
-            if value.get("ok") == Some(&serde_json::Value::Bool(false)) {
-                1
-            } else {
-                0
-            }
-        }
-        Err(error) => {
-            println!("{}", serde_json::json!({"ok":false,"error":error}));
-            1
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,20 +197,6 @@ mod tests {
             )),
             Some(2)
         );
-    }
-
-    #[test]
-    fn client_results_map_to_exit_codes() {
-        assert_eq!(status(Ok(())), 0);
-        assert_eq!(status(Err("x".into())), 1);
-        assert_eq!(mcp(|| Ok(())), 0);
-        assert_eq!(mcp(|| Err("x".into())), 1);
-        assert_eq!(text_client(Ok(serde_json::json!({"text":"ok"}))), 0);
-        assert_eq!(text_client(Ok(serde_json::json!({"help":"help"}))), 0);
-        assert_eq!(text_client(Err("x".into())), 1);
-        assert_eq!(json_client(Ok(serde_json::json!({"ok":true}))), 0);
-        assert_eq!(json_client(Ok(serde_json::json!({"ok":false}))), 1);
-        assert_eq!(json_client(Err("x".into())), 1);
     }
 
     #[test]

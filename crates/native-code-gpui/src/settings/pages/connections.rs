@@ -1,12 +1,16 @@
-//! ConnectionsSettings.tsx: saved hosts, SSH setup, reconnect and credential revocation.
+//! The Mac and Linux machines paired with this desktop: adding one over SSH or
+//! by URL, how each is doing, what it allows, and taking it off again.
+mod details;
+
 use crate::{
     input::{self, Input},
+    machines::{self, Paired},
     popover::AnchorSlot,
     settings::{
         Section, SettingsView,
         widgets::{
-            Choice, Tone, confirm, empty, field, form, form_actions, help, labelled, loading, mark,
-            notice, primary_button, secondary_button, status_badge,
+            Choice, Tone, confirm, empty, field, form, form_actions, help, icon_action, labelled,
+            loading, mark, notice, primary_button, secondary_button, status_badge,
         },
     },
     theme::*,
@@ -16,16 +20,13 @@ use gpui::{
     prelude::*, px,
 };
 use native_code_core::remote::{Connections, JobView, Machine};
-use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
 
 const TARGET: &str = "SSH target";
 const NAME: &str = "Machine name";
 const PORT: &str = "SSH port";
+const KEY: &str = "SSH private key";
 const URL: &str = "Host URL";
 const TOKEN: &str = "Host token";
 const ANSWER: &str = "SSH password or passphrase";
@@ -35,10 +36,11 @@ pub(in crate::settings) struct ConnectionsState {
     adding: bool,
     url: bool,
     initialized: bool,
-    loaded: bool,
-    machines: Vec<Machine>,
-    status: HashMap<String, String>,
-    needs_update: HashSet<String>,
+    /// The machine whose details are showing.
+    open: Option<String>,
+    /// The machine being asked something, and what for.
+    asking: Option<(String, &'static str)>,
+    computer: details::Computers,
     busy: bool,
     error: String,
     notice: String,
@@ -50,8 +52,6 @@ pub(in crate::settings) struct ConnectionsState {
     answering: bool,
     generation: u64,
     poll: Option<Task<()>>,
-    timer: Option<Task<()>>,
-    refresh: Option<Task<()>>,
     progress: AnchorSlot,
     reveal_prompt: bool,
 }
@@ -72,39 +72,6 @@ impl Drop for JobLease {
     }
 }
 
-#[derive(Debug, PartialEq)]
-struct Health {
-    label: String,
-    needs_update: bool,
-}
-
-fn describe_health(environment: &str, host: &Value) -> Result<Health, String> {
-    if host.get("environmentId").and_then(Value::as_str) != Some(environment) {
-        return Err("Host identity changed".into());
-    }
-    let providers = host
-        .get("providers")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Host returned an invalid provider list".to_owned())?;
-    let supports = |capability| {
-        host.get("capabilities")
-            .and_then(Value::as_array)
-            .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(capability)))
-    };
-    let needs_update = !supports("workspace.run") || !supports("git.worktreeCreate");
-    Ok(Health {
-        label: if needs_update {
-            "Connected · host update needed for Explorer and Changes"
-        } else if providers.is_empty() {
-            "Connected · install a supported provider on the host"
-        } else {
-            "Connected"
-        }
-        .into(),
-        needs_update,
-    })
-}
-
 fn parse_port(value: &str) -> Result<Option<u16>, String> {
     if value.trim().is_empty() {
         return Ok(None);
@@ -121,7 +88,7 @@ fn parse_port(value: &str) -> Result<Option<u16>, String> {
 fn remove_machine(remote: &Connections, machine: Machine, revoke: bool) -> Result<Machine, String> {
     if revoke {
         remote.request(&machine.id, "devices.revokeSelf", json!({})).map_err(|reason| format!(
-            "Could not revoke access, so {} was not removed: {reason}. Reconnect and try again, or remove it from this desktop only and revoke it on the host with monocode-host devices and monocode-host revoke <device-id>.", machine.name
+            "Could not revoke access, so {} was not removed: {reason}. Reconnect and try again, or remove it from this desktop only and take its access away there with native-code-host devices revoke ID.", machine.name
         ))?;
     }
     remote.disconnect(&machine.id)?;
@@ -138,8 +105,9 @@ impl SettingsView {
             (TARGET, "user@my-mac-mini or an SSH alias", false),
             (NAME, "Optional, e.g. Home Mac mini", false),
             (PORT, "From SSH config", false),
+            (KEY, "From your SSH agent or config", false),
             (URL, "http://127.0.0.1:3774", false),
-            (TOKEN, "Device token", true),
+            (TOKEN, "XXXXX-XXXXX-XXXXX", true),
             (ANSWER, "Password or passphrase", true),
         ] {
             let input = cx.new(|cx| {
@@ -156,7 +124,7 @@ impl SettingsView {
             self._subscriptions.push(cx.subscribe(
                 &input,
                 move |this, _, _: &input::Submitted, cx| match key {
-                    TARGET | NAME | PORT => this.begin_connection(None, false, cx),
+                    TARGET | NAME | PORT | KEY => this.begin_connection(None, false, cx),
                     URL | TOKEN => this.connect_url(cx),
                     ANSWER => this.answer_connection(None, cx),
                     _ => {}
@@ -164,6 +132,17 @@ impl SettingsView {
             ));
             self.fields.insert(key.to_owned(), input);
         }
+        let machines = machines::get(cx);
+        self._subscriptions
+            .push(cx.observe(&machines, |this, _, cx| this.machines_moved(cx)));
+    }
+
+    fn paired(&self, cx: &mut Context<Self>) -> Vec<Paired> {
+        machines::get(cx).read(cx).paired.clone()
+    }
+
+    fn ask_machines_again(&self, cx: &mut Context<Self>) {
+        machines::get(cx).update(cx, |machines, cx| machines.refresh(true, cx));
     }
 
     fn connection_value(&self, key: &'static str, cx: &Context<Self>) -> String {
@@ -196,27 +175,14 @@ impl SettingsView {
             return;
         }
         self.initialize_connection_fields(cx);
-        self.refresh_connections(cx);
-        self.connections.timer = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(10))
-                    .await;
-                if this
-                    .update(cx, |this, cx| this.refresh_connections(cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
+        machines::get(cx).update(cx, |machines, cx| machines.watch("connections", true, cx));
     }
 
     pub(in crate::settings) fn leave_connections(&mut self, cx: &mut Context<Self>) {
         self.connections.generation += 1;
         self.connections.poll = None;
-        self.connections.timer = None;
-        self.connections.refresh = None;
+        self.connections.asking = None;
+        self.connections.computer.clear();
         self.connections.lease = None;
         self.connections.job = None;
         self.connections.busy = false;
@@ -225,6 +191,9 @@ impl SettingsView {
         self.connections.removing = None;
         self.clear_connection_field(ANSWER, cx);
         self.clear_connection_field(TOKEN, cx);
+        if self.connections.initialized {
+            machines::get(cx).update(cx, |machines, cx| machines.watch("connections", false, cx));
+        }
     }
 
     pub(in crate::settings) fn dismiss_connections(&mut self, cx: &mut Context<Self>) -> bool {
@@ -286,74 +255,6 @@ impl SettingsView {
         });
     }
 
-    fn refresh_connections(&mut self, cx: &mut Context<Self>) {
-        if self.section != Section::Connections
-            || self.connections.busy
-            || self.connections.refresh.is_some()
-        {
-            return;
-        }
-        let Some(remote) = self.ctx.remote.clone() else {
-            return;
-        };
-        let generation = self.connections.generation;
-        let work = cx.background_executor().spawn(async move {
-            let machines = remote.list()?;
-            let providers: Vec<_> = native_code_core::provider::Kind::ALL
-                .into_iter()
-                .map(|p| p.id())
-                .collect();
-            let statuses = machines
-                .iter()
-                .map(|machine| {
-                    let health = remote
-                        .request(
-                            &machine.id,
-                            "environment.describe",
-                            json!({"supportedProviders": providers}),
-                        )
-                        .and_then(|host| describe_health(&machine.environment_id, &host));
-                    (machine.id.clone(), health)
-                })
-                .collect::<Vec<_>>();
-            Ok::<_, String>((machines, statuses))
-        });
-        self.connections.refresh = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if generation != this.connections.generation {
-                    return;
-                }
-                this.connections.refresh = None;
-                this.connections.loaded = true;
-                match result {
-                    Ok((machines, statuses)) => {
-                        this.connections.machines = machines;
-                        for (id, health) in statuses {
-                            match health {
-                                Ok(health) => {
-                                    this.connections.status.insert(id.clone(), health.label);
-                                    if health.needs_update {
-                                        this.connections.needs_update.insert(id);
-                                    } else {
-                                        this.connections.needs_update.remove(&id);
-                                    }
-                                }
-                                Err(_) => {
-                                    this.connections
-                                        .status
-                                        .insert(id, "Offline · reconnect to check access".into());
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => this.connections.error = error,
-                }
-                cx.notify();
-            });
-        }));
-    }
-
     fn begin_connection(&mut self, machine: Option<String>, upgrade: bool, cx: &mut Context<Self>) {
         if self.connections.busy || self.connections.revoking {
             return;
@@ -378,20 +279,20 @@ impl SettingsView {
             }
         };
         let name = self.connection_value(NAME, cx).trim().to_owned();
+        let key = self.connection_value(KEY, cx).trim().to_owned();
         self.connections.busy = true;
         self.connections.error.clear();
         self.connections.notice.clear();
         self.connections.job = None;
         self.connections.updating = machine.clone().filter(|_| upgrade);
         self.connections.generation += 1;
-        self.connections.refresh = None;
         let generation = self.connections.generation;
         let begin_remote = remote.clone();
         let work = cx.background_executor().spawn(async move {
             if let Some(id) = machine {
                 begin_remote.ssh_reconnect(&id, upgrade)
             } else {
-                begin_remote.ssh_begin(target, name, port)
+                begin_remote.ssh_begin(target, name, port, &key)
             }
         });
         cx.spawn(async move |this, cx| {
@@ -440,52 +341,78 @@ impl SettingsView {
             loop {
                 let poll_remote = remote.clone();
                 let poll_id = id.clone();
-                let next = cx.background_executor().spawn(async move { poll_remote.ssh_poll(&poll_id) }).await;
-                let keep_polling = this.update(cx, |this, cx| {
-                    if generation != this.connections.generation { return false; }
-                    match next {
-                        Ok(job) => {
-                            let old_prompt = this.connections.job.as_ref().and_then(|j| j.prompt.as_ref()).map(|p| p.id.as_str());
-                            let next_prompt = job.prompt.as_ref().map(|p| p.id.as_str());
-                            if old_prompt != next_prompt {
-                                this.connections.reveal_prompt = next_prompt.is_some();
-                                this.connections.answering = false;
-                                this.clear_connection_field(ANSWER, cx);
-                            }
-                            let done = job.done;
-                            if done {
-                                if let Some(lease) = this.connections.lease.as_mut() { lease.id = None; }
-                                this.connections.lease = None;
-                                this.connections.busy = false;
-                                this.clear_connection_field(ANSWER, cx);
-                                if let Some(error) = &job.error { this.connections.error = error.clone(); }
-                                else if let Some(machine) = &job.machine {
-                                    this.connections.adding = false;
-                                    this.connections.notice = if this.connections.updating.take().is_some() {
-                                        format!("{} was updated and reconnected.", machine.name)
-                                    } else {
-                                        format!("{} is connected. To work on it, click + next to Projects in the project rail and choose Open folder on a machine.", machine.name)
-                                    };
-                                    this.connections.status.insert(machine.id.clone(), "Connected".into());
-                                    for key in [TARGET, NAME, PORT] { this.clear_connection_field(key, cx); }
+                let next = cx
+                    .background_executor()
+                    .spawn(async move { poll_remote.ssh_poll(&poll_id) })
+                    .await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        if generation != this.connections.generation {
+                            return false;
+                        }
+                        match next {
+                            Ok(job) => {
+                                let old_prompt = this
+                                    .connections
+                                    .job
+                                    .as_ref()
+                                    .and_then(|j| j.prompt.as_ref())
+                                    .map(|p| p.id.as_str());
+                                let next_prompt = job.prompt.as_ref().map(|p| p.id.as_str());
+                                if old_prompt != next_prompt {
+                                    this.connections.reveal_prompt = next_prompt.is_some();
+                                    this.connections.answering = false;
+                                    this.clear_connection_field(ANSWER, cx);
                                 }
+                                let done = job.done;
+                                if done {
+                                    if let Some(lease) = this.connections.lease.as_mut() {
+                                        lease.id = None;
+                                    }
+                                    this.connections.lease = None;
+                                    this.connections.busy = false;
+                                    this.clear_connection_field(ANSWER, cx);
+                                    if let Some(error) = &job.error {
+                                        this.connections.error = error.clone();
+                                    } else if let Some(machine) = &job.machine {
+                                        this.connections.adding = false;
+                                        this.connections.notice =
+                                            if this.connections.updating.take().is_some() {
+                                                format!(
+                                                    "{} was updated and reconnected.",
+                                                    machine.name
+                                                )
+                                            } else {
+                                                this.connected(machine)
+                                            };
+                                        for key in [TARGET, NAME, PORT, KEY] {
+                                            this.clear_connection_field(key, cx);
+                                        }
+                                    }
+                                }
+                                this.connections.job = Some(job);
+                                if done {
+                                    this.ask_machines_again(cx);
+                                }
+                                cx.notify();
+                                !done
                             }
-                            this.connections.job = Some(job);
-                            if done { this.refresh_connections(cx); }
-                            cx.notify();
-                            !done
+                            Err(error) => {
+                                this.connections.error = error;
+                                this.connections.busy = false;
+                                this.connections.lease = None;
+                                cx.notify();
+                                false
+                            }
                         }
-                        Err(error) => {
-                            this.connections.error = error;
-                            this.connections.busy = false;
-                            this.connections.lease = None;
-                            cx.notify();
-                            false
-                        }
-                    }
-                }).unwrap_or(false);
-                if !keep_polling { break; }
-                cx.background_executor().timer(Duration::from_millis(350)).await;
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
             }
         }));
     }
@@ -581,7 +508,7 @@ impl SettingsView {
         let url = self.connection_value(URL, cx);
         let token = self.connection_value(TOKEN, cx);
         if url.trim().is_empty() || token.trim().is_empty() {
-            self.connections.error = "Enter a host URL and device token.".into();
+            self.connections.error = "Enter the host URL and a pairing code.".into();
             cx.notify();
             return;
         }
@@ -589,7 +516,6 @@ impl SettingsView {
         self.connections.error.clear();
         self.connections.notice.clear();
         self.connections.generation += 1;
-        self.connections.refresh = None;
         let generation = self.connections.generation;
         let work = cx
             .background_executor()
@@ -604,8 +530,9 @@ impl SettingsView {
                 match result {
                     Ok(machine) => {
                         this.clear_connection_field(TOKEN, cx);
-                        this.connections.notice = format!("{} is connected.", machine.name);
-                        this.refresh_connections(cx);
+                        this.connections.url = false;
+                        this.connections.notice = this.connected(&machine);
+                        this.ask_machines_again(cx);
                     }
                     Err(error) => this.connections.error = error,
                 }
@@ -627,7 +554,6 @@ impl SettingsView {
         self.connections.notice.clear();
         self.connections.revoking = true;
         self.connections.generation += 1;
-        self.connections.refresh = None;
         let generation = self.connections.generation;
         let work = cx
             .background_executor()
@@ -640,13 +566,12 @@ impl SettingsView {
                 match result {
                     Ok(machine) => {
                         this.connections.removing = None;
-                        this.connections.machines.retain(|m| m.id != machine.id);
                         this.connections.notice = if revoke {
                             format!("{} was removed and this desktop's access was revoked. The host and its sessions keep running.", machine.name)
                         } else {
                             format!("{} was removed from this desktop. The host and its sessions keep running, and it still accepts this desktop's credential.", machine.name)
                         };
-                        this.refresh_connections(cx);
+                        this.ask_machines_again(cx);
                     }
                     Err(error) => this.connections.error = error,
                 }
@@ -656,10 +581,22 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// A new machine opens on what it allows, which starts as nothing.
+    fn connected(&mut self, machine: &Machine) -> String {
+        self.connections.open = Some(machine.id.clone());
+        format!(
+            "{} is connected. Choose below what Bots may do there. To open a project of its own, use + next to Projects.",
+            machine.name
+        )
+    }
+
     /// Opens one of the two ways to add a machine, with its first field ready.
     fn add_machine(&mut self, by_url: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.connections.busy || self.connections.revoking || self.ctx.remote.is_none() {
             return;
+        }
+        if self.paired(cx).is_empty() {
+            self.disclosures.entry(details::GUIDE).or_insert(true);
         }
         self.connections.adding = !by_url;
         self.connections.url = by_url;
@@ -676,13 +613,12 @@ impl SettingsView {
         let busy = self.connections.busy;
         let disabled = busy || self.ctx.remote.is_none() || self.connections.revoking;
         let mut page = Vec::new();
-        if !self.connections.error.is_empty() {
-            page.push(notice(
-                "remote-connection-error",
-                Tone::Bad,
-                self.connections.error.clone(),
-                None,
-            ));
+        let list_error = machines::get(cx).read(cx).error.clone();
+        let error = Some(self.connections.error.clone())
+            .filter(|error| !error.is_empty())
+            .or(list_error);
+        if let Some(error) = error {
+            page.push(notice("remote-connection-error", Tone::Bad, error, None));
         } else if !self.connections.notice.is_empty() {
             page.push(notice(
                 "remote-connection-notice",
@@ -692,8 +628,9 @@ impl SettingsView {
             ));
         }
         let mut rows: Vec<AnyElement> = Vec::new();
-        for machine in self.connections.machines.clone() {
-            rows.push(self.machine_row(machine, rows.is_empty(), disabled, cx));
+        let paired = self.paired(cx);
+        for one in &paired {
+            rows.push(self.machine_row(one, rows.is_empty(), disabled, cx));
         }
         if busy && self.connections.lease.is_some() {
             rows.push(self.connection_progress(cx));
@@ -703,17 +640,22 @@ impl SettingsView {
             rows.push(self.url_form(disabled, cx));
         }
         if rows.is_empty() {
-            rows.push(if self.connections.loaded || self.ctx.remote.is_none() {
-                empty(
-                    "globe",
-                    "No machines yet",
-                    Some("Run agents on a computer that stays on.".into()),
-                    None,
-                )
-                .into_any_element()
-            } else {
-                loading("Loading machines…")
-            });
+            rows.push(
+                if machines::get(cx).read(cx).loaded || self.ctx.remote.is_none() {
+                    empty(
+                        "desktop",
+                        "No machines yet",
+                        Some(
+                            "Add a Mac or Linux computer, and let agents and Bots work there."
+                                .into(),
+                        ),
+                        None,
+                    )
+                    .into_any_element()
+                } else {
+                    loading("Loading machines…")
+                },
+            );
         }
         let add = self.menu_button(
             "add-machine",
@@ -743,16 +685,18 @@ impl SettingsView {
             Some(add),
             rows,
         ));
+        page.push(self.machine_guide(cx));
         page
     }
 
     fn machine_row(
         &mut self,
-        machine: Machine,
+        one: &Paired,
         first: bool,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let machine = one.machine.clone();
         let id = machine.id.clone();
         let endpoint = machine
             .ssh
@@ -762,49 +706,105 @@ impl SettingsView {
                 None => ssh.target.clone(),
             })
             .unwrap_or_else(|| machine.endpoint.clone());
-        let update = self.connections.needs_update.contains(&id);
-        let health = self.connections.status.get(&id).cloned();
-        let (label, tint) = match health.as_deref() {
-            None => ("Checking…", content(0.5)),
-            Some(_) if update => ("Update needed", status_warn()),
-            Some("Connected") => ("Connected", status_ok()),
-            Some(text) if text.starts_with("Connected") => ("Needs setup", status_warn()),
-            Some(_) => ("Offline", status_fail()),
+        let update = one.host.as_ref().is_some_and(machines::Host::needs_update);
+        let (label, tint) = if machine.paused {
+            ("Disconnected", content(0.5))
+        } else if one.offline() {
+            ("Offline", status_fail())
+        } else if !one.online() {
+            ("Checking…", content(0.5))
+        } else if update {
+            ("Update needed", status_warn())
+        } else if one
+            .host
+            .as_ref()
+            .is_some_and(|host| host.providers.is_empty())
+        {
+            ("Needs an agent", status_warn())
+        } else {
+            ("Connected", status_ok())
         };
-        // "Connected" says it all; anything else explains itself.
-        let detail = match health {
-            Some(text) if text != "Connected" => format!("{endpoint} · {text}"),
-            _ => endpoint,
-        };
+        let detail = [
+            one.host.as_ref().map(|host| host.os.clone()),
+            one.host
+                .as_ref()
+                .filter(|host| !host.version.is_empty())
+                .map(|host| format!("Native Code {}", host.version)),
+            Some(endpoint),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
         let mut controls = vec![status_badge(label, tint, false)];
-        if machine.ssh.is_some() && update {
-            let id = id.clone();
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("update-host-{id}")),
-                    "Update",
-                    false,
-                    disabled,
-                )
-                .tooltip(super::super::widgets::tooltip(
-                    "Restarts the host and stops the agents running there.",
-                ))
-                .when(!disabled, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.begin_connection(Some(id.clone()), true, cx)
-                    }))
-                })
-                .into_any_element(),
-            );
+        let ssh = machine.ssh.is_some();
+        if ssh && update && one.online() {
+            controls.push(self.update_button(&id, disabled, cx));
         }
+        let open = self.connections.open.as_deref() == Some(id.as_str());
+        controls.push(
+            icon_action(
+                SharedString::from(format!("machine-details-{id}")),
+                if open {
+                    format!("Hide details of {}", machine.name)
+                } else {
+                    format!("Details of {}", machine.name)
+                },
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                28.,
+                14.,
+                0.55,
+                false,
+            )
+            .aria_expanded(open)
+            .debug_selector({
+                let environment = machine.environment_id.clone();
+                move || format!("machine-details-{environment}")
+            })
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    this.connections.open = (!open).then(|| id.clone());
+                    this.machines_moved(cx);
+                }
+            }))
+            .into_any_element(),
+        );
         let mut choices = Vec::new();
-        if machine.ssh.is_some() {
+        {
             let id = id.clone();
             choices.push(Choice::new(
                 format!("reconnect-{id}"),
-                "Reconnect",
-                "refresh",
-                move |this, _, cx| this.begin_connection(Some(id.clone()), false, cx),
+                if machine.paused {
+                    "Connect"
+                } else {
+                    "Reconnect"
+                },
+                "refresh-cw",
+                move |this, _, cx| this.reconnect(id.clone(), ssh, cx),
+            ));
+        }
+        if ssh {
+            let id = id.clone();
+            choices.push(Choice::new(
+                format!("update-host-again-{id}"),
+                "Update or repair",
+                "arrow-down-circle",
+                move |this, _, cx| this.begin_connection(Some(id.clone()), true, cx),
+            ));
+        }
+        if !machine.paused {
+            let id = id.clone();
+            choices.push(Choice::new(
+                format!("disconnect-machine-{id}"),
+                "Disconnect",
+                "logout-01",
+                move |this, _, cx| this.pause_machine(id.clone(), true, cx),
             ));
         }
         let removed = id.clone();
@@ -829,28 +829,87 @@ impl SettingsView {
             choices,
             cx,
         ));
+        let glyph = if one.host.as_ref().is_some_and(machines::Host::is_mac) {
+            "laptop"
+        } else {
+            "desktop"
+        };
         let row = self.row_with(
             None,
             first,
-            Some(mark(icon("globe", 17.).text_color(content(0.65))).into_any_element()),
+            Some(mark(icon(glyph, 17.).text_color(content(0.65))).into_any_element()),
             machine.name.clone(),
             Some(detail.into()),
             controls,
         );
         div()
             .child(row)
+            .when(open, |d| d.child(self.machine_details(one, disabled, cx)))
             .when(self.connections.removing.as_ref() == Some(&id), |d| {
                 d.child(self.remove_connection_confirmation(machine, cx))
             })
             .into_any_element()
     }
 
+    fn update_button(&self, id: &str, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = id.to_owned();
+        secondary_button(
+            SharedString::from(format!("update-host-{id}")),
+            "Update",
+            false,
+            disabled,
+        )
+        .tooltip(super::super::widgets::tooltip(
+            "Restarts the host and stops the agents running there.",
+        ))
+        .when(!disabled, |d| {
+            d.on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.begin_connection(Some(id.clone()), true, cx)
+                }),
+            )
+        })
+        .into_any_element()
+    }
+
+    /// Over SSH this opens the tunnel again and may ask for a password; a host
+    /// reached by URL only has to be asked again.
+    fn reconnect(&mut self, id: String, ssh: bool, cx: &mut Context<Self>) {
+        if ssh {
+            self.begin_connection(Some(id), false, cx);
+        } else {
+            self.pause_machine(id, false, cx);
+        }
+    }
+
+    fn pause_machine(&mut self, id: String, paused: bool, cx: &mut Context<Self>) {
+        let Some(remote) = self.ctx.remote.clone() else {
+            return;
+        };
+        self.connections.error.clear();
+        self.connections.notice.clear();
+        let work = cx
+            .background_executor()
+            .spawn(async move { remote.pause(&id, paused) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.connections.error = error;
+                }
+                this.ask_machines_again(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The end of a machine form, under the list it adds to.
-    fn machine_form(&self, fields: Vec<AnyElement>) -> AnyElement {
+    fn machine_form(&self, fields: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let paired = !machines::get(cx).read(cx).paired.is_empty();
         div()
-            .when(!self.connections.machines.is_empty(), |d| {
-                d.border_t_1().border_color(content(0.05))
-            })
+            .when(paired, |d| d.border_t_1().border_color(content(0.05)))
             .child(form(fields))
             .into_any_element()
     }
@@ -867,7 +926,7 @@ impl SettingsView {
             .font_weight(FontWeight::MEDIUM)
             .child("Connect over SSH")
             .child(help(
-                "Installs a small background host on that computer. Keep it signed in and awake.",
+                "Installs Native Code Host in ~/.native-code-host on that computer and starts it at every login. Nothing opens to the network: it is reached through SSH.",
             ));
         let fields = vec![
             title.into_any_element(),
@@ -883,6 +942,21 @@ impl SettingsView {
                 .child(
                     self.connection_field(PORT, "Port (optional)", disabled, cx)
                         .w(px(150.)),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .child(
+                    self.connection_field(KEY, "Private key (optional)", disabled, cx)
+                        .flex_1(),
+                )
+                .child(
+                    secondary_button("choose-ssh-key", "Choose…", false, disabled)
+                        .when(!disabled, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.choose_key(cx)))
+                        }),
                 )
                 .into_any_element(),
             form_actions(vec![
@@ -905,14 +979,49 @@ impl SettingsView {
                 .into_any_element(),
             ]),
         ];
-        self.machine_form(fields)
+        self.machine_form(fields, cx)
+    }
+
+    fn choose_key(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose private key".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = prompt.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Ok(Some(paths))) = picked
+                    && let Some(path) = paths.first()
+                    && let Some(input) = this.fields.get(KEY)
+                {
+                    let path = path.to_string_lossy().into_owned();
+                    input.update(cx, |input, cx| input.set_text(path, cx));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn url_form(&mut self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .font_weight(FontWeight::MEDIUM)
+            .child("Connect by URL")
+            .child(help(
+                "For a host you installed yourself and forward here. Run native-code-host pair there: its code works once, for 10 minutes.",
+            ));
         let fields = vec![
+            title.into_any_element(),
             self.connection_field(URL, "Host URL", disabled, cx)
                 .into_any_element(),
-            self.connection_field(TOKEN, "Device token", disabled, cx)
+            self.connection_field(TOKEN, "Pairing code or device token", disabled, cx)
                 .into_any_element(),
             form_actions(vec![
                 secondary_button("cancel-host-url", "Cancel", false, disabled)
@@ -930,7 +1039,7 @@ impl SettingsView {
                     .into_any_element(),
             ]),
         ];
-        self.machine_form(fields)
+        self.machine_form(fields, cx)
     }
 
     /// An SSH connection under way: what it is doing, and what it asks.
@@ -1000,7 +1109,7 @@ impl SettingsView {
         div()
             .relative()
             .child(self.connections.progress.probe())
-            .child(self.machine_form(fields))
+            .child(self.machine_form(fields, cx))
             .into_any_element()
     }
 
@@ -1013,7 +1122,7 @@ impl SettingsView {
         let disabled = self.connections.revoking;
         confirm(
             format!(
-                "Remove {}? Its sessions keep running there. Revoking also cancels this computer's access.",
+                "Remove {}? What runs there goes on, but its projects and Bots stop answering here. Revoking also ends this computer's access.",
                 machine.name
             ),
             vec![
@@ -1046,6 +1155,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::io::{BufRead, Read, Write};
 
     #[test]
@@ -1105,31 +1215,6 @@ mod tests {
             ["environment.describe", "devices.revokeSelf"]
         );
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn identity_change_never_reports_a_healthy_connection() {
-        assert_eq!(
-            describe_health(
-                "known-host",
-                &json!({"environmentId": "other-host", "providers": ["codex"], "capabilities": ["workspace.run", "git.worktreeCreate"]})
-            ),
-            Err("Host identity changed".into())
-        );
-    }
-
-    #[test]
-    fn health_checks_explorer_and_worktree_support_before_provider_installation() {
-        assert_eq!(
-            describe_health("host", &json!({"environmentId": "host", "providers": []})).unwrap(),
-            Health {
-                label: "Connected · host update needed for Explorer and Changes".into(),
-                needs_update: true
-            }
-        );
-        assert_eq!(describe_health("host", &json!({"environmentId": "host", "providers": [], "capabilities": ["workspace.run", "git.worktreeCreate"]})).unwrap(), Health {
-            label: "Connected · install a supported provider on the host".into(), needs_update: false
-        });
     }
 
     #[test]

@@ -32,6 +32,28 @@ impl Conversation {
             cx.notify();
         }
     }
+    /// The machine is there and nothing is left to settle with it.
+    pub(super) fn remote_ready(&self) -> bool {
+        !self.is_remote() || (self.remote_state.online && !self.remote_state.pending)
+    }
+    /// Whether a message sent during a turn can join it or wait behind it.
+    pub(super) fn remote_follow_ups(&self) -> bool {
+        self.remote_state.capabilities.contains("sessions.steer")
+    }
+    /// The last turn failed on the way, so its message is still waiting.
+    pub(crate) fn remote_waiting(&self) -> bool {
+        self.is_remote() && native_code_core::remote::unreachable(&self.status)
+    }
+    pub(crate) fn remote_offline(&self) -> bool {
+        self.is_remote() && !self.remote_state.online && self.remote_state.error.is_some()
+    }
+    /// What the clock does between turns; tests have none.
+    #[cfg(test)]
+    pub(crate) fn sync_remote_for_test(&mut self, cx: &mut Context<Self>) {
+        if self.is_remote() {
+            self.refresh_remote_snapshot(cx);
+        }
+    }
     pub(super) fn load_remote(&mut self, cx: &mut Context<Self>) {
         if self.remote_state.clock.is_none() && !cfg!(test) {
             self.remote_state.clock = Some(cx.spawn(async move |this, cx| {
@@ -72,17 +94,22 @@ impl Conversation {
         }
         let client = self.remote_state.client.clone();
         let work = cx.background_executor().spawn(async move {
-            let (mut remote, mut settings) = {
+            let (mut remote, mut settings, queue) = {
                 let store = locked(&store)?;
                 (
                     store
                         .remote_session(id)?
                         .ok_or("Remote session no longer exists")?,
                     store.agent_settings(id)?.unwrap_or_default(),
+                    initial.then(|| store.follow_ups(id)).transpose()?,
                 )
             };
             let client = client.ok_or("Remote connections are unavailable")?;
             let machine = remote.machine(&client)?;
+            crate::runtime::remote::settle(&client, &machine.id, &store, id)?;
+            remote = locked(&store)?
+                .remote_session(id)?
+                .ok_or("Remote session no longer exists")?;
             let descriptor = if initial {
                 Some(client.request(&machine.id, "environment.describe", json!({}))?)
             } else {
@@ -128,23 +155,28 @@ impl Conversation {
             } else {
                 None
             };
-            Ok::<_, String>((remote, settings, snapshot, history, descriptor))
+            Ok::<_, String>((remote, settings, snapshot, history, descriptor, queue))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.remote_state.refreshing = false;
                 this.loading = false;
+                // A turn that started meanwhile knows better.
+                if this.busy || this.stopping {
+                    return;
+                }
                 match result {
-                    Ok((remote, settings, snapshot, history, descriptor)) => {
+                    Ok((remote, settings, snapshot, history, descriptor, queue)) => {
                         this.remote_state.online = true;
                         this.remote_state.error = remote
                             .rejected
                             .as_ref()
                             .and_then(|rejected| rejected["error"].as_str().map(str::to_owned));
+                        let pending = crate::runtime::remote::awaits_retry(&remote);
                         this.remote_state.rejected = remote.rejected;
-                        this.remote_state.pending = !remote.outbox.is_empty()
-                            || this.remote_state.legacy_recovery_error().is_some();
+                        this.remote_state.pending =
+                            pending || this.remote_state.legacy_recovery_error().is_some();
                         this.summary = remote.summary;
                         if let Some(descriptor) = descriptor {
                             this.remote_state.capabilities = descriptor["capabilities"]
@@ -157,8 +189,27 @@ impl Conversation {
                         if settings.revision > this.settings.revision
                             || (initial && settings.revision >= this.settings.revision)
                         {
-                            this.settings = settings;
+                            let bot = this.settings.bot.take();
+                            let environment = std::mem::take(&mut this.settings.environment);
+                            this.settings = Settings {
+                                bot,
+                                environment,
+                                ..settings
+                            };
                             this.model = this.settings.model.clone();
+                        }
+                        if let Some(queue) = queue
+                            && this.settings.bot.is_none()
+                            && this.follow_ups.state.messages.is_empty()
+                        {
+                            this.follow_ups.persisted = queue.revision;
+                            this.follow_ups.state = queue;
+                        }
+                        if let Some(snapshot) = &snapshot {
+                            for id in crate::runtime::remote::user_messages(snapshot) {
+                                this.bot_accepted(std::iter::once(id), cx);
+                                this.follow_up_delivered(id, cx);
+                            }
                         }
                         if let Some((history, turns)) = history {
                             this.settings.turns = turns.clone();
@@ -201,6 +252,7 @@ impl Conversation {
                             this.launch_prompt(String::new(), cx);
                         } else {
                             this.run_history_actions(cx);
+                            this.pump_follow_ups(cx);
                         }
                     }
                     Err(error) => this.remote_connection_error(&error, cx),
@@ -234,7 +286,12 @@ impl Conversation {
             Some(self.remote_state.legacy_recovery_error().unwrap_or(
                 "A remote command needs confirmation. Choose Retry before sending another message.",
             ))
-        } else if self.busy || self.stopping {
+        } else if self.stopping
+            || (self.busy
+                && (!self.remote_follow_ups()
+                    || self.draft_active(cx)
+                    || self.input.read(cx).content.trim() == "/compact"))
+        {
             Some("Wait for this remote turn to finish before sending another message.")
         } else {
             None
@@ -338,6 +395,57 @@ impl Conversation {
             || (self.remote_state.error.is_none() && !self.remote_state.pending)
         {
             return None;
+        }
+        if let Some(machine) = self
+            .settings
+            .bot
+            .as_ref()
+            .and_then(|context| context.bot.machine.as_ref())
+        {
+            let message = if self.remote_offline() {
+                format!(
+                    "{} is offline. Messages wait here and are sent when it is back.",
+                    machine.name
+                )
+            } else {
+                self.remote_state.error.clone()?
+            };
+            return Some(
+                div()
+                    .id("bot-machine-offline")
+                    .debug_selector(|| "bot-machine-offline".into())
+                    .role(Role::Status)
+                    .mx_2()
+                    .my_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(content(0.04))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("alert-circle", 13.).text_color(status_warn()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .child(message),
+                    )
+                    .child(
+                        crate::settings::widgets::secondary_button(
+                            "bot-machine-retry",
+                            "Try now",
+                            false,
+                            self.remote_state.refreshing,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_remote_snapshot(cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
         }
         let legacy = self.remote_state.legacy_recovery_error();
         Some(div().mx_2().my_2().p_3().rounded_lg().bg(content(0.04)).flex().items_center().gap_2()

@@ -57,8 +57,7 @@ impl ProjectChanges {
     }
     fn projects(&self, bot: &Bot) -> Vec<Project> {
         let saved = self.summaries.get(&bot.id).map(|s| &s.projects);
-        bot.projects
-            .iter()
+        local_projects(bot)
             .map(|path| {
                 saved
                     .and_then(|p| p.iter().find(|p| &p.path == path))
@@ -76,6 +75,14 @@ impl ProjectChanges {
     fn selected_root(&self, bot: &Bot, projects: &[Project]) -> Option<String> {
         selected_root(self.selected.get(&bot.id).map(String::as_str), projects)
     }
+}
+
+/// Checkpoints and file watching are this computer's; a session on a machine
+/// shows its own changes.
+fn local_projects(bot: &Bot) -> impl Iterator<Item = &String> {
+    bot.projects
+        .iter()
+        .filter(|path| !super::machine::is_remote(path))
 }
 
 fn selected_root(selected: Option<&str>, projects: &[Project]) -> Option<String> {
@@ -223,9 +230,9 @@ impl Bots {
                         .unwrap_or(&v.summary.cwd)
                         .clone()
                 })
-                .unwrap_or_else(|| bot.projects.first().cloned().unwrap_or_default()),
+                .unwrap_or_else(|| local_projects(bot).next().cloned().unwrap_or_default()),
             updated: chat.as_ref().map_or(0, |v| v.summary.updated_at),
-            projects: bot.projects.clone(),
+            projects: local_projects(bot).cloned().collect(),
         };
         let summary = self
             .project_changes

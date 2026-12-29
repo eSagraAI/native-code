@@ -30,7 +30,13 @@ struct HeartbeatCandidate {
 /// The user's inbox across the Bot's projects. Fetched without holding the
 /// database: providers are network calls.
 fn fetch_inbox(store: &Database, bot: &Bot) -> Vec<native_code_core::inbox::Item> {
-    let Some(cwd) = bot.projects.first() else {
+    let projects: Vec<std::path::PathBuf> = bot
+        .projects
+        .iter()
+        .filter(|path| !machine::is_remote(path))
+        .map(Into::into)
+        .collect();
+    let Some(cwd) = projects.first().cloned() else {
         return Vec::new();
     };
     let Some((data_dir, state)) = locked(store).ok().and_then(|db| {
@@ -41,11 +47,7 @@ fn fetch_inbox(store: &Database, bot: &Bot) -> Vec<native_code_core::inbox::Item
     }) else {
         return Vec::new();
     };
-    let service = native_code_core::inbox::Service {
-        data_dir,
-        cwd: cwd.into(),
-    };
-    let projects: Vec<std::path::PathBuf> = bot.projects.iter().map(Into::into).collect();
+    let service = native_code_core::inbox::Service { data_dir, cwd };
     service.list(&projects, &state).items
 }
 /// Runs on a worker. Advances the cursor whenever a heartbeat is due, even when
@@ -64,7 +66,7 @@ fn prepare_heartbeat(
         heartbeat::update(root, &bot.id, |s| s.last_run_at = now)?;
         return Ok(None);
     }
-    let (rows, sessions, notes) = {
+    let (chat, idle, notes) = {
         let db = locked(store)?;
         let chat = bot
             .session_id
@@ -81,18 +83,12 @@ fn prepare_heartbeat(
         if !heartbeat::due(bot.heartbeat_minutes, &state, activity, now) {
             return Ok(None);
         }
-        let rows = chat
-            .map(|s| db.load(s.id))
-            .transpose()?
-            .map(|t| t.rows)
-            .unwrap_or_default();
         if activity > state.last_run_at {
             heartbeat::update(root, &bot.id, |s| s.quiet_streak = 0)?;
         }
         let all = db.sessions()?;
         let since = state.last_run_at;
-        let mut sessions = Vec::new();
-        for s in heartbeat::idle_sessions(
+        let idle: Vec<_> = heartbeat::idle_sessions(
             &all,
             &bot.projects,
             |id| beat.skip.contains(&id),
@@ -100,20 +96,28 @@ fn prepare_heartbeat(
             now,
         )
         .into_iter()
+        .filter(|session| bot.reaches(&session.cwd))
         .take(5)
-        {
-            let (user, agent) = heartbeat::last_exchange(&db.load(s.id)?.rows);
-            sessions.push(heartbeat::SessionLead {
-                id: s.id,
-                title: s.title.clone(),
-                idle_ms: now.saturating_sub(s.updated_at),
-                user,
-                agent,
-            });
-        }
+        .cloned()
+        .collect();
         let notes = heartbeat::changed_notes(&db.list_notes()?, &bot.projects, since, now);
-        (rows, sessions, notes)
+        (chat, idle, notes)
     };
+    let rows = chat
+        .map(|chat| machine::rows(store, chat.id))
+        .transpose()?
+        .unwrap_or_default();
+    let mut sessions = Vec::new();
+    for session in idle {
+        let (user, agent) = heartbeat::last_exchange(&machine::rows(store, session.id)?);
+        sessions.push(heartbeat::SessionLead {
+            idle_ms: now.saturating_sub(session.updated_at),
+            id: session.id,
+            title: session.title,
+            user,
+            agent,
+        });
+    }
     let since = state.last_run_at;
     heartbeat::update(root, &bot.id, |s| s.last_run_at = now)?;
     let inbox = heartbeat::changed_inbox(&inbox(store, bot), &bot.projects, since, now);
@@ -1550,9 +1554,7 @@ impl Bots {
         let store = self.store.clone();
         cx.background_executor()
             .spawn(async move {
-                if let Ok(mut db) = locked(&store) {
-                    let _ = db.delete(session);
-                }
+                let _ = machine::delete(&store, session);
             })
             .detach();
     }
@@ -1633,6 +1635,13 @@ impl Bots {
             .map(|(id, _)| id.clone())
             .collect();
         let budget_blocked = self.blocked_bot_ids();
+        let away: HashSet<String> = self
+            .roster
+            .bots
+            .iter()
+            .filter(|bot| !self.machine_ready(bot, cx))
+            .map(|bot| bot.id.clone())
+            .collect();
         let ids: Vec<String> = self
             .roster
             .bots
@@ -1641,10 +1650,12 @@ impl Bots {
             .filter(|m| !busy.contains(&m.id))
             .filter(|m| !limited.contains(&m.id))
             .filter(|m| !budget_blocked.contains(&m.id))
+            .filter(|m| !away.contains(&m.id))
             .map(|m| m.id.clone())
             .collect();
         let all_ids: Vec<String> = self.roster.bots.iter().map(|m| m.id.clone()).collect();
-        let beats = self.heartbeat_candidates(cx);
+        let mut beats = self.heartbeat_candidates(cx);
+        beats.retain(|beat| !away.contains(&beat.bot.id));
         let proactive = if self.proactivity.enabled
             && self.proactivity.topics.any()
             && self.proactivity.notices.is_open_at(now)
@@ -1668,6 +1679,7 @@ impl Bots {
                     && !busy.contains(&bot.id)
                     && !limited.contains(&bot.id)
                     && !budget_blocked.contains(&bot.id)
+                    && !away.contains(&bot.id)
                     && !self.running.values().any(|run| run.bot == bot.id)
                     && !self.bot_busy(&bot.id, cx)
                     && !self.inflight.keys().any(|key| split_key(key).0 == bot.id)
@@ -1860,6 +1872,7 @@ impl Bots {
         let target = id.to_string();
         let workspace = bot::workspace(&self.root, &bot.id);
         let work = cx.background_executor().spawn(async move {
+            let home = machine::open_home(&store, &bot)?;
             let db = locked(&store)?;
             let (provider, mut inherited) = match live {
                 Some(live) => live,
@@ -1878,20 +1891,36 @@ impl Bots {
                     saved.unwrap_or_else(|| ("codex".into(), Settings::default()))
                 }
             };
-            let cwd = workspace.to_string_lossy().into_owned();
-            std::fs::create_dir_all(&workspace)
-                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+            let cwd = match &home {
+                Some(home) => {
+                    home.provider(Kind::parse(&provider))
+                        .ok()
+                        .filter(|kind| kind.id() == provider)
+                        .ok_or_else(|| {
+                            format!("{provider} is not installed on this Bot's machine")
+                        })?;
+                    home.project.key.clone()
+                }
+                None => {
+                    std::fs::create_dir_all(&workspace)
+                        .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+                    workspace.to_string_lossy().into_owned()
+                }
+            };
             let mut s = db.create(&provider, &cwd)?;
             s.title = format!("{} · {}", bot.label(), name);
             db.title(s.id, &s.title)?;
             drop(db);
             if triage && inherited.usage_limit.is_none() {
                 // The catalog is cached for a few minutes; a miss keeps the Bot's model.
-                let models = Kind::parse(&provider)
-                    .and_then(|kind| {
+                let models = if home.is_some() {
+                    native_code_core::catalog::remote_models(&cwd, &provider).ok()
+                } else {
+                    Kind::parse(&provider).and_then(|kind| {
                         native_code_core::catalog::models_for(kind, &inherited.account).ok()
                     })
-                    .unwrap_or_default();
+                }
+                .unwrap_or_default();
                 if let Some((model, effort)) =
                     heartbeat::model(&provider, inherited.model.as_deref(), &models)
                 {
@@ -1901,6 +1930,11 @@ impl Bots {
                     inherited.fast = false;
                     inherited.service_tier = None;
                 }
+            }
+            if home.is_some() {
+                // Its conversation there opens with the settings kept here.
+                inherited = machine::settings_there(inherited, true);
+                locked(&store)?.configure_agent(s.id, &provider, &inherited)?;
             }
             Ok::<_, String>((s, bot, inherited))
         });
@@ -1914,6 +1948,7 @@ impl Bots {
                     }
                     Ok((summary, bot, mut settings)) => {
                         let session = summary.id;
+                        let away = machine::is_remote(&summary.cwd);
                         let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
                         let root = this.root.clone();
                         let env = this
@@ -1948,6 +1983,7 @@ impl Bots {
                                 waiting_since: None,
                                 cards: Vec::new(),
                                 mailbox: Vec::new(),
+                                opening: None,
                             },
                         );
                         this.active_run = Some(session);
@@ -1971,7 +2007,13 @@ impl Bots {
                             delivery: native_code_core::delivery::DeliveryStatus::Queued,
                             telegram: None,
                         };
-                        view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
+                        let sent = view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
+                        if !sent
+                            && away
+                            && let Some(run) = this.running.get_mut(&session)
+                        {
+                            run.opening = Some(message);
+                        }
                     }
                 }
                 this.changed(cx);
@@ -1985,6 +2027,18 @@ impl Bots {
             return;
         };
         if run.view.read(cx).busy {
+            self.changed(cx);
+            return;
+        }
+        // Its conversation on a machine opens before it takes the message.
+        if let Some(message) = run.opening.clone().filter(|_| run.failure.is_none()) {
+            let sent = run
+                .view
+                .clone()
+                .update(cx, |view, cx| view.bot_dispatch(&message, cx));
+            if sent && let Some(run) = self.running.get_mut(&session) {
+                run.opening = None;
+            }
             self.changed(cx);
             return;
         }

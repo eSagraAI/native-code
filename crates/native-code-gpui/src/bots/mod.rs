@@ -15,6 +15,7 @@ mod filters;
 mod floating;
 mod host;
 mod html;
+mod machine;
 mod memory_ui;
 mod mobile;
 mod needs_you;
@@ -103,6 +104,8 @@ struct RunningHabit {
     waiting_since: Option<u64>,
     cards: Vec<serde_json::Value>,
     mailbox: Vec<String>,
+    /// Its task, until the conversation is open and takes it.
+    opening: Option<Message>,
 }
 pub(crate) struct Bots {
     #[cfg(all(target_os = "macos", not(test)))]
@@ -676,6 +679,7 @@ impl Bots {
         let desktops = crate::desktop_view::get(cx);
         this.observations
             .push(cx.observe(&desktops, |_, _, cx| cx.notify()));
+        this.follow_machines(cx);
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
                 while let Ok(call) = rx.recv().await {
@@ -1292,13 +1296,18 @@ impl Bots {
             return;
         }
         let workspace = bot::workspace(&self.root, &bot.id);
-        let workspace_path = workspace.to_string_lossy().into_owned();
+        let environment = bot.environment().map(str::to_owned);
         let store = self.store.clone();
         let prefs = self.prefs.clone();
         let id = key.to_string();
         let (bot_id, thread) = (bot_id.to_string(), thread.to_string());
         let target = thread.clone();
         let work = cx.background_executor().spawn(async move {
+            // Another machine is asked before taking the store.
+            let home = match bot.thread_session(&target) {
+                Some(_) => None,
+                None => machine::open_home(&store, &bot)?,
+            };
             let db = locked(&store)?;
             if let Some(missing) = bot.thread_unavailable(&target) {
                 return Err(format!("This Bot's saved conversation ({missing}) is unavailable. Its identity and history have been preserved."));
@@ -1318,15 +1327,35 @@ impl Bots {
                     })
                     .map(|q| q.id.clone())
                     .collect::<Vec<_>>();
-                return Ok::<_, String>((summary, None, delivered));
+                if let Some(handoff) = bot.handed_over(&target) {
+                    machine::hand_over(&db, summary.id, handoff.clone())?;
+                }
+                return Ok::<_, String>((summary, None, delivered, None));
             }
             // A new Bot chat starts in the Bot's own persistent workspace,
             // created on demand (existing chats keep their saved cwd).
-            std::fs::create_dir_all(&workspace)
-                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
-            // A new thread talks like the Bot's main chat: same harness,
-            // model and, above all, access.
-            let main = match bot.session_id.filter(|_| target != MAIN_THREAD) {
+            let cwd = match &home {
+                Some(home) => home.project.key.clone(),
+                None => {
+                    std::fs::create_dir_all(&workspace)
+                        .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+                    workspace.to_string_lossy().into_owned()
+                }
+            };
+            // A new thread talks like the Bot's main chat, here or where it
+            // ran before: same harness, model and, above all, access.
+            let model = bot
+                .session_id
+                .filter(|_| target != MAIN_THREAD)
+                .or_else(|| {
+                    [target.as_str(), MAIN_THREAD].into_iter().find_map(|thread| {
+                        bot.parked
+                            .iter()
+                            .rfind(|chat| chat.thread == thread)
+                            .map(|chat| chat.session_id)
+                    })
+                });
+            let main = match model {
                 Some(session) => db.bot_session(session)?.map(|summary| {
                     Ok::<_, String>((summary.provider, db.agent_settings(session)?))
                 }),
@@ -1336,12 +1365,20 @@ impl Bots {
             let provider = main
                 .as_ref()
                 .and_then(|(provider, _)| Kind::parse(provider))
-                .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
-                .unwrap_or(Kind::Codex);
-            let mut summary = db.create(provider.id(), &workspace_path)?;
+                .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse));
+            let same_provider = main
+                .as_ref()
+                .is_some_and(|(main, _)| provider.is_some_and(|kind| kind.id() == main));
+            let provider = match &home {
+                Some(home) => home.provider(provider)?,
+                None => provider.unwrap_or(Kind::Codex),
+            };
+            let same_provider = same_provider
+                && main.as_ref().is_some_and(|(main, _)| main == provider.id());
+            let mut summary = db.create(provider.id(), &cwd)?;
             summary.title = threads::session_title(&bot, &target);
             db.title(summary.id, &summary.title)?;
-            let settings = match main.and_then(|(_, settings)| settings) {
+            let mut settings = match main.and_then(|(_, settings)| settings) {
                 Some(main) => Settings {
                     account: main.account,
                     fallback: main.fallback,
@@ -1362,19 +1399,40 @@ impl Bots {
                 // chats get this; existing Bots keep their effort.
                 None => Settings {
                     access: AccessMode::Auto,
-                    model: prefs.default_models.get(provider.id()).cloned(),
+                    model: prefs
+                        .default_models
+                        .get(provider.id())
+                        .filter(|_| home.is_none())
+                        .cloned(),
                     effort: Some("low".into()),
                     ..Default::default()
                 },
             };
+            if home.is_some() {
+                settings = machine::settings_there(settings, same_provider);
+            }
+            settings.handoff = bot.handed_over(&target).cloned();
             db.configure_agent(summary.id, provider.id(), &settings)?;
-            Ok((summary, Some(settings), Vec::new()))
+            Ok((
+                summary,
+                Some(settings),
+                Vec::new(),
+                home.map(|home| home.project.key),
+            ))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_chats.remove(&id);
-                let (summary, settings, delivered) = match result {
+                // It moved to another computer while this chat was opening.
+                if this
+                    .roster
+                    .get(&bot_id)
+                    .is_none_or(|bot| bot.environment() != environment.as_deref())
+                {
+                    return;
+                }
+                let (summary, settings, delivered, home) = match result {
                     Ok(value) => value,
                     Err(e) => {
                         this.error = Some(e);
@@ -1393,6 +1451,10 @@ impl Bots {
                     return;
                 }
                 bot.set_thread_session(&thread, Some(summary.id));
+                bot.take_over(&thread);
+                if let (Some(home), Some(machine)) = (home, bot.machine.as_mut()) {
+                    machine.workspace = Some(home);
+                }
                 bot.outbox.retain(|q| !delivered.contains(&q.id));
                 for queued in &mut bot.outbox {
                     if queued.error.is_none()
@@ -2288,7 +2350,12 @@ impl Bots {
                         cx.emit(TelegramOutbound(outbound));
                     }
                 }
-                if !ok && !status.starts_with("Stopped") {
+                let waiting = self.chats[id].read(cx).remote_waiting()
+                    && self
+                        .roster
+                        .get(bot)
+                        .is_some_and(|bot| bot.outbox.iter().any(|m| m.id == sent.id));
+                if !ok && !waiting && !status.starts_with("Stopped") {
                     if let Some(bot) = self.roster.get_mut(bot) {
                         if let Some(queued) = bot.outbox.iter_mut().find(|m| m.id == sent.id) {
                             queued.error = Some(status);
@@ -2480,7 +2547,13 @@ impl Bots {
     fn chat_pending(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let id = bot.selected_key();
         let loading = self.loading_chats.contains(&id);
-        let error = self.error.clone();
+        let problem = self.machine_problem(bot, cx);
+        let selector = if problem.is_some() {
+            "bot-chat-machine-problem"
+        } else {
+            "bot-chat-pending"
+        };
+        let error = problem.or(self.error.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -2512,6 +2585,7 @@ impl Bots {
             .when(!loading, |d| {
                 let mut d = d.child(
                     div()
+                        .debug_selector(move || selector.into())
                         .max_w(px(384.))
                         .text_center()
                         .text_size(px(13.))
@@ -2986,7 +3060,7 @@ impl Bots {
                                         ),
                                 )
                             })
-                            .children(self.workplace_mark(bot, cx)),
+                            .children(self.computer_mark(bot, cx)),
                     ),
             )
             .child(
@@ -3513,7 +3587,7 @@ impl Bots {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(bot.label()),
                 )
-                .children(self.workplace_mark(bot, cx))
+                .children(self.computer_mark(bot, cx))
             })
             .when(unread > 0 && !compact, |d| {
                 d.child(
@@ -3773,7 +3847,7 @@ impl Bots {
                                         ),
                                 )
                             })
-                            .children(self.workplace_mark(bot, cx)),
+                            .children(self.computer_mark(bot, cx)),
                     )
                     .child(
                         div()

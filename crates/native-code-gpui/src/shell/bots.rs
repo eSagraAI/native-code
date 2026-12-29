@@ -19,6 +19,7 @@ impl Shell {
         &mut self,
         summary: Session,
         settings: Settings,
+        prompt: String,
         draft: bool,
         cx: &mut Context<Self>,
     ) {
@@ -27,7 +28,13 @@ impl Shell {
         self.session_worktrees
             .insert(id, settings.worktree_cwd.clone());
         self.add_loaded(summary, cx);
-        self.sessions[&id].update(cx, |view, cx| view.install_app_launch(settings, !draft, cx));
+        self.sessions[&id].update(cx, |view, cx| {
+            if view.summary.cwd.starts_with("remote://") {
+                view.install_remote_launch(settings, prompt, !draft, cx);
+            } else {
+                view.install_app_launch(settings, !draft, cx);
+            }
+        });
         self.invalidate_chrome(cx);
     }
     pub(crate) fn close_bot_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
