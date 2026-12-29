@@ -9,7 +9,7 @@ impl Marketplace {
         self.tab = MarketplaceTab::Apps;
         self.detail = Some(MarketplaceDetail::App(id));
         self.connectors.open_menu = None;
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
         cx.notify();
     }
 

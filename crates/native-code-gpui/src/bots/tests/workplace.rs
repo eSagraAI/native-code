@@ -106,6 +106,32 @@ fn every_place_is_a_tile_and_the_choice_persists(cx: &mut TestAppContext) {
     ] {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
+    // Places lay out four per flex row: equal widths, the fifth starts the
+    // next row under the first column.
+    let automatic = visual.debug_bounds("bot-place-automatic").unwrap();
+    let mut first_row = Vec::new();
+    for selector in [
+        "bot-place-automatic",
+        "bot-place-private",
+        "bot-place-shared",
+        "bot-place-host",
+    ] {
+        let bounds = visual.debug_bounds(selector).unwrap();
+        assert_eq!(bounds.top(), automatic.top(), "{selector} top");
+        assert!(
+            (bounds.size.width - automatic.size.width).abs() <= px(1.),
+            "{selector} width {} vs {}",
+            bounds.size.width,
+            automatic.size.width
+        );
+        first_row.push(bounds);
+    }
+    for pair in first_row.windows(2) {
+        assert!(pair[1].left() > pair[0].left());
+    }
+    let sandbox = visual.debug_bounds("bot-place-sandbox").unwrap();
+    assert!(sandbox.top() > automatic.top());
+    assert_eq!(sandbox.left(), automatic.left());
     assert!(
         visual.debug_bounds("bot-place-default").is_none(),
         "nothing to undo while it inherits"

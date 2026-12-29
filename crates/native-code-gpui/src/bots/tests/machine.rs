@@ -254,6 +254,27 @@ fn runs_on_shows_each_machine_and_says_why_one_cannot_be_used(cx: &mut TestAppCo
     for tile in ["bot-runs-here", "bot-runs-on-mac", "bot-runs-on-nas"] {
         assert!(visual.debug_bounds(tile).is_some(), "{tile}");
     }
+    let here = visual.debug_bounds("bot-runs-here").unwrap();
+    let mac = visual.debug_bounds("bot-runs-on-mac").unwrap();
+    let nas = visual.debug_bounds("bot-runs-on-nas").unwrap();
+    assert_eq!(here.top(), mac.top());
+    assert_eq!(mac.top(), nas.top());
+    assert!(mac.left() > here.left());
+    assert!(nas.left() > mac.left());
+    assert!(
+        (here.size.width - mac.size.width).abs() <= px(1.),
+        "here {} mac {} nas {}",
+        here.size.width,
+        mac.size.width,
+        nas.size.width
+    );
+    assert!(
+        (mac.size.width - nas.size.width).abs() <= px(1.),
+        "here {} mac {} nas {}",
+        here.size.width,
+        mac.size.width,
+        nas.size.width
+    );
     assert!(visual.debug_bounds("bot-machine-problem").is_none());
     assert!(visual.debug_bounds("bot-workplace").is_some());
 

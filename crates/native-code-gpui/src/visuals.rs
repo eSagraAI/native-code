@@ -370,25 +370,30 @@ impl VisualView {
                         .border_1()
                         .border_color(content(0.08));
                 }
-                if let Node::Grid { columns, .. } = node {
-                    let responsive =
-                        ((*columns).min((self.width.get() / 180.).floor().max(1.) as usize)).max(1);
-                    layout = layout.grid().grid_cols(responsive as u16);
-                } else if matches!(node, Node::Row { .. }) {
-                    layout = layout.flex().flex_wrap().items_start();
-                } else {
-                    layout = layout.flex().flex_col();
-                }
+                let mut cells = Vec::with_capacity(children.len());
                 for (i, child) in children.iter().enumerate() {
                     let element = self.node(child, format!("{key}/{i}"), cx);
-                    layout = layout.child(
+                    cells.push(
                         div()
                             .min_w_0()
                             .when(matches!(node, Node::Row { .. }), |d| {
                                 d.flex_1().min_w(px(120.))
                             })
-                            .child(element),
+                            .child(element)
+                            .into_any_element(),
                     );
+                }
+                if let Node::Grid { columns, .. } = node {
+                    let responsive =
+                        ((*columns).min((self.width.get() / 180.).floor().max(1.) as usize)).max(1);
+                    layout = layout
+                        .flex()
+                        .flex_col()
+                        .children(crate::primitives::grid_rows(cells, responsive, px(*gap)));
+                } else if matches!(node, Node::Row { .. }) {
+                    layout = layout.flex().flex_wrap().items_start().children(cells);
+                } else {
+                    layout = layout.flex().flex_col().children(cells);
                 }
                 layout.into_any_element()
             }

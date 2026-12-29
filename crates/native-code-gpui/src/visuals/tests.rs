@@ -20,6 +20,40 @@ fn first_text(node: &Option<Node>) -> &str {
 }
 
 #[gpui::test]
+fn grid_columns_lay_out_in_equal_flex_cells(cx: &mut TestAppContext) {
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                VisualView::new(
+                    document(
+                        r#"
+        return () => visual.grid([
+            visual.button('A', () => {}),
+            visual.button('B', () => {}),
+            visual.button('C', () => {}),
+        ], {columns: 2, gap: 8});
+    "#,
+                    ),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let a = visual.debug_bounds("visual-button-root/0").unwrap();
+    let b = visual.debug_bounds("visual-button-root/1").unwrap();
+    let c = visual.debug_bounds("visual-button-root/2").unwrap();
+    assert_eq!(a.top(), b.top());
+    assert!(b.left() > a.left());
+    assert!((a.size.width - b.size.width).abs() < px(0.5));
+    assert!(c.top() > a.top());
+    assert_eq!(c.left(), a.left());
+    assert!((c.size.width - a.size.width).abs() < px(0.5));
+}
+
+#[gpui::test]
 fn native_button_preserves_state_across_frames(cx: &mut TestAppContext) {
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {

@@ -939,7 +939,16 @@ fn appearance_advanced_hides_color_and_theme_file_controls(cx: &mut TestAppConte
     let window = tall_window(Section::Appearance, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("settings-theme-dark").is_some());
+    let dark = visual.debug_bounds("settings-theme-dark").unwrap();
+    let light = visual.debug_bounds("settings-theme-light").unwrap();
+    assert_eq!(dark.top(), light.top());
+    assert!(light.left() > dark.left());
+    assert!(
+        (dark.size.width - light.size.width).abs() <= px(1.),
+        "dark {} light {}",
+        dark.size.width,
+        light.size.width
+    );
     assert!(
         visual
             .debug_bounds("settings-select-workspace-theme")

@@ -11,8 +11,8 @@ use crate::{
     tokens::{radius, space},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, Role, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use std::{f32::consts::TAU, time::Duration};
 

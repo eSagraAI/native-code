@@ -171,7 +171,7 @@ impl Marketplace {
         self.detail = Some(MarketplaceDetail::Skill(id.clone()));
         self.connectors.open_menu = None;
         self.skills.confirm_uninstall = None;
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
         let Some(skill) = self
             .skills
             .items
@@ -615,6 +615,7 @@ impl Marketplace {
     }
 
     fn skill_card(&mut self, skill: &CatalogSkill, cx: &mut Context<Self>) -> AnyElement {
+        self.cards_built += 1;
         let id = skill.id.clone();
         let name = skill.name.clone();
         let enabled = skill.enabled;
@@ -1928,7 +1929,17 @@ impl Marketplace {
             .into_any_element()
     }
 
-    pub(crate) fn skills_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn push_skills_rows(&mut self, rows: &mut Vec<MarketRow>) {
+        let detail = matches!(
+            &self.detail,
+            Some(MarketplaceDetail::Skill(id))
+                if self.skills.items.iter().any(|skill| &skill.id == id)
+        );
+        if detail {
+            rows.push(MarketRow::SkillsDetail);
+            return;
+        }
+        rows.push(MarketRow::SkillsTop);
         let initial_loading =
             self.skills.loading && !self.skills.loaded && self.skills.items.is_empty();
         let busy = self.skills.busy.is_some();
@@ -1940,21 +1951,6 @@ impl Marketplace {
         let filtered_count = derived.filtered_count;
         let visible_filtered_count = derived.visible_filtered_count;
         let counts = &derived.counts;
-        let sections = &derived.sections;
-        let remaining = derived.remaining;
-
-        let detail_skill = match &self.detail {
-            Some(MarketplaceDetail::Skill(id)) => self
-                .skills
-                .items
-                .iter()
-                .find(|skill| &skill.id == id)
-                .cloned(),
-            _ => None,
-        };
-
-        let mut section: Vec<AnyElement> = Vec::new();
-        // Header row: summary + install/settings actions.
         let summary = if self.skills.loaded {
             format!(
                 "{installed} installed · {} discovered",
@@ -2004,6 +2000,359 @@ impl Marketplace {
         let settings = activate_on_key(settings, cx, |this, cx| {
             this.connectors_open_section(Section::Skills, cx)
         });
+        let mut top: Vec<AnyElement> = Vec::new();
+        if let Some(banner) = self.skill_notice_banner() {
+            top.push(banner);
+        }
+        if let Some(banner) = self.skill_busy_banner() {
+            top.push(banner);
+        }
+        if let Some(banner) = self.skill_error_banner(cx) {
+            top.push(banner);
+        }
+        if let Some(panel) = self.skill_import_panel(cx) {
+            top.push(panel);
+        }
+        let toolbar = div()
+            .debug_selector(|| "marketplace-skills-toolbar".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .pb_1()
+            .child(self.skill_search_bar(cx))
+            .child(self.skill_sort_button(cx))
+            .child(install_folder)
+            .child(install_file)
+            .child(settings)
+            .into_any_element();
+        top.push(toolbar);
+        if !initial_loading {
+            if self.skills.loading && !self.skills.items.is_empty() {
+                top.push(
+                    div()
+                        .id("marketplace-skills-refreshing")
+                        .debug_selector(|| "marketplace-skills-refreshing".into())
+                        .role(gpui::Role::Status)
+                        .pb_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(content(0.66))
+                        .child(spinner_icon(
+                            "marketplace-skills-refresh-spin",
+                            content(0.64),
+                            13.,
+                        ))
+                        .child("Refreshing skills…")
+                        .into_any_element(),
+                );
+            }
+            let show_chips = !counts.is_empty()
+                && (!has_query
+                    || counts
+                        .iter()
+                        .filter(|(id, _, count)| *id != "all" && *count > 0)
+                        .count()
+                        > 1);
+            let mut meta_row: Vec<AnyElement> = vec![
+                div()
+                    .debug_selector(|| "marketplace-skills-count".into())
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.66))
+                    .child(summary)
+                    .into_any_element(),
+            ];
+            if show_chips {
+                for &(id, label, count) in counts.iter() {
+                    if count == 0 {
+                        continue;
+                    }
+                    let selected = active_category == id;
+                    let chip = div()
+                        .id(SharedString::from(format!("skills-chip-{id}")))
+                        .debug_selector(move || format!("marketplace-skills-category-{id}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Filter skills by {label}: {count} skills"))
+                        .aria_selected(selected)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected {
+                            content(0.0)
+                        } else {
+                            content(0.09)
+                        })
+                        .when(selected, |d| {
+                            d.bg(content(0.92)).text_color(background_base())
+                        })
+                        .when(!selected, |d| {
+                            d.bg(content(0.02))
+                                .text_color(content(0.65))
+                                .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                        })
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label)
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(if selected {
+                                    background_base().opacity(0.65)
+                                } else {
+                                    content(0.62)
+                                })
+                                .child(count.to_string()),
+                        );
+                    let id_owned = id.to_owned();
+                    let chip = activate_on_key(chip, cx, move |this, cx| {
+                        this.skills.category = id_owned.clone();
+                        this.skills_page = SEARCH_RESULT_LIMIT;
+                        cx.notify();
+                    })
+                    .when(selected, |d| {
+                        d.focus(|s| s.bg(content(0.82)).border_color(accent_color()))
+                    });
+                    meta_row.push(chip.into_any_element());
+                }
+            }
+            if has_query || active_category != "all" {
+                let clear_inline = secondary_button(
+                    "marketplace-skills-clear-filters-inline",
+                    "Clear filters",
+                    false,
+                    false,
+                )
+                .debug_selector(|| "marketplace-skills-clear-filters-inline".into());
+                let clear_inline =
+                    activate_on_key(clear_inline, cx, |this, cx| this.skills_clear_filters(cx));
+                let summary_text = if has_query {
+                    format!(
+                        "Showing {} of {} matching skills",
+                        visible_filtered_count, filtered_count
+                    )
+                } else {
+                    format!(
+                        "Showing {} of {} {} skills",
+                        visible_filtered_count,
+                        total,
+                        crate::marketplace::catalog_collection_label(&active_category)
+                    )
+                };
+                meta_row.push(
+                    div()
+                        .id("marketplace-skills-summary")
+                        .debug_selector(|| "marketplace-skills-summary".into())
+                        .role(gpui::Role::Status)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(content(0.66))
+                        .child(summary_text)
+                        .child(clear_inline)
+                        .into_any_element(),
+                );
+            }
+            top.push(
+                div()
+                    .debug_selector(|| "marketplace-skills-chips".into())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .children(meta_row)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .debug_selector(|| "marketplace-skills-section".into())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pt_1()
+            .children(top)
+            .into_any_element()
+    }
+
+    fn skills_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let initial_loading =
+            self.skills.loading && !self.skills.loaded && self.skills.items.is_empty();
+        if initial_loading {
+            let cols = self.grid_columns();
+            return self.skill_loading_skeleton(cols);
+        }
+        self.skill_empty_state(cx)
+    }
+
+    fn skills_section_header(&mut self, section: usize, cx: &mut Context<Self>) -> AnyElement {
+        let derived = self.skills_derived();
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let has_query = derived.has_query;
+        let active_category = derived.active_category.clone();
+        let section_id = group.id.clone();
+        let label = group.label.clone();
+        let total_in_section = group.total;
+        let is_active = active_category == section_id;
+        let see_all = if has_query {
+            None
+        } else {
+            let see_all_label = if is_active {
+                "‹ All skills"
+            } else {
+                "See all ›"
+            };
+            let see_all_id = section_id.clone();
+            let see_all = div()
+                .id(SharedString::from(format!("skills-see-all-{section_id}")))
+                .debug_selector(move || format!("marketplace-skills-see-all-{see_all_id}"))
+                .role(gpui::Role::Button)
+                .aria_label(if is_active {
+                    format!("Show every skill collection instead of {label}")
+                } else {
+                    format!("Show all {label} skills")
+                })
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.0))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.74))
+                .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                .child(see_all_label);
+            let next_category = if is_active {
+                "all".to_owned()
+            } else {
+                section_id.clone()
+            };
+            Some(activate_on_key(see_all, cx, move |this, cx| {
+                this.skills.category = next_category.clone();
+                this.skills_page = SEARCH_RESULT_LIMIT;
+                cx.notify();
+            }))
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let section_id = section_id.clone();
+                                move || format!("marketplace-skills-count-{section_id}")
+                            })
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(0.64))
+                            .child(total_in_section.to_string()),
+                    ),
+            )
+            .when_some(see_all, |d, see_all| d.child(see_all));
+        div()
+            .debug_selector(move || format!("marketplace-skills-section-{section_id}"))
+            .child(header)
+            .into_any_element()
+    }
+
+    fn skills_section_cards(
+        &mut self,
+        section: usize,
+        row: usize,
+        cols: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let derived = self.skills_derived();
+        let Some(group) = derived.sections.get(section) else {
+            return div().into_any_element();
+        };
+        let cols = cols.max(1);
+        let start = row.saturating_mul(cols);
+        let end = (start + cols).min(group.skills.len());
+        if start >= end {
+            return div().into_any_element();
+        }
+        let mut cards = Vec::with_capacity(end - start);
+        for skill in &group.skills[start..end] {
+            self.cards_built += 1;
+            cards.push(self.skill_card(skill, cx));
+        }
+        let grid_id = group.id.clone();
+        div()
+            .debug_selector(move || format!("marketplace-skills-grid-{grid_id}"))
+            .w_full()
+            .child(card_row(cards, cols))
+            .into_any_element()
+    }
+
+    fn skills_more(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let remaining = self.skills_derived().remaining;
+        if remaining == 0 {
+            return div().into_any_element();
+        }
+        let amount = remaining.min(SEARCH_RESULT_LIMIT);
+        let label = format!("Show {amount} more");
+        let more = secondary_button("marketplace-skills-show-more", label, false, false)
+            .debug_selector(|| "marketplace-skills-show-more".into());
+        let more = activate_on_key(more, cx, |this, cx| {
+            this.skills_page = this.skills_page.saturating_add(SEARCH_RESULT_LIMIT);
+            cx.notify();
+        });
+        div()
+            .debug_selector(|| "marketplace-skills-more".into())
+            .flex()
+            .justify_center()
+            .child(more)
+            .into_any_element()
+    }
+
+    fn skills_detail_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let detail_skill = match &self.detail {
+            Some(MarketplaceDetail::Skill(id)) => self
+                .skills
+                .items
+                .iter()
+                .find(|skill| &skill.id == id)
+                .cloned(),
+            _ => None,
+        };
+        let Some(skill) = detail_skill else {
+            return div().into_any_element();
+        };
+        let mut section: Vec<AnyElement> = Vec::new();
         if let Some(banner) = self.skill_notice_banner() {
             section.push(banner);
         }
@@ -2013,330 +2362,7 @@ impl Marketplace {
         if let Some(banner) = self.skill_error_banner(cx) {
             section.push(banner);
         }
-        if detail_skill.is_none() {
-            if let Some(panel) = self.skill_import_panel(cx) {
-                section.push(panel);
-            }
-            let toolbar = div()
-                .debug_selector(|| "marketplace-skills-toolbar".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .pb_1()
-                .child(self.skill_search_bar(cx))
-                .child(self.skill_sort_button(cx))
-                .child(install_folder)
-                .child(install_file)
-                .child(settings)
-                .into_any_element();
-            section.push(toolbar);
-            if initial_loading {
-                let cols = self.grid_columns();
-                section.push(self.skill_loading_skeleton(cols));
-            } else {
-                if self.skills.loading && !self.skills.items.is_empty() {
-                    section.push(
-                        div()
-                            .id("marketplace-skills-refreshing")
-                            .debug_selector(|| "marketplace-skills-refreshing".into())
-                            .role(gpui::Role::Status)
-                            .pb_3()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(11.5))
-                            .line_height(px(16.))
-                            .text_color(content(0.66))
-                            .child(spinner_icon(
-                                "marketplace-skills-refresh-spin",
-                                content(0.64),
-                                13.,
-                            ))
-                            .child("Refreshing skills…")
-                            .into_any_element(),
-                    );
-                }
-                let show_chips = !counts.is_empty()
-                    && (!has_query
-                        || counts
-                            .iter()
-                            .filter(|(id, _, count)| *id != "all" && *count > 0)
-                            .count()
-                            > 1);
-                let mut meta_row: Vec<AnyElement> = vec![
-                    div()
-                        .debug_selector(|| "marketplace-skills-count".into())
-                        .text_size(px(11.5))
-                        .line_height(px(16.))
-                        .text_color(content(0.66))
-                        .child(summary)
-                        .into_any_element(),
-                ];
-                if show_chips {
-                    for &(id, label, count) in counts.iter() {
-                        if count == 0 {
-                            continue;
-                        }
-                        let selected = active_category == id;
-                        let chip = div()
-                            .id(SharedString::from(format!("skills-chip-{id}")))
-                            .debug_selector(move || format!("marketplace-skills-category-{id}"))
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Filter skills by {label}: {count} skills"))
-                            .aria_selected(selected)
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if selected {
-                                content(0.0)
-                            } else {
-                                content(0.09)
-                            })
-                            .when(selected, |d| {
-                                d.bg(content(0.92)).text_color(background_base())
-                            })
-                            .when(!selected, |d| {
-                                d.bg(content(0.02))
-                                    .text_color(content(0.65))
-                                    .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
-                            })
-                            .text_size(px(11.5))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label)
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(if selected {
-                                        background_base().opacity(0.65)
-                                    } else {
-                                        content(0.62)
-                                    })
-                                    .child(count.to_string()),
-                            );
-                        let id_owned = id.to_owned();
-                        let chip = activate_on_key(chip, cx, move |this, cx| {
-                            this.skills.category = id_owned.clone();
-                            this.skills_page = SEARCH_RESULT_LIMIT;
-                            cx.notify();
-                        })
-                        .when(selected, |d| {
-                            d.focus(|s| s.bg(content(0.82)).border_color(accent_color()))
-                        });
-                        meta_row.push(chip.into_any_element());
-                    }
-                }
-                if has_query || active_category != "all" {
-                    let clear_inline = secondary_button(
-                        "marketplace-skills-clear-filters-inline",
-                        "Clear filters",
-                        false,
-                        false,
-                    )
-                    .debug_selector(|| "marketplace-skills-clear-filters-inline".into());
-                    let clear_inline =
-                        activate_on_key(clear_inline, cx, |this, cx| this.skills_clear_filters(cx));
-                    let summary_text = if has_query {
-                        format!(
-                            "Showing {} of {} matching skills",
-                            visible_filtered_count, filtered_count
-                        )
-                    } else {
-                        format!(
-                            "Showing {} of {} {} skills",
-                            visible_filtered_count,
-                            total,
-                            crate::marketplace::catalog_collection_label(&active_category)
-                        )
-                    };
-                    meta_row.push(
-                        div()
-                            .id("marketplace-skills-summary")
-                            .debug_selector(|| "marketplace-skills-summary".into())
-                            .role(gpui::Role::Status)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_3()
-                            .text_size(px(11.5))
-                            .line_height(px(16.))
-                            .text_color(content(0.66))
-                            .child(summary_text)
-                            .child(clear_inline)
-                            .into_any_element(),
-                    );
-                }
-                section.push(
-                    div()
-                        .debug_selector(|| "marketplace-skills-chips".into())
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .pb_1()
-                        .children(meta_row)
-                        .into_any_element(),
-                );
-                if sections.is_empty() {
-                    section.push(self.skill_empty_state(cx));
-                } else {
-                    let cols = self.grid_columns();
-                    let mut section_els: Vec<AnyElement> = Vec::new();
-                    for section in sections {
-                        let section_id = section.id.clone();
-                        let label = section.label.clone();
-                        let total_in_section = section.total;
-                        let visible = &section.skills;
-                        let is_active = active_category == section_id;
-                        let see_all = if has_query {
-                            None
-                        } else {
-                            let see_all_label = if is_active {
-                                "‹ All skills"
-                            } else {
-                                "See all ›"
-                            };
-                            let see_all_id = section_id.clone();
-                            let see_all = div()
-                                .id(SharedString::from(format!("skills-see-all-{section_id}")))
-                                .debug_selector(move || {
-                                    format!("marketplace-skills-see-all-{see_all_id}")
-                                })
-                                .role(gpui::Role::Button)
-                                .aria_label(if is_active {
-                                    format!("Show every skill collection instead of {label}")
-                                } else {
-                                    format!("Show all {label} skills")
-                                })
-                                .flex()
-                                .items_center()
-                                .h(px(26.))
-                                .px_2()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(content(0.0))
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.74))
-                                .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                                .child(see_all_label);
-                            let next_category = if is_active {
-                                "all".to_owned()
-                            } else {
-                                section_id.clone()
-                            };
-                            Some(activate_on_key(see_all, cx, move |this, cx| {
-                                this.skills.category = next_category.clone();
-                                this.skills_page = SEARCH_RESULT_LIMIT;
-                                cx.notify();
-                            }))
-                        };
-                        let header = div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(20.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(content(0.95))
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .debug_selector({
-                                                let section_id = section_id.clone();
-                                                move || {
-                                                    format!("marketplace-skills-count-{section_id}")
-                                                }
-                                            })
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .text_color(content(0.64))
-                                            .child(total_in_section.to_string()),
-                                    ),
-                            )
-                            .when_some(see_all, |d, see_all| d.child(see_all));
-                        // A short section uses the available columns; a single
-                        // card never stretches across the whole row.
-                        let grid_cols = if visible.len() == 1 { 1 } else { cols };
-                        let cards: Vec<AnyElement> = visible
-                            .iter()
-                            .map(|skill| self.skill_card(skill, cx))
-                            .collect();
-                        let rows = card_rows(cards, usize::from(grid_cols));
-                        let grid_id = section_id.clone();
-                        section_els.push(
-                            div()
-                                .debug_selector(move || {
-                                    format!("marketplace-skills-section-{section_id}")
-                                })
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(header)
-                                .child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("marketplace-skills-grid-{grid_id}")
-                                        })
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .children(rows),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                    if !section_els.is_empty() {
-                        section.push(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_7()
-                                .children(section_els)
-                                .into_any_element(),
-                        );
-                    }
-                }
-                if remaining > 0 {
-                    let amount = remaining.min(SEARCH_RESULT_LIMIT);
-                    let label = format!("Show {amount} more");
-                    let more =
-                        secondary_button("marketplace-skills-show-more", label, false, false)
-                            .debug_selector(|| "marketplace-skills-show-more".into());
-                    let more = activate_on_key(more, cx, |this, cx| {
-                        this.skills_page = this.skills_page.saturating_add(SEARCH_RESULT_LIMIT);
-                        cx.notify();
-                    });
-                    section.push(
-                        div()
-                            .debug_selector(|| "marketplace-skills-more".into())
-                            .flex()
-                            .justify_center()
-                            .child(more)
-                            .into_any_element(),
-                    );
-                }
-            }
-        } else if let Some(skill) = detail_skill {
-            section.push(self.skill_detail(skill, cx));
-        }
+        section.push(self.skill_detail(skill, cx));
         div()
             .debug_selector(|| "marketplace-skills-section".into())
             .flex()

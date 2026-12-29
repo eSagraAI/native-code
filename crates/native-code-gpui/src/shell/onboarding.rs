@@ -194,7 +194,28 @@ mod tests {
         assert!(visual.debug_bounds("onboarding-card").is_some());
         assert!(visual.debug_bounds("onboarding-provider-codex").is_some());
 
+        // Provider cards lay out three per flex row with equal widths.
         let claude = visual.debug_bounds("onboarding-provider-claude").unwrap();
+        let codex = visual.debug_bounds("onboarding-provider-codex").unwrap();
+        let cursor = visual.debug_bounds("onboarding-provider-cursor").unwrap();
+        assert_eq!(claude.top(), codex.top());
+        assert_eq!(codex.top(), cursor.top());
+        assert!(codex.left() > claude.left());
+        assert!(cursor.left() > codex.left());
+        assert!(
+            (claude.size.width - codex.size.width).abs() <= px(1.),
+            "claude {} codex {} cursor {}",
+            claude.size.width,
+            codex.size.width,
+            cursor.size.width
+        );
+        assert!(
+            (codex.size.width - cursor.size.width).abs() <= px(1.),
+            "claude {} codex {} cursor {}",
+            claude.size.width,
+            codex.size.width,
+            cursor.size.width
+        );
         visual.simulate_click(claude.center(), Default::default());
         visual.run_until_parked();
         window
