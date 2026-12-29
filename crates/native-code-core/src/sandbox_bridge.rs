@@ -346,6 +346,13 @@ fn with_local_file(
     let bytes = STANDARD
         .decode(reply["contentBase64"].as_str().unwrap_or_default())
         .map_err(|_| "Invalid sandbox download reply")?;
+    if bytes.len() > sandbox::MAX_FILE {
+        return Err(format!(
+            "The file has {} bytes; at most {} can be copied",
+            bytes.len(),
+            sandbox::MAX_FILE
+        ));
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -804,6 +811,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("9000000"), "{error}");
+        assert!(!folder.path().join("big").exists());
+    }
+
+    #[test]
+    fn a_download_over_the_limit_is_rejected_before_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        let content = STANDARD.encode(vec![0u8; sandbox::MAX_FILE + 1]);
+        let error = with_local_file(
+            "sandbox_download",
+            json!({"path":"/tmp/big","localPath":"big"}),
+            folder.path(),
+            |_, _| {
+                Ok(json!({
+                    "bytes": sandbox::MAX_FILE + 1,
+                    "truncated": false,
+                    "contentBase64": content
+                })
+                .to_string())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&(sandbox::MAX_FILE + 1).to_string()),
+            "{error}"
+        );
         assert!(!folder.path().join("big").exists());
     }
 
