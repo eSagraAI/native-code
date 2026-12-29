@@ -467,6 +467,8 @@ test("the release carries every host package and refuses a damaged or missing on
   const out = join(dir, "out");
   try {
     assert.throws(() => verifyHostPackages(from), /no existe/);
+    await writeFile(join(dir, "not-a-dir"), "file");
+    assert.throws(() => verifyHostPackages(join(dir, "not-a-dir")), /no es un directorio/);
     await mkdir(from);
     await mkdir(out);
     assert.throws(

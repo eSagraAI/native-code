@@ -166,9 +166,14 @@ export const HOST_PACKAGES = [
 
 /** Checks the four host packages exist next to their `.sha256` and the digests match. */
 export function verifyHostPackages(from) {
-  if (!existsSync(from) || !statSync(from).isDirectory()) {
+  if (!existsSync(from)) {
     throw new Error(
       `La carpeta de paquetes del host no existe: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+    );
+  }
+  if (!statSync(from).isDirectory()) {
+    throw new Error(
+      `La ruta de paquetes del host no es un directorio: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
     );
   }
   const missing = HOST_PACKAGES.flatMap((filename) => [filename, `${filename}.sha256`]).filter(
