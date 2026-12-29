@@ -1802,12 +1802,21 @@ impl Conversation {
                             .rows
                             .iter()
                             .any(|row| row.role == native_code_core::artifacts::ROLE);
-                        this.transcript.update(cx, |v, cx| {
-                            v.patch(update.start, update.rows, cx);
-                            if stopping {
-                                v.stop_streaming(cx);
-                            }
-                        });
+                        let behind = update.start > this.transcript.read(cx).source_rows().len();
+                        if behind {
+                            // The worker started after rows this view never
+                            // received (a stale or parallel turn wrote them).
+                            // Reload the window from storage instead of
+                            // patching past its end.
+                            this.resync_history(cx);
+                        } else {
+                            this.transcript.update(cx, |v, cx| {
+                                v.patch(update.start, update.rows, cx);
+                                if stopping {
+                                    v.stop_streaming(cx);
+                                }
+                            });
+                        }
                         if finished {
                             this.transcript
                                 .update(cx, |view, cx| view.reload_artifact_cards(cx));
