@@ -5894,3 +5894,59 @@ la verificación es la dirigida anterior. Los tests de captura no cubren
 explícitamente los estados vacío/error/cargando en píxeles reales: se cubren
 por el test de contraste y por la estructura compartida de
 `pip_placeholder`/`pip_footer`.
+
+## Tarjetas premium de web_search / web_fetch / web_docs y diagnóstico de «without parseable results» (2026-12-29)
+
+Entorno: Windows 10.0.26300 x64, worktree
+`NativeCode-worktrees/nc-native-1146637456119513-1798555805776`, rama
+`nc/native-1146637456119513-1798555805776` (desde `dev`, `c2c4b12`), Rust
+1.100.1, Node 24.22.3. Datos aislados con `NATIVE_CODE_DATA_DIR` temporal;
+sin credenciales del usuario ni de proveedores de pago.
+
+**Diagnóstico.** El mensaje críptico aparecía cuando la fila de transcript
+llegaba con una salida que el parser antiguo no reconocía: el `web_search` de
+OMP (herramienta con nombre plano `web_search`, respuesta en texto numerado
+`[1] Título / URL / snippet`) entraba en la tarjeta nativa como si fuera la
+tool propia y caía en «The search finished without parseable results.»; el
+parser solo aceptaba JSON compacto directo, prefijo con `{`/`}` y el sobre
+`{"tool":"web_search","text":…}`. Además `bound_output` recortaba desde la
+cabeza a 64 KiB, suficiente para romper un `web_fetch` máximo (50 000
+caracteres más escapes JSON).
+
+**Cambios.** `transcript/tools/web.rs` reescribe el parser (JSON del core,
+alias camelCase, CLI `{"tool","text"}`, `content` MCP, JSON-RPC, string
+doblemente codificado, errores JSON en Completed, texto numerado y
+`next_offset`), el estado de la tarjeta (cabecera con consulta/dominio,
+proveedor, contador/formato/duración; resultados con glifo de sitio, título,
+URL legible, fecha y snippet; plegado 3 en 3 y `next_offset`; lectura con
+cabecera de página clicable, **Open page**, Markdown renderizado con
+encabezados/listas/negritas/código, **Show more**/**Show less**, rango de
+caracteres, metadatos y notas; `web_docs` mínima plegable; carga con esqueleto
+animado/estático según `reduce-motion`, vacío, error humano con CTA **Open
+Settings → Web** y cancelado; texto plano como extracto legible). En modo
+claro la tarjeta usa la superficie opaca `chat_surface()` para que la sombra
+no la oscurezca. `shell.rs` añade la acción `OpenWebSettings` (abre Settings →
+Web); `web_cli_action` reconoce también `web docs`; `tool.rs` sube el límite
+de salida guardada de las tools web a 160 KiB; `transcript.rs` y
+`transcript/tools.rs` incluyen `WebStep::Docs` en las tarjetas inline.
+`fixtures.rs` añade `--web-fixture` y `shell/web_tour.rs` fotografía las
+pantallas en oscuro/claro a 1600/860 px.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| Llamada real al binario del worktree (`C:/c/nc-web-target/native-dev/native-code.exe web search --json '{"query":"rust programming language","limit":3}'`) | **OK — exit 0**; DuckDuckGo real devolvió `{"provider":"duckduckgo","query":"rust programming language","count":3,"results":[…]}` (1 190 caracteres), el mismo JSON que consume la tarjeta. |
+| Llamada real de lectura (`native-code.exe web fetch --json '{"url":"https://example.org/","max_chars":500}'`) | **OK — exit 0**; `{"url":"https://example.org/","final_url":"https://example.org/","title":"Example Domain","provider":"http","content_type":"text/html","markdown":"…","offset":0,"max_chars":500,"total_chars":156,"truncated":false,"word_count":25}`. |
+| Proveedores con clave (Brave, Tavily, Exa, Firecrawl, TinyFish, Serper, Jina) | **No probados contra red real** (requieren claves del usuario); cubiertos por los mocks de `crates/native-code-core/src/web/tests.rs` y por los estados de error con clave simulados en la tarjeta. |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias tras el último cambio. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — core, gpui y host; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso no bloqueante de `imap-proto`). |
+| Tests core dirigidos (`... -p native-code-core --profile native-dev --lib web_tools_and_cli_fallback -- --test-threads=1`) | **OK — 1 passed, 0 failed**: `tool::presentation::visual_tests::web_tools_and_cli_fallback_read_as_web_steps_under_every_name` (incluye `web_cli_action("native-code web docs") == Some(WebStep::Docs)`). |
+| Tests GPUI dirigidos (`... -p native-code-gpui --profile native-dev transcript::tools::web -- --test-threads=1`) | **OK — 14 passed, 0 failed**: parsing (normal, doble, CLI, MCP, JSON-RPC, inválido, vacío, error JSON, texto numerado, camelCase, fetch texto), CLI flags, errores humanos + CTA, carga, resultados con geometría, expandir/plegar lista, resultados numerados, vacío/error completado, fetch con Markdown renderizado/expandido/URL final/nota/footer, fetch vacío y texto plano, docs plegable, ancho 860 y límite de salida web. |
+| Capturas reales aisladas con fixtures | **OK — 16 PNG** en `docs/screenshots/web/` (no versionadas): `{dark,light}-{1600,860}-{search,fetch,states,guide}.png`, tomadas con instancia `--dev-data --web-fixture` y `NATIVE_CODE_DATA_DIR`/`USERPROFILE` temporales, visitando los 4 hilos por tema y ancho. Revisadas por el agente: search muestra consulta, chips, 3 resultados, snippets y `Show 2 more results`; fetch muestra título/URL/Open page, Markdown con encabezados/listas/negritas/código, Show more, footer y nota; estados muestra vacío, clave requerida con CTA, URL bloqueada y cancelado; guía muestra la tarjeta mínima y la búsqueda en curso; a 860 no hay desbordes y en claro las tarjetas son blancas sobre el lienzo (se corrigió la composición gris detectada en la primera captura). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+| `npm run check:fast` | **OK** — higiene, bundles del editor, fork GPUI y `node --test` (24 pass, 2 skip macOS). |
+
+No se ejecutó la suite completa de `native-code-core` ni de
+`native-code-gpui`; la verificación es la dirigida anterior. No se tocó la app
+abierta del usuario, `dev`/`main` ni `native-dev`; los binarios se compilaron
+en un `CARGO_TARGET_DIR` propio (`C:/c/nc-web-target`).

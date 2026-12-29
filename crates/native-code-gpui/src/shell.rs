@@ -66,6 +66,7 @@ mod terminal_dock;
 mod terminal_panes;
 mod thread_popup;
 mod tray_icon;
+pub(crate) mod web_tour;
 mod webhooks;
 use terminal_panes::terminal_drag_ghost;
 // Shared with the Bot profile's state line and Ask the screen.
@@ -174,6 +175,7 @@ actions!(
         OpenEmail,
         OpenTodos,
         OpenMarketplace,
+        OpenWebSettings,
         OpenProjects,
         CheckForUpdates,
         MinimizeWindow,
@@ -9752,6 +9754,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenTodos, window, cx| this.open_todos(window, cx)))
             .on_action(cx.listener(|this, _: &OpenMarketplace, window, cx| {
                 this.open_marketplace(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenWebSettings, window, cx| {
+                this.open_settings(crate::settings::Section::Web, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &OpenProjects, window, cx| this.open_projects(window, cx)),

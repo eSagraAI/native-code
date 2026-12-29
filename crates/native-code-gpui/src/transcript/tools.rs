@@ -4,7 +4,7 @@ pub(super) mod web;
 use super::{TranscriptView, tasks};
 use crate::theme::*;
 use gpui::{AnyElement, Context, Div, Role, Transformation, div, percentage, prelude::*, px, rgb};
-use native_code_core::tool::{CommandStep, ImageStep, ToolCall, ToolState, WebStep};
+use native_code_core::tool::{CommandStep, ImageStep, ToolCall, ToolState};
 use std::time::{Duration, Instant};
 
 /// Shell plumbing that says nothing about what a chained command was for.
@@ -102,7 +102,7 @@ impl TranscriptView {
         ) {
             return self.image_tool_card(tool, start, cx);
         }
-        if matches!(tool.web_step(), Some(WebStep::Search | WebStep::Fetch)) {
+        if tool.web_step().is_some() {
             return self.web_tool_card(tool, start, cx);
         }
         let identity = scope.map_or_else(|| start.to_string(), |scope| format!("{start}:{scope}"));

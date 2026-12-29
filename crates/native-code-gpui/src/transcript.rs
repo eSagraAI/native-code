@@ -3964,7 +3964,7 @@ impl TranscriptView {
                     && serde_json::from_str::<ToolCall>(&row.text)
                         .ok()
                         .and_then(|call| call.web_step())
-                        .is_some_and(|step| matches!(step, WebStep::Search | WebStep::Fetch))
+                        .is_some()
             })
         });
         if start == 0 {
@@ -4437,7 +4437,7 @@ impl TranscriptView {
                 && serde_json::from_str::<ToolCall>(&text)
                     .ok()
                     .and_then(|call| call.web_step())
-                    .is_some_and(|step| matches!(step, WebStep::Search | WebStep::Fetch));
+                    .is_some();
             // Image and web cards always stay visible inline, never folded.
             let card_tool = image_card_tool || web_card_tool;
             let folded = self.fold_work
@@ -6573,7 +6573,7 @@ impl TranscriptView {
                 let card = matches!(
                     call.image_step(),
                     Some(ImageStep::Generate | ImageStep::Edit)
-                ) || matches!(call.web_step(), Some(WebStep::Search | WebStep::Fetch));
+                ) || call.web_step().is_some();
                 let tiled = group.is_none()
                     && !card
                     && !call.is_milestone()
