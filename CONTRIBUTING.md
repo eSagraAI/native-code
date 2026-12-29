@@ -15,10 +15,11 @@ integración.
   reintroduce webview, React, Tauri ni Node en el tiempo de ejecución del
   escritorio.
 - **CI local**: la verificación es `npm run check` y, opcionalmente, el hook
-  `pre-push`. El único workflow es `.github/workflows/host.yml`, porque el host
-  de macOS y Linux no se puede compilar en Windows
-  ([ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)). No se añaden
-  otros.
+  `pre-push`. No se usan GitHub Actions ni hay workflows en `.github/workflows`
+  ([ADR 0004](docs/adr/0004-ci-local-sin-actions.md)); `scripts/check-repo.mjs`
+  falla si aparece alguno. Los paquetes del host de macOS y Linux se compilan en
+  equipos propios con `scripts/package-host.sh` al preparar una release
+  ([ADR 0008](docs/adr/0008-host-propio-para-maquinas-remotas.md)).
 - **Raíz sin dependencias npm**: `package.json` en la raíz solo contiene scripts
   Node.js con módulos integrados. La app móvil heredada queda fuera de
   este repositorio hasta que se adapte (F4).

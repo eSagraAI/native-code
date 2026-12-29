@@ -93,8 +93,8 @@ Scripts adicionales:
 
 1. `node scripts/check-repo.mjs` — higiene del repositorio:
    - existencia de documentos, plantillas, hooks y assets obligatorios;
-   - ningún workflow en `.github/` salvo `host.yml`
-     ([ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md));
+   - ningún workflow ni YAML de workflow en `.github/`
+     ([ADR 0004](adr/0004-ci-local-sin-actions.md));
    - todos los `include_str!` / `include_bytes!` literales de `crates/**/*.rs`
      apuntan a archivos existentes;
    - todos los enlaces locales relativos de los `.md` del repositorio existen
@@ -187,9 +187,10 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
   [`VERIFICATION.md`](VERIFICATION.md).
 
 - `native-code-host`: host de máquinas remotas. Sus pruebas hablan por HTTP con
-  un host real en loopback y un agente simulado. En macOS y Linux las repite
-  `.github/workflows/host.yml`; `scripts/test-host-ssh.sh` prueba la instalación
-  por SSH en contenedores.
+  un host real en loopback y un agente simulado. En macOS y Linux se ejecutan allí
+  (`cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-host`) y se empaquetan con `scripts/package-host.sh`;
+  `scripts/test-host-ssh.sh` prueba la instalación por SSH en contenedores.
 
 ### Scripts Node.js
 

@@ -4,7 +4,6 @@
 - **Fecha:** 2026-12-29
 - **Decisores:** proyecto Native Code
 - **Fase relacionada:** F4
-- **Modifica:** [ADR 0004](0004-ci-local-sin-actions.md), solo para el host
 
 ## Contexto
 
@@ -39,17 +38,22 @@ trabajando con el PC apagado.
    permisos del host, ambos apagados al instalar.
 7. **Los paquetes salen de los releases propios**, con SHA-256 y versión
    comprobados antes de ejecutar nada.
-8. **Un único workflow de GitHub Actions**, `.github/workflows/host.yml`.
-   Compila, prueba y empaqueta el host en macOS y Linux, que no se pueden
-   compilar en Windows. El resto sigue con CI local, y
-   `scripts/check-repo.mjs` rechaza cualquier otro workflow.
+8. **Sin GitHub Actions; paquetes locales.** `scripts/package-host.sh` compila y
+   empaqueta el host en macOS o Linux (con `--arch` para la otra arquitectura),
+   que no se pueden compilar en Windows. Los cuatro paquetes (`darwin-x64`,
+   `darwin-arm64`, `linux-x64` y `linux-arm64`) se juntan en una carpeta local
+   (`dist/host` por defecto) y `npm run release` exige que estén todos,
+   verifica su SHA-256 y los publica. `scripts/check-repo.mjs` rechaza cualquier
+   workflow.
 
 ## Consecuencias
 
 - **Positivas:** mismo código de agentes en local y en remoto; un binario de
   unos 10 MB sin dependencias; nada del proyecto original en la instalación.
-- **Negativas:** una release necesita que `host.yml` haya terminado bien en su
-  commit. `npm run release` se detiene si no es así.
+- **Negativas:** una release necesita los cuatro paquetes del host compilados
+  antes en equipos propios (un Mac Intel y un Linux x64, con la otra
+  arquitectura cruzada) y copiados a `dist/host`. `npm run release` se detiene
+  si falta alguno o si su SHA-256 no coincide.
 - Los paquetes de macOS llevan firma ad hoc. No importa en la instalación por
   SSH, porque `curl` no marca la cuarentena; bajarlos con un navegador sí
   mostraría el aviso de Gatekeeper.
@@ -64,6 +68,9 @@ trabajando con el PC apagado.
 - **Abrir un puerto en la red con TLS propio:** duplica lo que SSH ya resuelve y
   expone la máquina.
 - **Compilación cruzada desde Windows:** el SDK de Apple no lo permite.
+- **GitHub Actions para compilar el host:** contradecía el CI local del
+  [ADR 0004](0004-ci-local-sin-actions.md) y los minutos de macOS se facturan
+  aparte. El host se compila en los equipos propios.
 
 ## Referencias
 
