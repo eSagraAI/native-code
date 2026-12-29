@@ -1826,3 +1826,345 @@ fn marketplace_responsive_layout_and_themes_stay_within_bounds(cx: &mut TestAppC
         assert!(first.right() <= width);
     }
 }
+
+fn test_catalog_skill(
+    index: usize,
+    collection: &str,
+) -> native_code_core::skills::catalog::CatalogSkill {
+    native_code_core::skills::catalog::CatalogSkill {
+        id: format!("library-skill-{index:03}"),
+        name: format!("Skill {index:03}"),
+        description: format!("Skill number {index} for the catalog"),
+        version: Some("1.0.0".into()),
+        tags: vec!["catalog".into()],
+        author: Some("Native Code".into()),
+        source: Some("local".into()),
+        provider: "library".into(),
+        scope: "library".into(),
+        collection: collection.into(),
+        path: format!("/skills/skill-{index}/SKILL.md"),
+        enabled: true,
+        installed_at: Some(1),
+        updated_at: Some(1),
+        instructions: None,
+        resources: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn marketplace_derived_caches_rebuild_only_when_inputs_change(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let mut snapshot = ConnectorsService::default_snapshot();
+    let base = snapshot.apps[0].clone();
+    for ix in 0..180 {
+        let category = if ix % 2 == 0 {
+            "developer"
+        } else {
+            "productivity"
+        };
+        let label = if category == "developer" {
+            "Developer"
+        } else {
+            "Productivity"
+        };
+        snapshot.apps.push(remote_app(
+            &base,
+            &format!("remote_{ix:03}"),
+            &format!("Remote Toolkit {ix:03}"),
+            "Syncs calendars and engineering workflows across tools.",
+            category,
+            label,
+            "RT",
+        ));
+    }
+    let snapshot = Arc::new(snapshot);
+    let before = harness
+        .window
+        .update(cx, |view, _, _| {
+            view.connectors.snapshot = Some(snapshot.clone());
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            view.connectors.query.clear();
+            view.connectors.category = "all".into();
+            view.app_sort = AppSort::Curated;
+            view.apps_builds
+        })
+        .unwrap();
+    harness
+        .window
+        .update(cx, |view, _, _| {
+            let first = view.apps_derived(&snapshot);
+            assert_eq!(view.apps_builds, before + 1);
+            let second = view.apps_derived(&snapshot);
+            assert!(std::rc::Rc::ptr_eq(&first, &second));
+            assert_eq!(view.apps_builds, before + 1);
+
+            // The cached derivation must match the reference pipeline for every input.
+            for (query, category, sort) in [
+                ("", "all", AppSort::Curated),
+                ("", "developer", AppSort::Name),
+                ("remote 1", "all", AppSort::Curated),
+                ("calendar", "productivity", AppSort::Connected),
+                ("remote", "all", AppSort::Name),
+            ] {
+                view.connectors.query = query.into();
+                view.connectors.category = category.into();
+                view.app_sort = sort;
+                let derived = view.apps_derived(&snapshot);
+                let normalized_category = normalize_category(category);
+                let expected_counts = {
+                    let scope: Vec<&AppView> = if query.trim().is_empty() {
+                        snapshot.apps.iter().filter(|app| app.featured).collect()
+                    } else {
+                        filter_catalog(&snapshot.apps, query, "all")
+                    };
+                    category_counts(&scope)
+                };
+                assert_eq!(derived.counts, expected_counts, "{query}/{category}");
+                let mut expected_filtered =
+                    filter_catalog(&snapshot.apps, query, normalized_category.as_str());
+                sort_apps(&mut expected_filtered, sort);
+                let expected_sections = if !query.trim().is_empty() {
+                    if expected_filtered.is_empty() {
+                        Vec::new()
+                    } else {
+                        let apps: Vec<AppView> = expected_filtered
+                            .iter()
+                            .take(SEARCH_RESULT_LIMIT)
+                            .map(|app| (*app).clone())
+                            .collect();
+                        let total = apps.len();
+                        vec![CatalogSection {
+                            id: "search".into(),
+                            label: "Results".into(),
+                            total,
+                            apps,
+                        }]
+                    }
+                } else {
+                    group_sections_refs(
+                        &expected_filtered,
+                        (normalized_category == "all").then_some(SECTION_PREVIEW_LIMIT),
+                    )
+                };
+                assert_eq!(derived.sections, expected_sections, "{query}/{category}");
+            }
+
+            // Same inputs (even with different whitespace/case) reuse the cache.
+            view.connectors.query = "  REMOTE  ".into();
+            view.connectors.category = "all".into();
+            view.app_sort = AppSort::Name;
+            let cached = view.apps_derived(&snapshot);
+            let builds = view.apps_builds;
+            let again = view.apps_derived(&snapshot);
+            assert!(std::rc::Rc::ptr_eq(&cached, &again));
+            assert_eq!(view.apps_builds, builds);
+
+            // Each input invalidates exactly once.
+            view.connectors.query = "remote 12".into();
+            let changed = view.apps_derived(&snapshot);
+            assert_eq!(view.apps_builds, builds + 1);
+            assert!(!std::rc::Rc::ptr_eq(&cached, &changed));
+            view.apps_derived(&snapshot);
+            assert_eq!(view.apps_builds, builds + 1);
+
+            view.connectors.category = "developer".into();
+            view.apps_derived(&snapshot);
+            assert_eq!(view.apps_builds, builds + 2);
+            view.app_sort = AppSort::Connected;
+            view.apps_derived(&snapshot);
+            assert_eq!(view.apps_builds, builds + 3);
+            let refreshed = Arc::new((*snapshot).clone());
+            view.apps_derived(&refreshed);
+            assert_eq!(view.apps_builds, builds + 4);
+
+            // Leave the cache warm for the current inputs, then notify to render.
+            view.connectors.query = "remote 1".into();
+            view.connectors.category = "all".into();
+            view.app_sort = AppSort::Curated;
+            view.apps_derived(&snapshot);
+            view.connectors.snapshot = Some(snapshot.clone());
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    let builds = harness
+        .window
+        .update(visual, |view, _, cx| {
+            cx.notify();
+            view.apps_builds
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for _ in 0..3 {
+        harness
+            .window
+            .update(visual, |_, _, cx| cx.notify())
+            .unwrap();
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        harness
+            .window
+            .update(visual, |view, _, _| view.apps_builds)
+            .unwrap(),
+        builds,
+        "renders with unchanged inputs must reuse the Apps derivation"
+    );
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.query = "calendar".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(
+        harness
+            .window
+            .update(visual, |view, _, _| view.apps_builds)
+            .unwrap(),
+        builds + 1,
+        "a query change rebuilds once on the next render"
+    );
+}
+
+#[gpui::test]
+fn marketplace_skill_and_template_caches_and_idle_refresh(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let items: Vec<native_code_core::skills::catalog::CatalogSkill> = (0..130)
+        .map(|ix| {
+            let collection = if ix % 3 == 0 { "installed" } else { "personal" };
+            test_catalog_skill(ix, collection)
+        })
+        .collect();
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.skills.items = items;
+            view.skills.loaded = true;
+            view.skills.loading = false;
+            view.skills.revision = view.skills.revision.wrapping_add(1);
+            view.skills.query.clear();
+            view.skills.category = "all".into();
+            view.skills.sort = SkillSort::Default;
+            view.skills_page = SEARCH_RESULT_LIMIT;
+
+            let first = view.skills_derived();
+            let builds = view.skills_builds;
+            let again = view.skills_derived();
+            assert!(std::rc::Rc::ptr_eq(&first, &again));
+            assert_eq!(view.skills_builds, builds);
+            assert_eq!(first.total, 130);
+            assert_eq!(first.installed, 44);
+
+            view.skills.query = "skill 01".into();
+            let searched = view.skills_derived();
+            assert_eq!(view.skills_builds, builds + 1);
+            assert!(searched.sections.len() == 1);
+            assert!(searched.sections[0].skills.len() <= SEARCH_RESULT_LIMIT);
+            view.skills_derived();
+            assert_eq!(view.skills_builds, builds + 1);
+            view.skills.category = "personal".into();
+            let personal = view.skills_derived();
+            assert_eq!(view.skills_builds, builds + 2);
+            assert!(personal.sections.len() <= 1);
+            view.skills.sort = SkillSort::Name;
+            view.skills_derived();
+            assert_eq!(view.skills_builds, builds + 3);
+            view.skills.revision = view.skills.revision.wrapping_add(1);
+            view.skills_derived();
+            assert_eq!(view.skills_builds, builds + 4);
+
+            // Long collection lists are paged and expose how many remain.
+            view.skills.query.clear();
+            view.skills.category = "personal".into();
+            view.skills.sort = SkillSort::Default;
+            view.skills_page = SEARCH_RESULT_LIMIT;
+            let paged = view.skills_derived();
+            assert_eq!(paged.filtered_count, 86);
+            assert_eq!(paged.visible_filtered_count, SEARCH_RESULT_LIMIT);
+            assert_eq!(paged.remaining, 86 - SEARCH_RESULT_LIMIT);
+            assert_eq!(paged.sections[0].skills.len(), SEARCH_RESULT_LIMIT);
+            view.skills_page = SEARCH_RESULT_LIMIT * 2;
+            let all = view.skills_derived();
+            assert_eq!(all.remaining, 0);
+            assert_eq!(all.sections[0].skills.len(), 86);
+            view.skills_page = SEARCH_RESULT_LIMIT;
+
+            // Templates derive once per input and invalidate on each change.
+            let templates = view.templates_derived();
+            let tbuilds = view.templates_builds;
+            let templates_again = view.templates_derived();
+            assert!(std::rc::Rc::ptr_eq(&templates, &templates_again));
+            assert_eq!(view.templates_builds, tbuilds);
+            view.template_query = "review".into();
+            view.templates_derived();
+            assert_eq!(view.templates_builds, tbuilds + 1);
+            view.template_category = "security".into();
+            view.templates_derived();
+            assert_eq!(view.templates_builds, tbuilds + 2);
+            view.template_sort = TemplateSort::Name;
+            view.templates_derived();
+            assert_eq!(view.templates_builds, tbuilds + 3);
+            view.templates_derived();
+            assert_eq!(view.templates_builds, tbuilds + 3);
+
+            // Refreshing with loaded data and the same context starts no work.
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            view.skills.loaded = true;
+            view.skills.loading = false;
+            let connectors_generation = view.connectors.generation;
+            let skills_generation = view.skills.generation;
+            view.refresh(cx);
+            assert_eq!(view.connectors.generation, connectors_generation);
+            assert_eq!(view.skills.generation, skills_generation);
+            assert!(!view.connectors.loading);
+            assert!(!view.skills.loading);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn marketplace_skills_long_collection_pages_with_show_more(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let items: Vec<native_code_core::skills::catalog::CatalogSkill> = (0..70)
+        .map(|ix| test_catalog_skill(ix, "personal"))
+        .collect();
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.skills.items = items;
+            view.skills.loaded = true;
+            view.skills.loading = false;
+            view.skills.revision = view.skills.revision.wrapping_add(1);
+            view.skills.query.clear();
+            view.skills.category = "all".into();
+            view.skills.sort = SkillSort::Default;
+            view.skills_page = SEARCH_RESULT_LIMIT;
+            view.select_tab(MarketplaceTab::Skills, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    // A tall viewport keeps the "Show more" button reachable by a real click.
+    visual.simulate_resize(size(px(1200.), px(7000.)));
+    visual.run_until_parked();
+    settle(visual);
+    click_selector(visual, "marketplace-skills-category-personal");
+    assert!(has_selector(
+        visual,
+        "marketplace-skill-card-library-skill-000"
+    ));
+    assert!(!has_selector(
+        visual,
+        "marketplace-skill-card-library-skill-069"
+    ));
+    assert!(has_selector(visual, "marketplace-skills-show-more"));
+    click_selector(visual, "marketplace-skills-show-more");
+    assert!(has_selector(
+        visual,
+        "marketplace-skill-card-library-skill-069"
+    ));
+    assert!(!has_selector(visual, "marketplace-skills-show-more"));
+    assert!(has_selector(visual, "marketplace-skills-summary"));
+}

@@ -543,6 +543,11 @@ fn main() {
         fixtures::busy_workspace(&db, &cwd);
         sessions = db.sessions().unwrap_or_default();
     }
+    if !use_desktop && shell::marketplace_perf::requested() {
+        // The fixture profile is already onboarded: the welcome dialog must not
+        // cover the Marketplace surface a person would see.
+        let _ = db.save_setting(crate::onboarding::STORE_KEY, "1");
+    }
     if sessions.is_empty() {
         sessions.push(db.create("codex", &cwd).expect("create initial session"));
     }
@@ -688,6 +693,7 @@ fn main() {
                         shell.focus_active(window, cx);
                         shell.onboarding_if_first_run(window, cx);
                         shell.perf_settings(window, cx);
+                        shell.perf_marketplace(window, cx);
                         #[cfg(debug_assertions)]
                         if dock_fixture {
                             shell.seed_dock_fixture(cx);

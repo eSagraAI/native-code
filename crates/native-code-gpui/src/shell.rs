@@ -27,6 +27,7 @@ mod idle_agents;
 mod image_lightbox_tests;
 mod layout;
 mod live_agents;
+pub(crate) mod marketplace_perf;
 mod mobile_host;
 mod needs_you;
 #[cfg(test)]

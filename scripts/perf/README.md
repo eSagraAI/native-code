@@ -98,6 +98,28 @@ vistas raíz (`render:shell`, `render:conversation`, `render:transcript`,
 `render:dock`) para detectar repintados redundantes. Cualquier ejecución de la
 app acepta `NATIVE_CODE_FRAME_LOG=<archivo>`, no solo el replay.
 
+### Marketplace: `marketplace-run.ps1`
+
+Crea datos aislados con `catalog-cache.json` de 2500 apps remotas y 300 skills
+descubiertas, abre Marketplace y mide apertura/re-apertura, scroll, hover,
+búsqueda, categoría, orden, detalle, cambio de pestaña, resize e inactividad.
+
+```powershell
+# Perfil por fases + registro de frames (fps, draw, CPU principal, views, by)
+pwsh scripts/perf/marketplace-run.ps1 -Binary <native-code.exe> -Out marketplace.tsv
+# Capturas de Apps/Skills/Templates y sus detalles en oscuro/claro, 1600 y 860
+pwsh scripts/perf/marketplace-run.ps1 -Binary <native-code.exe> -Mode tour -Out shots -Look dark,light
+```
+
+- `-Mode perf` escribe una línea por fase (handler, frames, draw medio/máximo,
+  views, by, contadores) y el registro de frames por segundo con sus medias.
+  El perfil se marca como ya incorporado para que el diálogo de bienvenida no
+  tape Marketplace; las credenciales locales de detección directa siguen siendo
+  las de la máquina.
+- `-Mode tour` guarda `PNG` por página y aspecto (`<tema>-<ancho>-<página>`),
+  con un `*.ready` por captura que el script convierte y elimina.
+- `-KeepTemp` conserva el perfil temporal; `-DataDir` reutiliza una carpeta.
+
 El arranque deja hitos en el log de diagnósticos (`Workspace ready`, `First
 frame started/presented … ms after process start`) y, en builds de desarrollo,
 los tiempos `Startup: … ready in … ms` y `Shell constructed in … ms`.

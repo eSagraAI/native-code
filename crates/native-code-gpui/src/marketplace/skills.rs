@@ -3,7 +3,7 @@
 //! global enable toggle reuse the same core library as Settings → Skills.
 use super::*;
 use native_code_core::skills::catalog::{
-    self, CatalogSkill, SKILL_COLLECTIONS, SkillSort, filter_skill_refs, normalize_collection,
+    self, CatalogSkill, SKILL_COLLECTIONS, SkillSort, normalize_collection,
 };
 use native_code_core::skills::library::{self, ImportPreview, InstallAction, InstallReport};
 use std::path::Path;
@@ -26,9 +26,74 @@ pub(crate) struct SkillsState {
     pub detail_text: Option<(String, Result<String, String>)>,
     pub detail_generation: u64,
     pub generation: u64,
+    /// Bumped whenever `items` content changes, to invalidate derived caches.
+    pub revision: u64,
     pub task: Option<Task<()>>,
     pub detail_task: Option<Task<()>>,
     pub disabled_paths: Vec<String>,
+}
+
+/// Lowercased search haystacks over the current Skills items.
+pub(crate) struct SkillsIndex {
+    revision: u64,
+    len: usize,
+    haystacks: Vec<String>,
+}
+
+/// One rendered group of Skills cards (already capped to the visible slice).
+pub(crate) struct SkillSection {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) total: usize,
+    pub(super) skills: Vec<CatalogSkill>,
+}
+
+/// Everything the Skills tab derives from its items and filters. Rebuilt only
+/// when the items revision, query, collection, sort or page size changes.
+pub(crate) struct SkillsDerived {
+    pub(super) revision: u64,
+    pub(super) len: usize,
+    pub(super) query: String,
+    pub(super) category: String,
+    pub(super) sort: SkillSort,
+    pub(super) page: usize,
+    pub(super) counts: Vec<(&'static str, &'static str, usize)>,
+    pub(super) total: usize,
+    pub(super) installed: usize,
+    pub(super) filtered_count: usize,
+    pub(super) visible_filtered_count: usize,
+    pub(super) sections: Vec<SkillSection>,
+    pub(super) has_query: bool,
+    pub(super) active_category: String,
+    pub(super) remaining: usize,
+}
+
+fn collection_rank(collection: &str) -> u8 {
+    match collection {
+        "installed" => 0,
+        "project" => 1,
+        "personal" => 2,
+        _ => 3,
+    }
+}
+
+fn sort_skill_refs(skills: &mut [&CatalogSkill], sort: SkillSort) {
+    match sort {
+        SkillSort::Default => skills.sort_by_cached_key(|skill| {
+            (
+                collection_rank(&skill.collection),
+                skill.name.to_lowercase(),
+                skill.id.clone(),
+            )
+        }),
+        SkillSort::Name => skills.sort_by_cached_key(|skill| {
+            (
+                skill.name.to_lowercase(),
+                collection_rank(&skill.collection),
+                skill.id.clone(),
+            )
+        }),
+    }
 }
 
 fn report_notice(report: &InstallReport) -> String {
@@ -62,6 +127,7 @@ impl Marketplace {
                 match result {
                     Ok(items) => {
                         this.skills.items = items;
+                        this.skills.revision = this.skills.revision.wrapping_add(1);
                         this.skills.error = None;
                     }
                     Err(error) => {
@@ -185,6 +251,7 @@ impl Marketplace {
         if let Some(item) = self.skills.items.iter_mut().find(|item| item.id == id) {
             item.enabled = enabled;
         }
+        self.skills.revision = self.skills.revision.wrapping_add(1);
         cx.emit(MarketplaceEvent::SetSkillEnabled { path, enabled });
         cx.notify();
     }
@@ -549,10 +616,7 @@ impl Marketplace {
 
     fn skill_card(&mut self, skill: &CatalogSkill, cx: &mut Context<Self>) -> AnyElement {
         let id = skill.id.clone();
-        let selector = format!("marketplace-skill-card-{}", skill.id);
         let name = skill.name.clone();
-        let toggle_selector = format!("marketplace-skill-toggle-{}", skill.id);
-        let details_selector = format!("marketplace-skill-details-{}", skill.id);
         let enabled = skill.enabled;
         let toggle_label = if enabled { "Disable" } else { "Enable" };
         let toggle = secondary_button_with_leading(
@@ -564,8 +628,8 @@ impl Marketplace {
         )
         .aria_label(format!("{toggle_label} {name} for agents"))
         .debug_selector({
-            let selector = toggle_selector.clone();
-            move || selector.clone()
+            let id = skill.id.clone();
+            move || format!("marketplace-skill-toggle-{id}")
         })
         .h(px(28.))
         .px(px(10.))
@@ -577,8 +641,8 @@ impl Marketplace {
         let details = div()
             .id(SharedString::from(format!("skill-details-{}", skill.id)))
             .debug_selector({
-                let selector = details_selector.clone();
-                move || selector.clone()
+                let id = skill.id.clone();
+                move || format!("marketplace-skill-details-{id}")
             })
             .role(gpui::Role::Button)
             .aria_label(format!("View details for {name}"))
@@ -625,7 +689,10 @@ impl Marketplace {
                 "marketplace-skill-{}",
                 skill.id
             )))
-            .debug_selector(move || selector.clone())
+            .debug_selector({
+                let id = skill.id.clone();
+                move || format!("marketplace-skill-card-{id}")
+            })
             .relative()
             .w_full()
             .min_w(px(0.))
@@ -774,7 +841,13 @@ impl Marketplace {
                     .text_color(content(0.68))
                     .child("Loading skills…"),
             )
-            .child(div().grid().grid_cols(cols).gap_3().children(cards))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(card_rows(cards, usize::from(cols))),
+            )
             .into_any_element()
     }
 
@@ -849,10 +922,231 @@ impl Marketplace {
     pub(crate) fn skills_clear_filters(&mut self, cx: &mut Context<Self>) {
         self.skills.category.clear();
         self.skills.query.clear();
+        self.skills_page = SEARCH_RESULT_LIMIT;
         if let Some(input) = self.fields.get("skills-filter") {
             input.update(cx, |input, cx| input.set_text(String::new(), cx));
         }
         cx.notify();
+    }
+
+    fn skills_index(&mut self) -> Rc<SkillsIndex> {
+        let revision = self.skills.revision;
+        let len = self.skills.items.len();
+        if let Some(index) = &self.skills_index
+            && index.revision == revision
+            && index.len == len
+        {
+            return index.clone();
+        }
+        let haystacks = self
+            .skills
+            .items
+            .iter()
+            .map(|skill| {
+                let mut haystack = format!(
+                    "{} {} {} {} {} {} {}",
+                    skill.name,
+                    skill.description,
+                    skill.provider,
+                    skill.scope,
+                    skill.collection,
+                    skill.path,
+                    skill.version.as_deref().unwrap_or("")
+                );
+                if let Some(author) = skill.author.as_deref() {
+                    haystack.push(' ');
+                    haystack.push_str(author);
+                }
+                if let Some(source) = skill.source.as_deref() {
+                    haystack.push(' ');
+                    haystack.push_str(source);
+                }
+                for tag in &skill.tags {
+                    haystack.push(' ');
+                    haystack.push_str(tag);
+                }
+                haystack.to_lowercase()
+            })
+            .collect();
+        let index = Rc::new(SkillsIndex {
+            revision,
+            len,
+            haystacks,
+        });
+        self.skills_index = Some(index.clone());
+        index
+    }
+
+    /// Skills catalog derivations shared by every render with the same inputs.
+    pub(super) fn skills_derived(&mut self) -> Rc<SkillsDerived> {
+        let revision = self.skills.revision;
+        let len = self.skills.items.len();
+        let query = normalize_query(&self.skills.query);
+        let category = normalize_collection(&self.skills.category);
+        let sort = self.skills.sort;
+        let page = self.skills_page.max(SEARCH_RESULT_LIMIT);
+        if let Some(cached) = &self.skills_derived
+            && cached.revision == revision
+            && cached.len == len
+            && cached.query == query
+            && cached.category == category
+            && cached.sort == sort
+            && cached.page == page
+        {
+            return cached.clone();
+        }
+        let has_query = !query.is_empty();
+        let index = has_query.then(|| self.skills_index());
+        let scope: Vec<&CatalogSkill> = if let Some(index) = &index {
+            self.skills
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(ix, _)| index.haystacks[*ix].contains(&query))
+                .map(|(_, skill)| skill)
+                .collect()
+        } else {
+            self.skills.items.iter().collect()
+        };
+        let mut tally = vec![0usize; SKILL_COLLECTIONS.len()];
+        for skill in &scope {
+            if let Some(pos) = SKILL_COLLECTIONS
+                .iter()
+                .position(|(id, _)| *id == skill.collection)
+                && pos > 0
+            {
+                tally[pos] += 1;
+            }
+        }
+        tally[0] = scope.len();
+        let counts = SKILL_COLLECTIONS
+            .iter()
+            .enumerate()
+            .map(|(ix, (id, label))| (*id, *label, tally[ix]))
+            .collect();
+        let mut filtered: Vec<&CatalogSkill> = scope
+            .into_iter()
+            .filter(|skill| category == "all" || skill.collection == category)
+            .collect();
+        sort_skill_refs(&mut filtered, sort);
+        let filtered_count = filtered.len();
+        let total = self.skills.items.len();
+        let installed = self
+            .skills
+            .items
+            .iter()
+            .filter(|skill| skill.installed())
+            .count();
+        let mut remaining = 0;
+        let visible_filtered_count;
+        let sections: Vec<SkillSection> = if has_query {
+            visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
+            if filtered.is_empty() {
+                Vec::new()
+            } else {
+                let skills: Vec<CatalogSkill> = filtered
+                    .iter()
+                    .take(SEARCH_RESULT_LIMIT)
+                    .map(|skill| (*skill).clone())
+                    .collect();
+                let total = skills.len();
+                vec![SkillSection {
+                    id: "search".into(),
+                    label: "Results".into(),
+                    total,
+                    skills,
+                }]
+            }
+        } else if category != "all" {
+            let visible: Vec<CatalogSkill> = filtered.iter().take(page).copied().cloned().collect();
+            visible_filtered_count = visible.len();
+            remaining = filtered_count.saturating_sub(visible.len());
+            if filtered.is_empty() {
+                Vec::new()
+            } else {
+                vec![SkillSection {
+                    id: category.clone(),
+                    label: catalog::collection_label(&category).to_owned(),
+                    total: filtered_count,
+                    skills: visible,
+                }]
+            }
+        } else {
+            visible_filtered_count = filtered_count;
+            let mut sections: Vec<SkillSection> = Vec::new();
+            for (id, label) in SKILL_COLLECTIONS.iter().skip(1) {
+                let matched: Vec<&CatalogSkill> = filtered
+                    .iter()
+                    .copied()
+                    .filter(|skill| skill.collection == *id)
+                    .collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                let total = matched.len();
+                let skills = matched
+                    .into_iter()
+                    .take(SECTION_PREVIEW_LIMIT)
+                    .cloned()
+                    .collect();
+                sections.push(SkillSection {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                    total,
+                    skills,
+                });
+            }
+            let mut others: Vec<String> = Vec::new();
+            for skill in &filtered {
+                if !SKILL_COLLECTIONS
+                    .iter()
+                    .any(|(id, _)| *id == skill.collection)
+                    && !others.contains(&skill.collection)
+                {
+                    others.push(skill.collection.clone());
+                }
+            }
+            for collection in others {
+                let matched: Vec<&CatalogSkill> = filtered
+                    .iter()
+                    .copied()
+                    .filter(|skill| skill.collection == collection)
+                    .collect();
+                let total = matched.len();
+                let skills = matched
+                    .into_iter()
+                    .take(SECTION_PREVIEW_LIMIT)
+                    .cloned()
+                    .collect();
+                sections.push(SkillSection {
+                    id: collection.clone(),
+                    label: collection,
+                    total,
+                    skills,
+                });
+            }
+            sections
+        };
+        self.skills_builds += 1;
+        let derived = Rc::new(SkillsDerived {
+            revision,
+            len,
+            query,
+            category,
+            sort,
+            page,
+            counts,
+            total,
+            installed,
+            filtered_count,
+            visible_filtered_count,
+            sections,
+            has_query,
+            active_category: normalize_collection(&self.skills.category),
+            remaining,
+        });
+        self.skills_derived = Some(derived.clone());
+        derived
     }
 
     fn skill_import_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1644,16 +1938,16 @@ impl Marketplace {
         let initial_loading =
             self.skills.loading && !self.skills.loaded && self.skills.items.is_empty();
         let busy = self.skills.busy.is_some();
-        let has_query = !self.skills.query.trim().is_empty();
-        let active_category = normalize_collection(&self.skills.category);
-        let sort = self.skills.sort;
-        let total = self.skills.items.len();
-        let installed = self
-            .skills
-            .items
-            .iter()
-            .filter(|skill| skill.installed())
-            .count();
+        let derived = self.skills_derived();
+        let has_query = derived.has_query;
+        let active_category = derived.active_category.clone();
+        let total = derived.total;
+        let installed = derived.installed;
+        let filtered_count = derived.filtered_count;
+        let visible_filtered_count = derived.visible_filtered_count;
+        let counts = &derived.counts;
+        let sections = &derived.sections;
+        let remaining = derived.remaining;
 
         let detail_skill = match &self.detail {
             Some(MarketplaceDetail::Skill(id)) => self
@@ -1770,92 +2064,6 @@ impl Marketplace {
                             .into_any_element(),
                     );
                 }
-                let (counts, filtered_count, visible_filtered_count, sections) = {
-                    let items = &self.skills.items;
-                    let query_scope: Vec<&CatalogSkill> = if has_query {
-                        filter_skill_refs(items, &self.skills.query, "all", sort)
-                    } else {
-                        items.iter().collect()
-                    };
-                    let counts: Vec<(&'static str, &'static str, usize)> = SKILL_COLLECTIONS
-                        .iter()
-                        .map(|(id, label)| {
-                            let count = if *id == "all" {
-                                query_scope.len()
-                            } else {
-                                query_scope
-                                    .iter()
-                                    .filter(|skill| skill.collection == *id)
-                                    .count()
-                            };
-                            (*id, *label, count)
-                        })
-                        .collect();
-                    let filtered =
-                        filter_skill_refs(items, &self.skills.query, &active_category, sort);
-                    let filtered_count = filtered.len();
-                    let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
-                    let sections: Vec<(String, String, Vec<&CatalogSkill>)> = if has_query {
-                        if filtered.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![(
-                                "search".into(),
-                                "Results".into(),
-                                filtered.iter().take(SEARCH_RESULT_LIMIT).copied().collect(),
-                            )]
-                        }
-                    } else {
-                        let mut sections: Vec<(String, String, Vec<&CatalogSkill>)> = Vec::new();
-                        for (id, label) in SKILL_COLLECTIONS.iter().skip(1) {
-                            let matched: Vec<&CatalogSkill> = filtered
-                                .iter()
-                                .copied()
-                                .filter(|skill| skill.collection == *id)
-                                .collect();
-                            if !matched.is_empty() {
-                                sections.push(((*id).to_owned(), (*label).to_owned(), matched));
-                            }
-                        }
-                        let mut others: Vec<String> = Vec::new();
-                        for skill in &filtered {
-                            if !SKILL_COLLECTIONS
-                                .iter()
-                                .any(|(id, _)| *id == skill.collection)
-                                && !others.contains(&skill.collection)
-                            {
-                                others.push(skill.collection.clone());
-                            }
-                        }
-                        for collection in others {
-                            let matched: Vec<&CatalogSkill> = filtered
-                                .iter()
-                                .copied()
-                                .filter(|skill| skill.collection == collection)
-                                .collect();
-                            sections.push((collection.clone(), collection, matched));
-                        }
-                        sections
-                    };
-                    let capped = active_category == "all" && !has_query;
-                    let sections: Vec<(String, String, usize, Vec<CatalogSkill>)> = sections
-                        .into_iter()
-                        .map(|(id, label, skills)| {
-                            let total = skills.len();
-                            let visible: Vec<CatalogSkill> = if capped {
-                                skills
-                                    .into_iter()
-                                    .take(SECTION_PREVIEW_LIMIT)
-                                    .cloned()
-                                    .collect()
-                            } else {
-                                skills.into_iter().cloned().collect()
-                            };
-                            (id, label, total, visible)
-                        })
-                        .collect();
-                    (counts, filtered_count, visible_filtered_count, sections)
-                };
                 let show_chips = !counts.is_empty()
                     && (!has_query
                         || counts
@@ -1873,15 +2081,14 @@ impl Marketplace {
                         .into_any_element(),
                 ];
                 if show_chips {
-                    for (id, label, count) in counts.clone() {
+                    for &(id, label, count) in counts.iter() {
                         if count == 0 {
                             continue;
                         }
                         let selected = active_category == id;
-                        let selector = format!("marketplace-skills-category-{id}");
                         let chip = div()
                             .id(SharedString::from(format!("skills-chip-{id}")))
-                            .debug_selector(move || selector.clone())
+                            .debug_selector(move || format!("marketplace-skills-category-{id}"))
                             .role(gpui::Role::Button)
                             .aria_label(format!("Filter skills by {label}: {count} skills"))
                             .aria_selected(selected)
@@ -1922,6 +2129,7 @@ impl Marketplace {
                         let id_owned = id.to_owned();
                         let chip = activate_on_key(chip, cx, move |this, cx| {
                             this.skills.category = id_owned.clone();
+                            this.skills_page = SEARCH_RESULT_LIMIT;
                             cx.notify();
                         })
                         .when(selected, |d| {
@@ -1948,7 +2156,7 @@ impl Marketplace {
                     } else {
                         format!(
                             "Showing {} of {} {} skills",
-                            filtered_count,
+                            visible_filtered_count,
                             total,
                             crate::marketplace::catalog_collection_label(&active_category)
                         )
@@ -1986,10 +2194,12 @@ impl Marketplace {
                 } else {
                     let cols = self.grid_columns();
                     let mut section_els: Vec<AnyElement> = Vec::new();
-                    for (section_id, label, total_in_section, visible) in sections {
+                    for section in sections {
+                        let section_id = section.id.clone();
+                        let label = section.label.clone();
+                        let total_in_section = section.total;
+                        let visible = &section.skills;
                         let is_active = active_category == section_id;
-                        let count_selector = format!("marketplace-skills-count-{section_id}");
-                        let see_all_selector = format!("marketplace-skills-see-all-{section_id}");
                         let see_all = if has_query {
                             None
                         } else {
@@ -1998,9 +2208,12 @@ impl Marketplace {
                             } else {
                                 "See all ›"
                             };
+                            let see_all_id = section_id.clone();
                             let see_all = div()
                                 .id(SharedString::from(format!("skills-see-all-{section_id}")))
-                                .debug_selector(move || see_all_selector.clone())
+                                .debug_selector(move || {
+                                    format!("marketplace-skills-see-all-{see_all_id}")
+                                })
                                 .role(gpui::Role::Button)
                                 .aria_label(if is_active {
                                     format!("Show every skill collection instead of {label}")
@@ -2027,6 +2240,7 @@ impl Marketplace {
                             };
                             Some(activate_on_key(see_all, cx, move |this, cx| {
                                 this.skills.category = next_category.clone();
+                                this.skills_page = SEARCH_RESULT_LIMIT;
                                 cx.notify();
                             }))
                         };
@@ -2051,7 +2265,12 @@ impl Marketplace {
                                     )
                                     .child(
                                         div()
-                                            .debug_selector(move || count_selector.clone())
+                                            .debug_selector({
+                                                let section_id = section_id.clone();
+                                                move || {
+                                                    format!("marketplace-skills-count-{section_id}")
+                                                }
+                                            })
                                             .text_size(px(12.))
                                             .line_height(px(16.))
                                             .text_color(content(0.64))
@@ -2066,22 +2285,26 @@ impl Marketplace {
                             .iter()
                             .map(|skill| self.skill_card(skill, cx))
                             .collect();
-                        let grid_selector = format!("marketplace-skills-grid-{section_id}");
-                        let section_selector = format!("marketplace-skills-section-{section_id}");
+                        let rows = card_rows(cards, usize::from(grid_cols));
+                        let grid_id = section_id.clone();
                         section_els.push(
                             div()
-                                .debug_selector(move || section_selector.clone())
+                                .debug_selector(move || {
+                                    format!("marketplace-skills-section-{section_id}")
+                                })
                                 .flex()
                                 .flex_col()
                                 .gap_3()
                                 .child(header)
                                 .child(
                                     div()
-                                        .debug_selector(move || grid_selector.clone())
-                                        .grid()
-                                        .grid_cols(grid_cols)
+                                        .debug_selector(move || {
+                                            format!("marketplace-skills-grid-{grid_id}")
+                                        })
+                                        .flex()
+                                        .flex_col()
                                         .gap_3()
-                                        .children(cards),
+                                        .children(rows),
                                 )
                                 .into_any_element(),
                         );
@@ -2096,6 +2319,25 @@ impl Marketplace {
                                 .into_any_element(),
                         );
                     }
+                }
+                if remaining > 0 {
+                    let amount = remaining.min(SEARCH_RESULT_LIMIT);
+                    let label = format!("Show {amount} more");
+                    let more =
+                        secondary_button("marketplace-skills-show-more", label, false, false)
+                            .debug_selector(|| "marketplace-skills-show-more".into());
+                    let more = activate_on_key(more, cx, |this, cx| {
+                        this.skills_page = this.skills_page.saturating_add(SEARCH_RESULT_LIMIT);
+                        cx.notify();
+                    });
+                    section.push(
+                        div()
+                            .debug_selector(|| "marketplace-skills-more".into())
+                            .flex()
+                            .justify_center()
+                            .child(more)
+                            .into_any_element(),
+                    );
                 }
             }
         } else if let Some(skill) = detail_skill {
