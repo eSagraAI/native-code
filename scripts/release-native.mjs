@@ -8,11 +8,13 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withCargoInPath } from "./cargo-env.mjs";
@@ -64,6 +66,9 @@ function parseArguments(argv) {
       case "--notes-file":
         options.notesFile = value();
         break;
+      case "--host-packages":
+        options.hostPackages = value();
+        break;
       case "--repo":
         options.repo = value();
         break;
@@ -90,6 +95,8 @@ function printHelp() {
   --binary <ruta>       Usa un ejecutable concreto (implica no compilar)
   --out-dir <ruta>      Directorio de salida (por defecto dist/v<versión>)
   --notes-file <ruta>   Notas de release en Markdown (por defecto CHANGELOG)
+  --host-packages <dir> Paquetes de Native Code Host ya compilados (por defecto,
+                        los del workflow host.yml para el commit actual)
   --repo <owner/name>   Repositorio de GitHub (por defecto eSagraAI/native-code)
   --published-at <iso>  Fecha ISO de publicación del feed
   --skip-verify         Omite el verificador Rust offline (no recomendado)
@@ -139,6 +146,8 @@ ${notes.trim()}
 - Ejecutable portable: \`${portableName}\`
 - Checksums: \`SHA256SUMS.txt\`
 - Feed de actualizaciones firmado: \`latest.json\`
+- \`native-code-host-*.tar.gz\`: lo que Native Code instala en un Mac o Linux al
+  añadirlo en Ajustes → Connections; no hace falta descargarlo a mano
 
 ## Requisitos
 
@@ -147,6 +156,54 @@ administrador) y conserva tus datos al desinstalar salvo que pidas borrarlos.
 
 ${signatureNotice}
 `;
+}
+
+export const HOST_PACKAGES = ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"].map(
+  (name) => `native-code-host-${name}.tar.gz`,
+);
+
+/** Copy every host package into the release, checking it against its own SHA-256. */
+export function collectHostPackages(from, outDir) {
+  return HOST_PACKAGES.map((filename) => {
+    const source = join(from, filename);
+    if (!existsSync(source) || !existsSync(`${source}.sha256`)) {
+      throw new Error(`Falta ${filename} o su .sha256 en ${from}`);
+    }
+    const expected = readFileSync(`${source}.sha256`, "utf8").trim().split(/\s+/)[0];
+    const sha256 = sha256File(source);
+    if (sha256 !== expected) throw new Error(`El SHA-256 de ${filename} no coincide.`);
+    copyFileSync(source, join(outDir, filename));
+    writeFileSync(join(outDir, `${filename}.sha256`), `${sha256}  ${filename}\n`, "utf8");
+    return { filename, sha256 };
+  });
+}
+
+function downloadHostPackages({ repo, commit, into, env }) {
+  const runs = JSON.parse(
+    capture(
+      "gh",
+      [
+        "run", "list", "--repo", repo, "--workflow", "host.yml", "--commit", commit,
+        "--status", "success", "--limit", "1", "--json", "databaseId",
+      ],
+      { cwd: root, env },
+    ),
+  );
+  if (!runs.length) {
+    throw new Error(
+      `El workflow host.yml no tiene una ejecución correcta para ${commit}. Espera a que termine, lánzalo con \`gh workflow run host.yml --ref main\` o usa --host-packages <dir>.`,
+    );
+  }
+  for (const filename of HOST_PACKAGES) {
+    run(
+      "gh",
+      [
+        "run", "download", String(runs[0].databaseId), "--repo", repo,
+        "--name", filename.replace(".tar.gz", ""), "--dir", into,
+      ],
+      { cwd: root, env },
+    );
+  }
 }
 
 export function ghReleaseArgs({
@@ -166,6 +223,7 @@ export function ghReleaseArgs({
     join(outDir, installerName),
     join(outDir, "SHA256SUMS.txt"),
     join(outDir, "latest.json"),
+    ...HOST_PACKAGES.flatMap((name) => [join(outDir, name), join(outDir, `${name}.sha256`)]),
     "--repo",
     repo,
     "--title",
@@ -310,6 +368,26 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
+  let hostPackages = [];
+  if (options.hostPackages) {
+    hostPackages = collectHostPackages(resolve(options.hostPackages), outDir);
+  } else if (options.dryRun) {
+    console.warn("[release] --dry-run sin --host-packages: no se incluyen los paquetes del host remoto.");
+  } else {
+    const downloads = mkdtempSync(join(tmpdir(), "native-code-host-"));
+    try {
+      downloadHostPackages({
+        repo,
+        commit: capture("git", ["rev-parse", "HEAD"], { cwd: root }),
+        into: downloads,
+        env,
+      });
+      hostPackages = collectHostPackages(downloads, outDir);
+    } finally {
+      rmSync(downloads, { recursive: true, force: true });
+    }
+  }
+
   const portableName = `native-code-${version.raw}-windows-x64.exe`;
   const portablePath = join(outDir, portableName);
   copyFileSync(binary, portablePath);
@@ -347,6 +425,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   const checksumEntries = [
     { filename: portableName, sha256: sha256File(portablePath) },
     { filename: installer.filename, sha256: signedPackage.sha256 },
+    ...hostPackages,
   ];
   writeFileSync(
     join(outDir, "SHA256SUMS.txt"),
