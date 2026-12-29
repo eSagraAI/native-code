@@ -31,8 +31,6 @@ mod rooms;
 mod scheduler;
 mod search;
 mod skills;
-#[cfg(all(target_os = "macos", not(test)))]
-mod status;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -108,8 +106,6 @@ struct RunningHabit {
     opening: Option<Message>,
 }
 pub(crate) struct Bots {
-    #[cfg(all(target_os = "macos", not(test)))]
-    status: Option<status::Status>,
     parent_window: Option<gpui::AnyWindowHandle>,
     owner: WeakEntity<Shell>,
     store: Database,
@@ -287,56 +283,8 @@ impl Bots {
             view.update(cx, |v, cx| v.stop_if_busy(cx));
         }
     }
-    pub(crate) fn bind_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn bind_window(&mut self, window: &Window) {
         self.parent_window = Some(window.window_handle());
-        self.sync_status(cx);
-    }
-    fn sync_status(&mut self, _cx: &mut Context<Self>) {
-        #[cfg(all(target_os = "macos", not(test)))]
-        {
-            if !self.prefs.bot_menu_bar_icon {
-                self.status = None;
-                return;
-            }
-            if self.status.is_none() {
-                self.status = status::Status::new();
-            }
-            let entity = _cx.weak_entity();
-            let app = std::cell::RefCell::new(_cx.to_async());
-            let run = std::rc::Rc::new(move |id: &str| {
-                let _ = entity.update(&mut *app.borrow_mut(), |this, cx| {
-                    if id == "quit" {
-                        cx.quit();
-                    } else if id == "composer" {
-                        // The composer is its own panel: the workspace window
-                        // stays where it is, as in the Tauri menu.
-                        if let Some(handle) = this.parent_window {
-                            let owner = this.owner.clone();
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    let _ =
-                                        owner.update(cx, |o, cx| o.bot_quick_compose(window, cx));
-                                });
-                            });
-                        }
-                    } else if this.roster.get(id).is_some() {
-                        // Only the floating chat opens; the workspace keeps
-                        // whichever Bot or session it was showing.
-                        this.open_floating(id.into(), true, cx);
-                    }
-                });
-            });
-            let bots = self
-                .roster
-                .bots
-                .iter()
-                .map(|m| (m.id.clone(), m.label()))
-                .collect::<Vec<_>>();
-            if let Some(status) = &mut self.status {
-                status.update(&bots, run);
-            }
-        }
     }
     /// Screenshots' fixture: Bots that only exist in a throwaway dev database.
     #[cfg(debug_assertions)]
@@ -556,8 +504,6 @@ impl Bots {
             input
         });
         let mut this = Self {
-            #[cfg(all(target_os = "macos", not(test)))]
-            status: None,
             parent_window: None,
             owner,
             store,
@@ -1222,7 +1168,6 @@ impl Bots {
         }
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.sync_status(cx);
         cx.emit(Changed);
         cx.notify();
     }

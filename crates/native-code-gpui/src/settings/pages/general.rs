@@ -12,11 +12,14 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 /// What closing the window does, on this desktop as it is now.
 fn close_to_tray_hint() -> &'static str {
-    #[cfg(any(windows, target_os = "linux"))]
     if !crate::tray::available() {
         return "This desktop shows no tray, so closing the window quits.";
     }
-    "Agents keep running when the window closes."
+    if cfg!(target_os = "macos") {
+        "Agents keep running. The Dock icon brings the window back."
+    } else {
+        "Agents keep running when the window closes."
+    }
 }
 
 impl SettingsView {
@@ -114,6 +117,9 @@ impl SettingsView {
                     false,
                     "Ask the screen",
                     Some(match &self.ctx.ask_screen_error {
+                        _ if !crate::platform::reads_screen() => {
+                            "macOS has to allow it to read the screen first.".into()
+                        }
                         // The buttons beside it already say what to do next.
                         Some(error) => error
                             .split_inclusive(". ")
@@ -126,7 +132,14 @@ impl SettingsView {
                     }),
                     {
                         let mut controls = Vec::new();
-                        if self.ctx.ask_screen_error.is_some() {
+                        if !crate::platform::reads_screen() {
+                            controls.push(
+                                secondary_button("ask-screen-allow", "Allow…", false, false)
+                                    .aria_label("Allow Ask the screen to read the screen")
+                                    .on_click(|_, _, cx| crate::platform::ask_to_read_screen(cx))
+                                    .into_any_element(),
+                            );
+                        } else if self.ctx.ask_screen_error.is_some() {
                             controls.push(
                                 secondary_button("ask-screen-retry", "Retry", false, false)
                                     .on_click(cx.listener(|_, _, _, cx| {
@@ -241,27 +254,41 @@ impl SettingsView {
                 |p, on| p.top_dock_autohide = on,
             ));
         }
-        if crate::platform::tray() {
+        if cfg!(target_os = "macos") {
             advanced.push(self.toggle_row(
-                "close-to-tray",
+                "menu-bar-icon",
                 false,
-                "Close to tray",
-                Some(close_to_tray_hint()),
-                p.close_to_tray,
+                "Menu bar icon",
+                Some("Working threads, Bots and the Quick Composer."),
+                p.bot_menu_bar_icon,
                 cx,
-                |p, on| p.close_to_tray = on,
+                |p, on| p.bot_menu_bar_icon = on,
             ));
-            if p.close_to_tray {
-                advanced.push(self.toggle_row(
-                    "tray-finish-notifications",
-                    false,
-                    "Tray notices when a turn finishes",
-                    None,
-                    p.tray_finish_notifications,
-                    cx,
-                    |p, on| p.tray_finish_notifications = on,
-                ));
-            }
+        }
+        advanced.push(self.toggle_row(
+            "close-to-tray",
+            false,
+            if cfg!(target_os = "macos") {
+                "Keep running when the window closes"
+            } else {
+                "Close to tray"
+            },
+            Some(close_to_tray_hint()),
+            p.close_to_tray,
+            cx,
+            |p, on| p.close_to_tray = on,
+        ));
+        // On macOS every notice goes through Notifications, above.
+        if p.close_to_tray && cfg!(not(target_os = "macos")) {
+            advanced.push(self.toggle_row(
+                "tray-finish-notifications",
+                false,
+                "Tray notices when a turn finishes",
+                None,
+                p.tray_finish_notifications,
+                cx,
+                |p, on| p.tray_finish_notifications = on,
+            ));
         }
         let version = crate::notifications::updater::version();
         let about = vec![

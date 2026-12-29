@@ -461,7 +461,11 @@ impl Shell {
         // read the shell without re-entering its mutable update.
         let app: &mut App = cx;
         app.defer(move |cx| {
-            let result = cx.open_window(options, |_, cx| {
+            let result = cx.open_window(options, |window, cx| {
+                #[cfg(all(target_os = "macos", not(test)))]
+                crate::traffic_lights::floating_panel(window, true);
+                #[cfg(any(not(target_os = "macos"), test))]
+                let _ = window;
                 cx.new(|cx| ThreadPopupView::new(owner.clone(), id, focus, cx))
             });
             let _ = owner.update(cx, |shell, cx| {

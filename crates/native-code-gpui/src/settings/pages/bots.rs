@@ -34,17 +34,6 @@ impl SettingsView {
                 |this, on, cx| this.update(cx, |p| p.rail_bots_pinned = on),
             )],
         )];
-        if cfg!(target_os = "macos") {
-            advanced.push(self.toggle_row(
-                "bot-menu-bar-icon",
-                false,
-                "Menu bar icon",
-                None,
-                p.bot_menu_bar_icon,
-                cx,
-                |p, on| p.bot_menu_bar_icon = on,
-            ));
-        }
         let mut active = Vec::new();
         let mut archived = Vec::new();
         for (ix, bot) in self.ctx.bots.clone().into_iter().enumerate() {

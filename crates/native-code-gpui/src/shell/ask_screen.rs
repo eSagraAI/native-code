@@ -44,6 +44,13 @@ impl Shell {
         if self.ask.opening || self.ask.is_open() || !self.workspace.preferences.ask_screen {
             return;
         }
+        if !crate::platform::reads_screen() {
+            self.ask.seat = None;
+            self.error = Some(crate::platform::SCREEN_DENIED.into());
+            crate::platform::ask_to_read_screen(cx);
+            cx.notify();
+            return;
+        }
         self.ask.opening = true;
         self.ask.previous_foreground = crate::ask_screen::previous_foreground();
         let work = cx

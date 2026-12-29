@@ -16,6 +16,138 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-29**.
 
+## Versión de escritorio para macOS (2026-12-29)
+
+Rama `nc/native-2756183097748970-1798571797567` sobre `dev` (`0debaf1`). Rust
+1.101.0 y Node 22.24.0 en el Mac; 1.100.1 y 24.22.3 en Windows. Se probó en un
+**MacBook Pro Intel** (`x86_64`, macOS 15.8.5, build 24H350) por SSH, con datos
+aislados (`NATIVE_CODE_DATA_DIR` y `--dev-data`). **No se ejecutó en Apple
+Silicon** y no se publicó nada. Las capturas no están versionadas.
+
+### Compilación y paquetes
+
+- `scripts/package-macos.sh --out … --arch x64` (release, `x86_64-apple-darwin`):
+  `NativeCode_0.9.0_x64.dmg` (44,3 MB) y `NativeCode_0.9.0_x64.zip` (39,4 MB),
+  cada uno con su `.sha256`; `shasum -a 256 -c` OK.
+- El `.dmg` monta con `Native Code.app` y el enlace `Applications`; el `.zip`
+  se extrae con `ditto -x -k`; en ambos `codesign --verify --deep --strict` OK y
+  `Contents/MacOS/native-code --version` imprime `Native Code 0.9.0`.
+- Firma **ad-hoc** (`flags=0x2(adhoc)`, `TeamIdentifier=not set`), `lipo -archs`
+  = `x86_64`. `Info.plist`: `CFBundleIdentifier=ai.esagra.nativecode`,
+  `LSMinimumSystemVersion=12.3`, `CFBundleIconFile=native-code.icns`,
+  `NativeCodeDataMode=native-code-data`, `NSAppleEventsUsageDescription`;
+  `Contents/Resources/licenses` con `LICENSE`, `NOTICE`, `LICENSE-BLOUB-MIT`,
+  `LICENSE-CUA-DRIVER-MIT`, `LICENSE-GPUI-APACHE`, `LICENSE-MERMAID-MIT`,
+  `hugeicons.LICENSE`, `dark-plus.LICENSE`, `native-editor.LICENSE.txt` y
+  `material-icons.LICENSE`.
+- **arm64**: `scripts/package-macos.sh --arch arm64` cruza desde el Mac Intel y
+  deja `NativeCode_0.9.0_arm64.dmg` y `NativeCode_0.9.0_arm64.zip` con su
+  `.sha256`; `shasum -a 256 -c` OK, `lipo -archs` = `arm64` en el binario, en el
+  `.app` del `.dmg` y en el extraído del `.zip`, y `codesign --verify --deep
+  --strict` OK. No se ha ejecutado (un Intel no corre arm64). `verifyMacosPackages`
+  con los cuatro paquetes ad-hoc reales (x64 y arm64) los reconoce sin objetivos
+  de updater y `ghReleaseArgs` los incluye.
+- Node en el Mac: `node --test scripts/bundle-native-macos.test.mjs
+  scripts/package-native.test.mjs scripts/native-update.test.mjs` → **26/26**
+  (sin omitidas; incluye la notarización simulada de macOS y el script de menú
+  del tarball de Linux).
+
+### Interfaz y plataforma
+
+Sobre las builds reales (release y `native-dev`), con una librería inyectada
+por `DYLD_INSERT_LIBRARIES` en el proceso propio para enviar eventos y capturar
+sus ventanas; no se concedió ningún permiso TCC:
+
+- Arranque con onboarding de 3 pasos y Marketplace desde el paso 2; ventana
+  principal, sidebar, composer y selector de proveedor.
+- **Semáforos nativos** y barra de menús (`Native Code`, Archivo, Editar, Ver,
+  Ventana, Ayuda) con sus atajos Cmd; `Settings…` y `Quit Native Code` desde el
+  menú funcionan y el proceso sale limpio.
+- **Bandeja**: `NSStatusItem` con la plantilla monocroma 18×18, tooltip y menú
+  `Hide/Show Native Code`, `Quick Composer`, `Quit Native Code`; ocultar y
+  mostrar la ventana desde el menú cambia su visibilidad sin matar el proceso.
+- **Quick Composer** desde el menú de la bandeja: panel flotante 680×155 con el
+  campo enfocado, proveedor y acciones (`start`, `start and open`).
+- **Cerrar la ventana** con el botón rojo la oculta, el proceso sigue vivo con
+  el icono del Dock; `open -a` (reopen del Dock) recupera la misma instancia y
+  la ventana vuelve visible y con foco. No se creó un segundo proceso.
+- **Dock lateral** (panel `GPUIPanel` 497×640 en el borde derecho, no activante,
+  `ignoresMouseEvents=1` en reposo): al llevar el puntero sobre la pestaña pasa
+  a `0` y se despliega (botón +), y al salir vuelve a `1`; pulsar el botón abre
+  el menú del dock y le da foco de teclado (`key=1`), y la ventana principal
+  recupera el foco al hacer clic en ella. Se corrigió que AppKit dibujaba sombra
+  y marco alrededor del rectángulo vacío: el panel pasó a ser un `NSPanel`
+  **borderless** no activante (`setHasShadow(false)`,
+  `setTitlebarSeparatorStyle(None)` y `setStyleMask(Borderless |
+  NonactivatingPanel)` en `platform/macos.rs`; medido `style=0x80`,
+  `hasShadow=0`, `canBecomeKeyWindow=1`). El usuario confirmó en pantalla que,
+  tras desactivar la sombra y dejar el panel borderless, el dock se ve limpio
+  sin rectángulo ni línea alrededor.
+- **Teclado**: Tab recorre el foco con anillo visible, la barra de búsqueda y
+  los campos de texto aceptan escritura sintética.
+- **Settings → General**: Ask the screen muestra que falta el permiso de
+  Grabación de pantalla (`Allow…` + `Shortcut`) y Quick Composer muestra
+  `⌘⇧Space from any app.` sin error de registro. Las filas de **Advanced**
+  (`Menu bar icon`, `Keep running when the window closes`) no se vieron en
+  pantalla porque el desplazamiento sintético no llegó a la lista; su efecto sí
+  (icono en la barra presente y cerrar oculta sin salir).
+- **Permisos**: al arrancar apareció el diálogo del sistema de permiso de
+  notificaciones (no se respondió). No se concedió Grabación de pantalla.
+
+### Vault en macOS
+
+- **Llavero**: app release lanzada en la sesión gráfica (`open -a` con
+  `--env NATIVE_CODE_DATA_DIR=…`): al arrancar creó `vault/vault.ncv` con
+  `"key_mode": "keyring"` y sin clave en claro en el archivo; Settings → Vault
+  mostró **Ready**; se añadió la entrada `OpenAI prueba` y el valor no aparece
+  en `vault.ncv`; tras salir con el menú y relanzar, el vault se abrió solo con
+  la entrada presente.
+- **Sin Llavero accesible** (app lanzada por SSH, donde el Llavero de inicio
+  devuelve `User interaction is not allowed`): Settings → Vault muestra el aviso
+  con la causa («No system keyring is available… Unlock the login keychain in
+  Keychain Access, or protect the vault with a master passphrase.») y el alta
+  con passphrase; se creó un vault `"key_mode": "passphrase"` (la passphrase no
+  está en el archivo); tras reiniciar aparece **Unlock your vault** (Locked) y
+  con la passphrase pasa a **Ready**.
+- El vault con clave en el Llavero queda abierto solo en la sesión gráfica; en
+  SSH el sistema no da acceso al Llavero y cae a passphrase, como en Linux sin
+  Secret Service.
+- **Build ad-hoc distinta**: con una build nueva (otra CDHash), macOS mostró su
+  diálogo de permiso para acceder a la llave del vault creado por la build
+  anterior. Tras pulsar «Permitir siempre» (lo hizo el usuario), la entrada ya
+  no aparecía en el Llavero —`NoEntry` por la API, y el listado completo de
+  contraseñas genéricas no muestra ninguna `ai.esagra.nativecode.vault`— y el
+  vault quedó `Unavailable` («The system keyring has no key for this vault…»).
+  Con la misma build sí abre. Queda pendiente explicarlo con una build estable
+  (Developer ID); la entrada de prueba del Llavero no dejó restos.
+
+### Tests y checks
+
+- Mac, Node: `bundle-native-macos.test.mjs`, `package-native.test.mjs`,
+  `native-update.test.mjs` → 26 pasan, 0 fallan.
+- Windows (Rust 1.100.1): `cargo fmt --all -- --check` OK;
+  `cargo check --locked --all-targets --profile native-dev` OK;
+  `cargo clippy --locked -p native-code-core -p native-code-gpui
+  -p native-code-host --all-targets --profile native-dev -- -D warnings` OK;
+  `cargo test --locked -p native-code-core --lib app_update` → 11/11;
+  `cargo test --locked -p native-code-gpui --bin native-code -- --test-threads=1
+  global_hotkey tray:: dock:: ask_screen:: settings:: vault` → 158/158;
+  `npm run check:fast` OK.
+- Mac (Rust 1.101.0): `cargo clippy --locked -p native-code-core
+  -p native-code-gpui -p native-code-host --all-targets --profile native-dev --
+  -D warnings -A clippy::items_after_test_module` OK sobre el estado final (dos
+  avisos nuevos de 1.101 en código ajeno a este cambio: `git_picker.rs` y
+  `pickers.rs`).
+- Windows (estado final tras el último cambio de código): `cargo fmt --all --
+  --check` OK, `cargo check --locked --all-targets --profile native-dev` OK,
+  `cargo clippy … -- -D warnings` OK y `npm run check:fast` OK.
+
+No ejecutado: ejecución en Apple Silicon, captura real de Ask the screen con
+ScreenCaptureKit, disparo del atajo global sintetizado, entrega real de
+notificaciones, firma Developer ID y notarización con certificado real,
+actualización desde un feed firmado publicado, edición en el editor con IME y
+accesibilidad.
+
 ## Versión de escritorio para Linux (2026-12-29)
 
 Rama `nc/native-4294401946981863-1798564948475` sobre `dev` (`27995f7`), Rust

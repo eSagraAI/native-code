@@ -78,6 +78,7 @@ const requiredFiles = [
   "docs/adr/0008-host-propio-para-maquinas-remotas.md",
   "scripts/package-host.sh",
   "scripts/package-linux.sh",
+  "scripts/package-macos.sh",
   "scripts/linux/Dockerfile",
   "scripts/linux/add-to-menu.sh",
   "crates/native-code-host/Cargo.toml",

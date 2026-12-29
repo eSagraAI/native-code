@@ -123,6 +123,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+#[cfg(target_os = "macos")]
+pub(crate) use tray_icon::reopen;
 
 actions!(
     workspace,
@@ -759,10 +761,8 @@ pub(crate) struct Shell {
     /// itself while the app sits in the tray.
     window_visible: bool,
     /// The channel the notification-area icon sends its clicks through.
-    #[cfg(any(windows, target_os = "linux"))]
     tray_commands: Option<gpui::Task<()>>,
     /// The "still running" balloon is once per run.
-    #[cfg(any(windows, target_os = "linux"))]
     tray_hinted: bool,
     /// Repaints the live agents card when one of its elapsed times changes.
     live_tick: Option<gpui::Task<()>>,
@@ -1354,9 +1354,7 @@ impl Shell {
             thread_popups_opening: HashSet::new(),
             window_handle: None,
             window_visible: true,
-            #[cfg(any(windows, target_os = "linux"))]
             tray_commands: None,
-            #[cfg(any(windows, target_os = "linux"))]
             tray_hinted: false,
             live_tick: None,
             live_next_change: 1000,
@@ -1920,7 +1918,7 @@ impl Shell {
             self.unseen_finished.remove(&id);
         } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
             self.unseen_finished.insert(id);
-            #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+            #[cfg(not(test))]
             if !self.window_visible
                 && self.workspace.preferences.tray_finish_notifications
                 && !self.native_notifications_active()
@@ -9415,7 +9413,7 @@ impl Render for Shell {
         }
         if let Some(m) = &self.bots {
             m.read(cx).hide_html(cx);
-            m.update(cx, |m, cx| m.bind_window(window, cx));
+            m.update(cx, |m, _| m.bind_window(window));
         }
         self.render_passes += 1;
         if let Some((id, tab)) = self.pending_review.take()
@@ -9558,19 +9556,7 @@ impl Render for Shell {
                 shell
                     .update(cx, |shell, cx| {
                         shell.save_window_state(window, cx);
-                        #[cfg(all(target_os = "macos", not(test)))]
-                        if shell.workspace.preferences.close_to_tray
-                            && shell.workspace.preferences.bot_menu_bar_icon
-                            && shell
-                                .bots
-                                .as_ref()
-                                .is_some_and(|m| !m.read(cx).roster.bots.is_empty())
-                            && !shell.unsaved_files(cx)
-                        {
-                            crate::traffic_lights::hide(window);
-                            return false;
-                        }
-                        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
+                        #[cfg(not(test))]
                         if shell.hide_to_tray(window, cx) {
                             return false;
                         }

@@ -10,10 +10,8 @@ firma Authenticode, por lo que Windows puede mostrar un aviso de SmartScreen.
 El proceso de release propio está documentado en [`RELEASES.md`](RELEASES.md).
 Esta guía explica también cómo compilarlo y ejecutarlo desde el código fuente.
 
-> **Plataforma principal: Windows 10/11 x64.** Hay también una versión de
-> escritorio para [Linux](#linux), más reciente y con sus
-> [límites](LIMITATIONS.md). La sección de macOS se conserva como
-> **referencia para un puerto futuro**.
+> **Plataforma principal: Windows 10/11 x64.** Hay también versión de escritorio
+> para [Linux](#linux) y [macOS](#macos), con sus [límites](LIMITATIONS.md).
 
 ## Requisitos comunes
 
@@ -130,33 +128,112 @@ npm run build   # perfil release; en Windows no abre la app
   lectura de preferencias desde WebView2 existe pero no está verificada con
   perfiles reales; el cierre a la bandeja (close-to-tray) sigue pendiente.
 
-## macOS (puerto futuro — referencia heredada)
+## macOS
 
-> Sin trabajo ni verificación activos en esta fase. El código y los scripts se
-> conservan para cuando se aborde el port.
+Funciona en **macOS 12.3 o posterior**, en Intel x86_64 y Apple Silicon arm64.
+Necesita Xcode Command Line Tools (`xcode-select --install`) y Rust estable
+instalado con `rustup` (`rustup target add x86_64-apple-darwin
+aarch64-apple-darwin` para el nativo y el otro). Para empaquetar se usan
+`codesign`, `hdiutil`, `ditto`, `lipo` y `xcrun` del sistema.
 
-- Requisitos: Xcode o Command Line Tools con SDK de macOS (`xcode-select
-  --install`). Para el empaquetado y la firma se usan `codesign`, `hdiutil`,
-  `ditto`, `lipo` y `xcrun` del sistema.
-- `npm run dev` y `npm run build` empaquetan el bundle con
-  `scripts/bundle-native-macos.sh`, que:
-  - copia el ejecutable en `Contents/MacOS/native-code`;
-  - copia el icono propio `assets/branding/icon.icns` (el `Assets.car` Liquid
-    Glass de macOS 26 se generará al verificar el port);
-  - copia `LICENSE`, `NOTICE`, las licencias de `docs/licenses/` y las licencias
-    de assets a `Contents/Resources/licenses/`;
-  - escribe `Info.plist` con `CFBundleIdentifier = ai.esagra.nativecode` y
-    `NativeCodeDataMode` (`dev-data` o `native-code-data`);
-  - firma con identidad ad-hoc (`-`) salvo que se defina
-    `NATIVE_CODE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
-    runtime y `assets/branding/Entitlements.plist`).
-- En macOS `npm run build` deja `crates/native-code-gpui/target/release/Native Code.app`.
-- Empaquetado avanzado:
-  `scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]` exige una
-  identidad **Developer ID** y credenciales de notarización (`APPLE_SIGNING_IDENTITY`,
-  `APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`) y rechaza firmas
-  ad-hoc. Genera `.dmg` y `.app.tar.gz` con nombres `NativeCode_*`. No guardes
-  credenciales de firma en el repositorio.
+```bash
+npm run dev     # desarrollo: datos de desarrollo aislados
+npm run build   # release; no abre la app
+open "crates/native-code-gpui/target/release/Native Code.app"
+```
+
+Los dos empaquetan el bundle con `scripts/bundle-native-macos.sh`, que:
+
+- copia el ejecutable en `Contents/MacOS/native-code` (se lanza directamente,
+  sin launcher que haga `exec`, porque macOS rechaza el ítem de la barra de
+  menús tras `exec`);
+- copia el icono `assets/branding/icon.icns`, `LICENSE`, `NOTICE`, las
+  licencias de `docs/licenses/` y las de assets a `Contents/Resources/licenses/`;
+- escribe `Info.plist` con `CFBundleIdentifier = ai.esagra.nativecode`,
+  `LSMinimumSystemVersion = 12.3`, `NSAppleEventsUsageDescription` y
+  `NativeCodeDataMode` (`dev-data` o `native-code-data`);
+- firma con identidad ad-hoc (`-`) salvo que se defina
+  `NATIVE_CODE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
+  runtime y `assets/branding/Entitlements.plist`).
+
+Datos: la app release usa
+`~/Library/Application Support/ai.esagra.nativecode/native-code.db`; `npm run
+dev` y las builds con `NativeCodeDataMode = dev-data` usan
+`~/Library/Application Support/Native Code Development`. `NATIVE_CODE_DATA_DIR`
+aísla cualquier build.
+
+### Lo que la app aprovecha del escritorio
+
+- **Llavero** (`login`): abre el vault solo. Sin él se pide una passphrase
+  maestra, y si está bloqueado el error remite a Acceso a Llaveros. Ver
+  [`VAULT.md`](VAULT.md).
+- **Bandeja**: icono de plantilla en la barra de menús (Settings → General →
+  **Menu bar icon**) con hilos trabajando, Bots y Quick Composer. El icono del
+  Dock recupera la ventana oculta aunque el icono de la barra esté apagado:
+  cerrar la ventana no termina la app si **Keep running when the window closes**
+  está activo.
+- **Barra de menús y atajos Cmd**: Acerca de, Ajustes…, Buscar actualizaciones…,
+  Ocultar/Ocultar otros/Mostrar todos, Salir, Archivo/Editar/Ver/Ventana/Ayuda
+  con sus atajos (`⌘Q`, `⌘W`, `⌘M`, `⌘H`, `⌘C`/`⌘V`…). Semáforos nativos en la
+  barra de título; los paneles flotantes (chat, hilo, dock) no roban foco.
+- **Notificaciones** por Notification Center, con el mismo filtro de duplicados
+  que Windows y Linux.
+- **Atajo global** (Ask the screen `Alt+Q` y Quick Composer): HIToolbox
+  (`RegisterEventHotKey`), sin permiso de Accesibilidad.
+- **Ask the screen**: ScreenCaptureKit en macOS 14 o posterior y
+  `CGDisplayCreateImage` antes. Exige el permiso de **Grabación de pantalla**;
+  la primera vez la app lo pide y, si falta, Settings → General muestra
+  **Allow…** y Ask the screen lo explica. Ver [`ASK_SCREEN.md`](ASK_SCREEN.md).
+- **Dock**, chat en ventana propia y popup de hilo: AppKit coloca la ventana
+  junto al área de trabajo de la pantalla principal y recorta el puntero a lo
+  dibujado. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
+- **Diálogos** abrir/guardar, abrir URLs y revelar en Finder: paneles nativos de
+  GPUI/AppKit. **Fuentes**: `.SystemUIFont` (San Francisco) y `Menlo` para
+  código y terminal.
+- **Emoji y paneles HTML**: los paneles HTML usan el fallback de texto, igual
+  que en Linux; el alojamiento de medios necesita soporte de plataforma.
+
+### Empaquetar, firmar y notarizar
+
+`scripts/package-macos.sh [--out DIR] [--arch x64|arm64]` compila
+`native-code-gpui` en `--release` para `x86_64-apple-darwin` o
+`aarch64-apple-darwin` (por defecto la arquitectura de la máquina) y deja en
+`dist/macos` (o `--out`) los paquetes de esa arquitectura con su `.sha256`. No
+publica nada:
+
+```bash
+scripts/package-macos.sh --out dist/macos --arch x64
+scripts/package-macos.sh --out dist/macos --arch arm64   # cruza desde Intel si hay target
+```
+
+- **Sin Developer ID** (sin `APPLE_SIGNING_IDENTITY`, o `-`): firma ad-hoc y
+  genera `NativeCode_<versión>_<x64|arm64>.dmg` y `NativeCode_<versión>_<x64|arm64>.zip`.
+  El `.dmg` lleva el `.app` y un acceso directo a `/Applications`. La primera
+  vez macOS pide permitirla en Ajustes del Sistema → Privacidad y seguridad →
+  «Abrir igualmente». No entra en el feed del updater: la app avisa de la
+  versión nueva y enlaza a la descarga, pero no se sustituye sola.
+- **Con Developer ID** (`APPLE_SIGNING_IDENTITY="Developer ID Application: …"`,
+  `APPLE_API_KEY_PATH`, `APPLE_API_KEY` y `APPLE_API_ISSUER`): firma con
+  endurecimiento de runtime, notariza y grapa `.app` y `.dmg` con `notarytool`
+  y `stapler`, verifica con `codesign --verify --deep --strict` y
+  `spctl --assess --type execute`, y genera además
+  `NativeCode_<versión>_<x64|arm64>.app.tar.gz`, que es lo que el updater
+  instala (objetivo `darwin-x86_64-app` o `darwin-aarch64-app`).
+- `node scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]`
+  empaqueta un binario ya compilado con el mismo criterio (ad-hoc o Developer
+  ID según `APPLE_SIGNING_IDENTITY`).
+- El updater se activa al compilar con `NATIVE_CODE_UPDATER_PUBKEY` (el release
+  lo fija). Un `.app` firmado por un equipo (Developer ID) instalado fuera de
+  `AppTranslocation` se actualiza solo: descarga el `.app.tar.gz`, valida firma,
+  SHA-256, tamaño, `codesign` y `spctl`, cambia el bundle (con autorización si
+  `/Applications` no es escribible) y se relanza. Un `.app` ad-hoc se trata como
+  tarball: avisa de la versión nueva y enlaza a la descarga, sin sustituirse
+  solo. Un `.app` abierto desde la carpeta de cuarentena (`AppTranslocation`)
+  ni siquiera comprueba versiones: pide moverlo a Aplicaciones y abrirlo desde
+  allí.
+- El proceso de release (`npm run release -- --macos-packages dist/macos`) está
+  en [`RELEASES.md`](RELEASES.md#app-de-macos). No guardes credenciales de firma
+  en el repositorio.
 
 ## Linux
 

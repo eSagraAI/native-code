@@ -19,6 +19,7 @@ use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString};
 use objc2_user_notifications::*;
 
 use super::{Notification, Permission, Target, resolved};
+use crate::notifications::delivery::NotificationGate;
 
 const CATEGORY: &str = "native-code.session";
 const SHOW: &str = "native-code.session.show";
@@ -63,6 +64,7 @@ define_class!(
 );
 
 thread_local! {
+    static GATE: RefCell<NotificationGate> = RefCell::new(NotificationGate::default());
     // The center retains its delegate weakly. Keep ours alive for the process.
     static DELEGATE: RefCell<Option<Retained<Delegate>>> = const { RefCell::new(None) };
 }
@@ -161,6 +163,14 @@ pub fn show(_app: &gpui::App, notification: Notification) -> Receiver<Result<(),
     let Some(center) = center() else {
         return resolved(Err("Notifications require an app bundle".into()));
     };
+    let key = match Target::from_tag(&notification.tag) {
+        Some(target) => format!("{}|{}", target.key(), notification.body),
+        None => format!("{}|{}", notification.tag, notification.body),
+    };
+    let now = native_code_core::time::now_ms();
+    if !GATE.with(|gate| gate.borrow_mut().allow(&key, now)) {
+        return resolved(Ok(()));
+    }
     let (sender, receiver) = mpsc::channel();
     let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
         if map_settings(unsafe { settings.as_ref() }) != Permission::Granted {

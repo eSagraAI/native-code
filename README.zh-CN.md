@@ -22,7 +22,9 @@
 运行时没有 webview、React，也没有 Node.js。
 
 **Windows 10/11 x64** 是主要平台。另有 **Linux x86_64** 桌面版
-（[安装](docs/INSTALL.md#linux)）；macOS 是未来移植目标。
+（[安装](docs/INSTALL.md#linux)）和 **macOS**（Intel 与 Apple Silicon，
+[构建与打包](docs/INSTALL.md#macos)）；限制见
+[`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)。
 
 ## 下载
 

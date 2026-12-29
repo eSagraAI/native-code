@@ -3,7 +3,8 @@
 //! On Windows a hidden message window owned by the UI thread receives
 //! `WM_HOTKEY` from `RegisterHotKey`; GPUI's existing message pump dispatches
 //! it, so there is no polling thread. Dropping a registration unregisters the
-//! key and destroys its hidden window. Linux grabs the key from the X server.
+//! key and destroys its hidden window. Linux grabs the key from the X server and
+//! macOS asks HIToolbox for it.
 
 /// A parsed shortcut: Win32 virtual-key code plus `MOD_*` flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,25 +28,26 @@ pub(crate) enum HotkeyError {
 }
 
 impl HotkeyError {
-    pub(crate) fn user_message(&self) -> String {
+    /// What to tell the user about `feature`, which asked for the shortcut.
+    pub(crate) fn user_message(&self, feature: &str) -> String {
         match self {
             Self::MissingModifier => {
-                "Ask the screen needs a modifier key (for example Alt+Q). Choose another shortcut in Settings → Keybindings.".into()
+                format!("{feature} needs a modifier key (for example Alt+Q). Choose another shortcut in Settings → Keybindings.")
             }
             Self::MissingKey => {
                 "The shortcut has no key (for example Alt+Q). Choose another shortcut in Settings → Keybindings.".into()
             }
             Self::Unsupported(key) => format!(
-                "The shortcut key “{key}” is not supported for Ask the screen. Choose another in Settings → Keybindings."
+                "The shortcut key “{key}” is not supported for {feature}. Choose another in Settings → Keybindings."
             ),
             Self::Conflict => {
                 "That shortcut is already in use by another app. Free it and press Retry, or choose another in Settings → Keybindings.".into()
             }
             Self::Unavailable(code) => format!(
-                "The system could not register the Ask the screen shortcut (error {code}). Press Retry or choose another in Settings → Keybindings."
+                "The system could not register the {feature} shortcut (error {code}). Press Retry or choose another in Settings → Keybindings."
             ),
             Self::NoGlobalShortcuts => {
-                "Wayland does not let apps register a shortcut for every app. Use an X11 session for Ask the screen.".into()
+                format!("Wayland does not let apps register a shortcut for every app. Use an X11 session for {feature}.")
             }
         }
     }
@@ -300,7 +302,10 @@ mod platform {
 #[path = "global_hotkey/linux.rs"]
 mod platform;
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[path = "global_hotkey/macos.rs"]
+mod platform;
+
 pub(crate) use platform::Registration;
 
 #[cfg(test)]
@@ -334,13 +339,13 @@ mod tests {
             parse_shortcut("alt-f25"),
             Err(HotkeyError::Unsupported("f25".into()))
         );
-        let message = HotkeyError::Conflict.user_message();
+        let message = HotkeyError::Conflict.user_message("Ask the screen");
         assert!(message.contains("already in use"));
         assert!(message.contains("Retry"));
         assert!(message.contains("Settings → Keybindings"));
         assert!(
             HotkeyError::Unavailable(5)
-                .user_message()
+                .user_message("Ask the screen")
                 .contains("error 5")
         );
     }
