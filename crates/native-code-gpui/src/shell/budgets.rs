@@ -39,7 +39,9 @@ impl Shell {
                         let mut changed = false;
                         if let Some(bots) = &this.bots {
                             let overview = evaluation.overview;
+                            let epoch = crate::runtime::usage_epoch();
                             bots.update(cx, |bots, cx| {
+                                bots.budget_spend_epoch = epoch;
                                 if bots.budget_overview != overview {
                                     bots.budget_overview = overview;
                                     cx.notify();

@@ -56,9 +56,7 @@ fn newest_running(rows: &[Row]) -> Option<ToolCall> {
         .chain(rows[start + 1..].iter().take_while(|row| !row.first))
         .map(|row| row.text.as_str())
         .collect();
-    serde_json::from_str::<ToolCall>(&text)
-        .ok()
-        .filter(|call| call.state == ToolState::Running)
+    super::parse_tool(&text).filter(|call| call.state == ToolState::Running)
 }
 
 /// The connected app the newest tool is waiting on.
@@ -101,7 +99,7 @@ impl ActivityStats {
                 }
             } else if rows[at].role == "tool" {
                 let text: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
-                if let Ok(call) = serde_json::from_str::<ToolCall>(&text) {
+                if let Some(call) = super::parse_tool(&text) {
                     match call.state {
                         ToolState::Running => stats.running += 1,
                         ToolState::Completed => stats.completed += 1,
@@ -205,8 +203,7 @@ impl TranscriptView {
             })
             .filter(|row| {
                 row.role != "tool"
-                    || !serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
+                    || !super::parse_tool(&row.text)
                         .and_then(|call| call.image_step())
                         .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
             })
@@ -347,7 +344,7 @@ impl TranscriptView {
                     .iter()
                     .map(|row| row.text.as_str())
                     .collect();
-                if let Ok(call) = serde_json::from_str::<ToolCall>(&text)
+                if let Some(call) = super::parse_tool(&text)
                     && let Some(saved) = memory_event(&call)
                 {
                     if saved {

@@ -114,6 +114,9 @@ pub(crate) struct Bots {
     pub(crate) roster: Roster,
     pub(crate) budget_overview: BudgetOverview,
     pub(crate) budget_error: Option<String>,
+    /// Usage-ledger epoch last read or requested, to refresh budgets after a
+    /// turn records its spend.
+    pub(crate) budget_spend_epoch: u64,
     pub(crate) active: Option<String>,
     chats: HashMap<String, Entity<Conversation>>,
     browser_service: native_code_core::browser::BrowserService,
@@ -512,6 +515,7 @@ impl Bots {
             roster,
             budget_overview,
             budget_error: None,
+            budget_spend_epoch: crate::runtime::usage_epoch(),
             active: None,
             chats: HashMap::new(),
             browser_service,

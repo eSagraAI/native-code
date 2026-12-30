@@ -53,6 +53,13 @@ use gpui::{
     px, rgb, size,
 };
 use native_code_core::tool::{ImageStep, ToolCall, ToolState, WebStep, tasks::Panel};
+
+/// Parses a tool row's JSON and counts the read in the frame stats, so work
+/// that re-reads rows on every update shows up as `transcript:tool_parse`.
+pub(super) fn parse_tool(text: &str) -> Option<ToolCall> {
+    gpui::frame_stats::count("transcript:tool_parse");
+    serde_json::from_str::<ToolCall>(text).ok()
+}
 use native_code_core::transcript::Row;
 use native_code_core::user_links::{UserMessageLink, parse_user_message_link};
 use std::{
@@ -348,7 +355,7 @@ fn collect_web_search_groups(
             current_phase = phase;
         }
         if row.role == "tool"
-            && let Ok(call) = serde_json::from_str::<ToolCall>(&row.text)
+            && let Some(call) = parse_tool(&row.text)
         {
             match call.web_step() {
                 Some(WebStep::Search) => current.push(tools::web::WebSearchItem { at, call }),
@@ -549,7 +556,7 @@ pub(crate) fn run_launches(
             }
         } else if source[at].role == "tool" {
             let text: String = source[at..next].iter().map(|r| r.text.as_str()).collect();
-            if let Ok(tool) = serde_json::from_str::<ToolCall>(&text) {
+            if let Some(tool) = parse_tool(&text) {
                 for (action, result) in native_code_core::bot::work::app_session_receipts(&tool) {
                     let id = result["sessionId"]
                         .as_i64()
@@ -685,8 +692,7 @@ pub(crate) fn bot_work_label(source: &[Row], group: usize) -> String {
     if let Some(heading) = reasoning.and_then(|at| reasoning_heading(&message(at))) {
         return format!("{heading}…");
     }
-    let Some(tool) = latest.and_then(|at| serde_json::from_str::<ToolCall>(&message(at)).ok())
-    else {
+    let Some(tool) = latest.and_then(|at| parse_tool(&message(at))) else {
         return THINKING[thought.saturating_sub(1) % THINKING.len()].into();
     };
     if tool.is_milestone() {
@@ -1270,7 +1276,7 @@ impl TranscriptView {
                     .iter()
                     .map(|r| r.text.as_str())
                     .collect();
-                serde_json::from_str::<ToolCall>(&text).ok()
+                parse_tool(&text)
             })
             .map(|tool| {
                 let shown = tool.presentation_in(Some(cwd));
@@ -3025,7 +3031,7 @@ impl TranscriptView {
             .skip(turn)
             .rev()
             .find(|row| row.first && row.role == "tool")
-            .and_then(|row| serde_json::from_str::<ToolCall>(&row.text).ok());
+            .and_then(|row| parse_tool(&row.text));
         match tool {
             Some(call) if call.state == ToolState::Running => {
                 let status = tool_status(&call);
@@ -3606,7 +3612,7 @@ impl TranscriptView {
             .skip(start)
             .filter(|row| row.role == "tool")
         {
-            if let Ok(mut tool) = serde_json::from_str::<ToolCall>(&row.text)
+            if let Some(mut tool) = parse_tool(&row.text)
                 && tool.state == ToolState::Running
             {
                 tool.state = ToolState::Cancelled;
@@ -3909,6 +3915,7 @@ impl TranscriptView {
         if rows.is_empty() {
             return;
         }
+        crate::hang_watchdog::mark_ui_op("transcript:patch");
         if start > self.source.len() {
             // A stale or parallel turn can publish rows past the window this
             // view received (a skipped update, another writer, a replaced
@@ -4021,8 +4028,7 @@ impl TranscriptView {
         self.image_cards.retain(|&start, _| {
             self.source.get(start).is_some_and(|row| {
                 row.role == "tool"
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
+                    && parse_tool(&row.text)
                         .and_then(|call| call.image_step())
                         .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
             })
@@ -4030,8 +4036,7 @@ impl TranscriptView {
         self.web_cards.retain(|&start, _| {
             self.source.get(start).is_some_and(|row| {
                 row.role == "tool"
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
+                    && parse_tool(&row.text)
                         .and_then(|call| call.web_step())
                         .is_some()
             })
@@ -4211,6 +4216,7 @@ impl TranscriptView {
     }
     /// `rebuild` for a caller that notifies itself.
     fn rebuild_rows(&mut self, start: usize, cx: &mut Context<Self>) {
+        crate::hang_watchdog::mark_ui_op("transcript:rebuild");
         self.sync_activity_panels(cx);
         #[cfg(test)]
         {
@@ -4315,8 +4321,8 @@ impl TranscriptView {
             && (self.source[current_turn..current_end].iter().any(|row| {
                 row.role == "tool"
                     && row.first
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .is_ok_and(|call| matches!(call.panel(), Some(Panel::Agent(_))))
+                    && parse_tool(&row.text)
+                        .is_some_and(|call| matches!(call.panel(), Some(Panel::Agent(_))))
             }) || self.rows[current_turn_rows..].iter().any(|row| {
                 self.messages
                     .get(row.message)
@@ -4499,16 +4505,15 @@ impl TranscriptView {
             let job = (role == "interjection")
                 .then(|| phases::job(&self.source[at]))
                 .flatten();
-            let image_card_tool = role == "tool"
-                && serde_json::from_str::<ToolCall>(&text)
-                    .ok()
-                    .and_then(|call| call.image_step())
-                    .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit));
-            let web_card_tool = role == "tool"
-                && serde_json::from_str::<ToolCall>(&text)
-                    .ok()
-                    .and_then(|call| call.web_step())
-                    .is_some();
+            let parsed_tool = (role == "tool").then(|| parse_tool(&text)).flatten();
+            let image_card_tool = parsed_tool
+                .as_ref()
+                .and_then(|call| call.image_step())
+                .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit));
+            let web_card_tool = parsed_tool
+                .as_ref()
+                .and_then(|call| call.web_step())
+                .is_some();
             // Image and web cards always stay visible inline, never folded.
             let card_tool = image_card_tool || web_card_tool;
             let folded = self.fold_work
@@ -4857,9 +4862,7 @@ impl TranscriptView {
                     self.seen_steps.insert(at);
                 }
                 // WorkFoldLine puts earlier commentary and work behind its receipt.
-            } else if role == "tool"
-                && let Ok(tool) = serde_json::from_str::<ToolCall>(&text)
-            {
+            } else if let Some(tool) = parsed_tool {
                 if web_group_member
                     .get(&at)
                     .is_some_and(|leader| *leader != at)
@@ -6141,7 +6144,7 @@ impl TranscriptView {
         self.source[turn..end]
             .iter()
             .filter(|row| row.role == "tool" && row.first)
-            .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
+            .filter_map(|row| parse_tool(&row.text))
             .filter(|call| {
                 call.state == ToolState::Failed
                     && call.connector().is_none()

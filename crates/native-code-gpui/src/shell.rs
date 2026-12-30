@@ -1024,15 +1024,18 @@ impl Shell {
         crate::usage_dashboard::install(store.clone(), cx);
         let startup_started = std::time::Instant::now();
         let mut startup_last = startup_started;
+        let mut startup_steps: Vec<(&'static str, u128)> = Vec::new();
         macro_rules! startup_step {
             ($name:literal) => {{
                 let now = std::time::Instant::now();
+                let elapsed = now.duration_since(startup_last).as_millis();
                 log::debug!(
                     target: "native_code_gpui::app_log",
                     "Startup: {} ready in {} ms",
                     $name,
-                    now.duration_since(startup_last).as_millis()
+                    elapsed
                 );
+                startup_steps.push(($name, elapsed));
                 startup_last = now;
             }};
         }
@@ -1687,10 +1690,15 @@ impl Shell {
         this.update_chat_visibility(cx);
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
-        log::debug!(
+        log::info!(
             target: "native_code_gpui::app_log",
-            "Startup: Shell constructed in {} ms",
-            startup_started.elapsed().as_millis()
+            "Startup: Shell constructed in {} ms ({})",
+            startup_started.elapsed().as_millis(),
+            startup_steps
+                .iter()
+                .map(|(name, ms)| format!("{name} {ms}ms"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         this.poll_reminders(cx);
         this.initialize_automations(cx);

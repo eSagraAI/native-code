@@ -48,7 +48,7 @@ pub(crate) fn start(cx: &mut App) {
             let now = Instant::now();
             let main = cpu.percent_since_last(now.duration_since(last));
             last = now;
-            if stats.frames == 0 {
+            if !should_log(&stats, main) {
                 continue;
             }
             let line = format_line(&stats, main);
@@ -62,6 +62,12 @@ pub(crate) fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Seconds with no frame are still written when the main thread was busy, so
+/// a frozen interface shows up instead of vanishing from the log.
+fn should_log(stats: &gpui::frame_stats::FrameStats, main: Option<f64>) -> bool {
+    stats.frames > 0 || main.is_some_and(|main| main >= 50.)
 }
 
 fn format_line(stats: &gpui::frame_stats::FrameStats, main: Option<f64>) -> String {
@@ -185,5 +191,24 @@ impl MainThreadCpu {
     #[cfg(not(any(target_os = "macos", windows)))]
     fn used(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_seconds_are_logged_only_when_the_main_thread_is_busy() {
+        let idle = gpui::frame_stats::FrameStats::default();
+        assert!(!should_log(&idle, Some(49.9)));
+        assert!(!should_log(&idle, None));
+        assert!(should_log(&idle, Some(50.)));
+        assert!(should_log(&idle, Some(95.2)));
+        let busy = gpui::frame_stats::FrameStats {
+            frames: 1,
+            ..Default::default()
+        };
+        assert!(should_log(&busy, None));
     }
 }

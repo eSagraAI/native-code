@@ -5532,6 +5532,42 @@ fn the_profile_shows_bot_budget_progress_banner_and_resumes_the_period(cx: &mut 
 }
 
 #[gpui::test]
+fn scheduler_tick_returns_while_the_store_lock_is_held(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let store = s.store.clone();
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let guard = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(guard);
+    });
+    locked_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("holder took the store");
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    // Time only the tick itself: the test dispatcher later runs the
+    // background tasks the tick spawned on this same thread, which do wait
+    // for the store. Release the holder before that happens.
+    let elapsed = std::cell::Cell::new(std::time::Duration::ZERO);
+    handle
+        .update(cx, |_, window, cx| {
+            let started = std::time::Instant::now();
+            s.manager.update(cx, |m, cx| m.tick(window, cx));
+            elapsed.set(started.elapsed());
+            let _ = release_tx.send(());
+        })
+        .unwrap();
+    holder.join().unwrap();
+    assert!(
+        elapsed.get() < std::time::Duration::from_millis(5),
+        "tick waited for the store lock: {:?}",
+        elapsed.get()
+    );
+}
+
+#[gpui::test]
 fn the_bots_history_is_complete_after_a_restart(cx: &mut TestAppContext) {
     let s = setup(cx);
     // Two exchanges in the Bot's chat, written like its turns do.

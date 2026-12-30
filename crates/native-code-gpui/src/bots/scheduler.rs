@@ -1514,8 +1514,11 @@ impl Bots {
         .detach();
     }
     /// Bots whose chat is idle with nothing queued; habits run first.
-    fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
-        let budget_blocked = self.blocked_bot_ids();
+    fn heartbeat_candidates(
+        &self,
+        budget_blocked: &HashSet<String>,
+        cx: &App,
+    ) -> Vec<HeartbeatCandidate> {
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
         for m in &self.roster.bots {
             skip.extend(m.thread_sessions());
@@ -1559,8 +1562,67 @@ impl Bots {
             .detach();
     }
     pub(super) fn tick(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        crate::hang_watchdog::mark_ui_op("bots:tick");
+        let before = self.tick_fingerprint();
+        if self.budget_spend_epoch != crate::runtime::usage_epoch() {
+            self.budget_spend_epoch = crate::runtime::usage_epoch();
+            // Background read: no store lock on the interface thread.
+            self.refresh_budgets(cx);
+        }
         self.check_habits(cx);
-        cx.notify();
+        if self.tick_fingerprint() != before {
+            cx.notify();
+        }
+    }
+    /// Cheap summary of what the scheduler tick can change on screen, so a
+    /// quiet tick does not redraw every Bot view.
+    fn tick_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut running: Vec<_> = self.running.iter().collect();
+        running.sort_by_key(|(id, _)| **id);
+        for (id, run) in running {
+            (
+                id,
+                &run.bot,
+                run.started,
+                run.launched,
+                run.waiting_since,
+                run.failure.is_some(),
+            )
+                .hash(&mut hasher);
+        }
+        for habit in &self.habits {
+            (
+                &habit.id,
+                habit.enabled,
+                habit.next_run_at,
+                habit.running_since,
+                habit.run_requested,
+            )
+                .hash(&mut hasher);
+        }
+        for bot in &self.roster.bots {
+            (
+                &bot.id,
+                bot.archived,
+                bot.heartbeat_minutes,
+                bot.session_id,
+                bot.outbox.len(),
+            )
+                .hash(&mut hasher);
+        }
+        (
+            self.scheduling,
+            self.inflight.len(),
+            self.completion_work.len(),
+            self.active_run,
+            self.error.is_some(),
+            self.error.as_deref(),
+            self.proactivity.enabled,
+        )
+            .hash(&mut hasher);
+        hasher.finish()
     }
     fn check_habits(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
@@ -1654,7 +1716,13 @@ impl Bots {
             .map(|m| m.id.clone())
             .collect();
         let all_ids: Vec<String> = self.roster.bots.iter().map(|m| m.id.clone()).collect();
-        let mut beats = self.heartbeat_candidates(cx);
+        let bot_names: HashMap<String, String> = self
+            .roster
+            .bots
+            .iter()
+            .map(|m| (m.id.clone(), m.label()))
+            .collect();
+        let mut beats = self.heartbeat_candidates(&budget_blocked, cx);
         beats.retain(|beat| !away.contains(&beat.bot.id));
         let proactive = if self.proactivity.enabled
             && self.proactivity.topics.any()
@@ -1705,8 +1773,20 @@ impl Bots {
         let work = cx.background_executor().spawn(async move {
             let mut claims: Vec<(String, Claimed)> = Vec::new();
             let eligible: HashSet<String> = ids.iter().cloned().collect();
+            // The in-memory check ran earlier; confirm against storage right
+            // before launching a run so a budget spent since then still blocks.
+            let budget_allows = |bot_id: &str| -> bool {
+                let name = bot_names.get(bot_id).map(String::as_str).unwrap_or(bot_id);
+                let Ok(db) = locked(&store) else {
+                    return false;
+                };
+                matches!(
+                    db.usage_budget_block(Some((bot_id, name)), now.min(i64::MAX as u64) as i64),
+                    Ok(None)
+                )
+            };
             for id in all_ids {
-                let allowed = eligible.contains(&id) && claims.len() < slots;
+                let allowed = eligible.contains(&id) && claims.len() < slots && budget_allows(&id);
                 let claimed = habits::update(&root, &id, |all| {
                     // A process restart cannot resume an old provider turn.
                     // Record the interruption instead of leaving it claimed forever.
@@ -1751,6 +1831,9 @@ impl Bots {
                 if claims.iter().any(|(id, _)| id == &beat.bot.id) {
                     continue;
                 }
+                if !budget_allows(&beat.bot.id) {
+                    continue;
+                }
                 if let Some(text) = prepare_heartbeat(&store, &root, &beat, now, fetch_inbox)? {
                     claims.push((beat.bot.id.clone(), Claimed::Heartbeat(text)));
                 }
@@ -1761,6 +1844,9 @@ impl Bots {
                         break;
                     }
                     if claims.iter().any(|(id, _)| id == &candidate.bot.id) {
+                        continue;
+                    }
+                    if !budget_allows(&candidate.bot.id) {
                         continue;
                     }
                     let text = prepare_proactivity(

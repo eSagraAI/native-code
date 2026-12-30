@@ -150,32 +150,123 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
+/// Incremented whenever a settled turn records usage, so in-memory budget
+/// copies know when to refresh.
+static USAGE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn usage_epoch() -> u64 {
+    USAGE_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn note_usage_recorded() {
+    USAGE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Longer than this and whoever held the store was visibly holding others up.
+const SLOW_HOLD: Duration = Duration::from_millis(100);
+
+/// Where the store is currently held, for contention reports.
+static STORE_HOLDER: std::sync::Mutex<Option<&'static std::panic::Location<'static>>> =
+    std::sync::Mutex::new(None);
+
+/// Limits slow-hold reports to one per caller every ten seconds.
+fn slow_hold_due(at: &'static std::panic::Location<'static>) -> bool {
+    use std::sync::OnceLock;
+    static LOGGED: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(&'static str, u32), std::time::Instant>>,
+    > = OnceLock::new();
+    let now = std::time::Instant::now();
+    let mut logged = LOGGED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match logged.get(&(at.file(), at.line())) {
+        Some(last) if now.duration_since(*last) < Duration::from_secs(10) => false,
+        _ => {
+            logged.insert((at.file(), at.line()), now);
+            true
+        }
+    }
+}
+
+/// A `Store` locked by [`locked`] that names whoever waited or held it too long.
+pub(crate) struct StoreGuard<'a> {
+    guard: Option<std::sync::MutexGuard<'a, Store>>,
+    caller: &'static std::panic::Location<'static>,
+    at: std::time::Instant,
+}
+impl std::ops::Deref for StoreGuard<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        self.guard.as_ref().expect("store guard")
+    }
+}
+impl std::ops::DerefMut for StoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.guard.as_mut().expect("store guard")
+    }
+}
+impl Drop for StoreGuard<'_> {
+    fn drop(&mut self) {
+        let held = self.at.elapsed();
+        // Release the store before logging so the app log never runs inside it.
+        drop(self.guard.take());
+        if let Ok(mut holder) = STORE_HOLDER.lock() {
+            *holder = None;
+        }
+        if held >= SLOW_HOLD && slow_hold_due(self.caller) {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Held the session store for {} ms at {}:{} ({})",
+                held.as_millis(),
+                self.caller.file(),
+                self.caller.line(),
+                std::thread::current().name().unwrap_or("worker"),
+            );
+        }
+    }
+}
+
 /// Longer than this and whoever asked was visibly held up.
 const SLOW_STORE: Duration = Duration::from_millis(250);
 
 #[track_caller]
-pub(crate) fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+pub(crate) fn locked(store: &Database) -> Result<StoreGuard<'_>, String> {
     let unavailable = || "Native session store unavailable".to_string();
-    match store.try_lock() {
-        Ok(store) => return Ok(store),
+    let caller = std::panic::Location::caller();
+    let guard = match store.try_lock() {
+        Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(_)) => return Err(unavailable()),
-        Err(std::sync::TryLockError::WouldBlock) => (),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let started = std::time::Instant::now();
+            let guard = store.lock().map_err(|_| unavailable())?;
+            let waited = started.elapsed();
+            if waited >= SLOW_STORE {
+                let holder = STORE_HOLDER.lock().ok().and_then(|holder| *holder);
+                let holder = holder.map_or_else(
+                    || "unknown caller".to_string(),
+                    |at| format!("{}:{}", at.file(), at.line()),
+                );
+                log::warn!(
+                    target: "native_code_gpui::app_log",
+                    "Waited {} ms for the session store at {}:{} ({}) held by {holder}",
+                    waited.as_millis(),
+                    caller.file(),
+                    caller.line(),
+                    std::thread::current().name().unwrap_or("worker"),
+                );
+            }
+            guard
+        }
+    };
+    if let Ok(mut holder) = STORE_HOLDER.lock() {
+        *holder = Some(caller);
     }
-    let started = std::time::Instant::now();
-    let guard = store.lock().map_err(|_| unavailable())?;
-    let waited = started.elapsed();
-    if waited >= SLOW_STORE {
-        let caller = std::panic::Location::caller();
-        log::warn!(
-            target: "native_code_gpui::app_log",
-            "Waited {} ms for the session store at {}:{} ({})",
-            waited.as_millis(),
-            caller.file(),
-            caller.line(),
-            std::thread::current().name().unwrap_or("worker"),
-        );
-    }
-    Ok(guard)
+    Ok(StoreGuard {
+        guard: Some(guard),
+        caller,
+        at: std::time::Instant::now(),
+    })
 }
 
 fn display_model_name(kind: Kind, model: &str) -> String {

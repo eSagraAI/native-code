@@ -267,7 +267,7 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool) -> Phases {
             work.flush(at);
             leading = false;
         } else if role == "tool"
-            && let Ok(mut call) = serde_json::from_str::<ToolCall>(&rows[at].text)
+            && let Some(mut call) = super::parse_tool(&rows[at].text)
         {
             let standalone = match call.panel() {
                 Some(Panel::Agent(_))

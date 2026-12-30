@@ -8,12 +8,47 @@ use std::path::Path;
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
 };
+
+/// Last operation the interface thread began, for stall reports: a static
+/// pointer and length, written together with release/acquire ordering.
+static OP_PTR: AtomicUsize = AtomicUsize::new(0);
+static OP_LEN: AtomicUsize = AtomicUsize::new(0);
+static OP_AT_MS: AtomicU64 = AtomicU64::new(0);
+static OP_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// Names the operation the interface thread is starting (a patch, a rebuild,
+/// a scheduler tick...), so a stall report says what it was doing. Only static
+/// strings are stored, so the pointer stays valid for the process lifetime.
+pub(crate) fn mark_ui_op(op: &'static str) {
+    let epoch = OP_EPOCH.get_or_init(Instant::now);
+    OP_LEN.store(op.len(), Ordering::Relaxed);
+    OP_PTR.store(op.as_ptr() as usize, Ordering::Release);
+    OP_AT_MS.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+}
+
+/// The last marked operation and how long ago it began.
+pub(crate) fn last_ui_op() -> Option<(&'static str, Duration)> {
+    let ptr = OP_PTR.load(Ordering::Acquire);
+    if ptr == 0 {
+        return None;
+    }
+    let len = OP_LEN.load(Ordering::Relaxed);
+    // SAFETY: `mark_ui_op` only stores pointers and lengths of `&'static str`
+    // values, which remain valid for the rest of the process.
+    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    let name = std::str::from_utf8(bytes).unwrap_or("?");
+    let at = Duration::from_millis(OP_AT_MS.load(Ordering::Relaxed));
+    let ago = OP_EPOCH
+        .get()
+        .map_or(Duration::ZERO, |epoch| epoch.elapsed().saturating_sub(at));
+    Some((name, ago))
+}
 
 const PERIOD: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(5);
@@ -58,9 +93,14 @@ pub(crate) fn start(directory: PathBuf, cx: &mut App) {
                     );
                 }
                 if stalled {
+                    let last = last_ui_op()
+                        .map(|(name, ago)| {
+                            format!(" (last operation: {name}, {} ms before)", ago.as_millis())
+                        })
+                        .unwrap_or_default();
                     log::warn!(
                         target: "native_code_gpui::app_log",
-                        "The interface has not answered for {}s", STALL.as_secs()
+                        "The interface has not answered for {}s{last}", STALL.as_secs()
                     );
                     #[cfg(target_os = "macos")]
                     capture(&directory);

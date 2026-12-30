@@ -406,6 +406,25 @@ pub struct BotBudgetView {
     pub global_status: Option<BudgetStatus>,
 }
 
+impl BudgetOverview {
+    /// The first active block for `bot_id` (the global cap first, then its
+    /// override), or the global block alone when no Bot is named. Answers from
+    /// the overview already in memory, without querying the store.
+    pub fn block_for(&self, bot_id: Option<&str>) -> Option<BudgetBlock> {
+        if let Some(view) = bot_id.and_then(|id| self.bot_effective.get(id)) {
+            return view.block();
+        }
+        self.global
+            .as_ref()
+            .filter(|status| status.paused)
+            .map(|status| BudgetBlock {
+                target: status.target.clone(),
+                status: status.clone(),
+                message: status.paused_message(),
+            })
+    }
+}
+
 impl BotBudgetView {
     /// The first active block for this Bot: global first, then its override.
     pub fn block(&self) -> Option<BudgetBlock> {
@@ -626,5 +645,108 @@ mod tests {
         assert!(!resumed.paused);
         assert!(resumed.resumed);
         assert_eq!(resumed.state, BudgetState::Active);
+    }
+
+    #[test]
+    fn overview_blocks_from_memory_like_the_store_query() {
+        let rule = BudgetRule::new(BudgetPeriod::Daily, 1., 80.);
+        let paused = evaluate_status(
+            BudgetTarget::Global,
+            &rule,
+            &BudgetScopeState::default(),
+            "2026-12-30".into(),
+            "2026-12-30".into(),
+            "daily:2026-12-30".into(),
+            BudgetSpend {
+                cost_usd: 1.5,
+                turns: 1,
+                unpriced_turns: 0,
+            },
+        );
+        let active = evaluate_status(
+            BudgetTarget::bot("b1", "One"),
+            &rule,
+            &BudgetScopeState::default(),
+            "2026-12-30".into(),
+            "2026-12-30".into(),
+            "daily:2026-12-30".into(),
+            BudgetSpend {
+                cost_usd: 0.2,
+                turns: 1,
+                unpriced_turns: 0,
+            },
+        );
+        let bots = [("b1".to_string(), "One".to_string())];
+        let overview = overview_from_statuses(
+            BudgetConfig::default(),
+            Some(active.clone()),
+            BTreeMap::from([("b1".to_string(), active.clone())]),
+            &bots,
+        );
+        assert!(overview.block_for(None).is_none());
+        assert!(overview.block_for(Some("b1")).is_none());
+        // Unknown Bots inherit the global cap.
+        assert!(overview.block_for(Some("missing")).is_none());
+        let global_paused = overview_from_statuses(
+            BudgetConfig::default(),
+            Some(paused.clone()),
+            BTreeMap::from([("b1".to_string(), active)]),
+            &bots,
+        );
+        let block = global_paused.block_for(None).expect("global block");
+        assert_eq!(block.target, BudgetTarget::Global);
+        assert!(block.message.contains("Budget exceeded"));
+        let bot_block = global_paused
+            .block_for(Some("b1"))
+            .expect("inherited block");
+        assert_eq!(bot_block.target, BudgetTarget::Global);
+        let unknown = global_paused
+            .block_for(Some("missing"))
+            .expect("unknown Bot inherits global");
+        assert_eq!(unknown.target, BudgetTarget::Global);
+        let bot_paused = evaluate_status(
+            BudgetTarget::bot("b1", "One"),
+            &rule,
+            &BudgetScopeState::default(),
+            "2026-12-30".into(),
+            "2026-12-30".into(),
+            "daily:2026-12-30".into(),
+            BudgetSpend {
+                cost_usd: 1.5,
+                turns: 1,
+                unpriced_turns: 0,
+            },
+        );
+        let override_paused = overview_from_statuses(
+            BudgetConfig::default(),
+            Some(active_status()),
+            BTreeMap::from([("b1".to_string(), bot_paused)]),
+            &bots,
+        );
+        assert!(override_paused.block_for(None).is_none());
+        assert!(override_paused.block_for(Some("missing")).is_none());
+        assert_eq!(
+            override_paused
+                .block_for(Some("b1"))
+                .expect("override block")
+                .target,
+            BudgetTarget::bot("b1", "One")
+        );
+    }
+
+    fn active_status() -> BudgetStatus {
+        evaluate_status(
+            BudgetTarget::Global,
+            &BudgetRule::new(BudgetPeriod::Daily, 1., 80.),
+            &BudgetScopeState::default(),
+            "2026-12-30".into(),
+            "2026-12-30".into(),
+            "daily:2026-12-30".into(),
+            BudgetSpend {
+                cost_usd: 0.1,
+                turns: 1,
+                unpriced_turns: 0,
+            },
+        )
     }
 }

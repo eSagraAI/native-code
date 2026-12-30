@@ -34,7 +34,7 @@ pub(super) type CommitFiles = HashMap<String, Option<Arc<Vec<CommitFile>>>>;
 fn runs(rows: &[Row]) -> Vec<(String, String, bool)> {
     rows.iter()
         .filter(|row| row.role == "tool")
-        .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
+        .filter_map(|row| super::parse_tool(&row.text))
         .filter_map(|tool| {
             let shown = tool.presentation();
             if shown.action != "Run" && shown.command.is_none() {
