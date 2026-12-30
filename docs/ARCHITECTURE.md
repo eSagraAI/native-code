@@ -1770,7 +1770,8 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   falta. Sin permiso, Ask the screen no captura y lo explica.
 - **Rutas**: datos en `~/Library/Application Support`; el bundle
   `Native Code.app` declara `LSMinimumSystemVersion` 12.3, `CFBundleIconFile`
-  `icon.icns` y `NSAppleEventsUsageDescription`.
+  `icon.icns`, `NSAppleEventsUsageDescription` y
+  `NSMicrophoneUsageDescription`.
 - **Documentos HTML**: `bots/html.rs` aloja un `WKWebView` sin puente con la
   app, con almacén no persistente, CSP sin `connect-src`/`frame-src` y
   navegación externa abierta en el navegador del sistema; de ahí viene el
@@ -1779,7 +1780,8 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   macos` (`.dmg` y `.zip` ad-hoc, o `.app.tar.gz` firmado y notarizado con
   Developer ID); ver [`RELEASES.md`](RELEASES.md#app-de-macos). La firma con
   Developer ID usa endurecimiento de runtime con
-  `assets/branding/Entitlements.plist` vacío (sin JIT ni memoria ejecutable sin
+  `assets/branding/Entitlements.plist` limitado a
+  `com.apple.security.device.audio-input` (sin JIT ni memoria ejecutable sin
   firma).
 
 ## Ask the screen (Windows, Linux X11 y macOS)
@@ -1922,6 +1924,21 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   (`automations/{editor,trigger_menu}.rs`) añade el trigger «App event» con
   selector de app/tipo/cuenta desde el catálogo cacheado, config/filtro, estado
   de suscripción, «Test», «Retry» y últimas entregas.
+
+## Dictado de voz (STT)
+
+- **Núcleo** (`crates/native-code-core/src/stt/`): TinyASR 0.1.0 (Apache-2.0,
+  Zipformer INT4, streaming + segunda pasada, Silero VAD, end-of-turn),
+  catálogo de packs fijados en `catalog.rs` con revisión de Hugging Face y
+  SHA-256, descarga/progreso/reintento/borrado en `<datos>/stt/models`,
+  captura multiplataforma con cpal (WASAPI/CoreAudio/ALSA), resampler a
+  16 kHz mono (sinc con ventana Blackman) y decodificador WAV. Sin GPUI.
+- **UI** (`dictation.rs`, `conversation.rs`, `settings/pages/voice.rs`):
+  botón de micro en el composer con estados (grabando/transcribiendo/parcial/
+  descarga/error), parada por clic o VAD, cancelación con Esc, inserción del
+  texto en el cursor sin enviar, atajo reasignable (`Chat: Toggle Dictation`,
+  por defecto Ctrl/⌘+Alt+V) y Ajustes → Voice con idioma, pack, descarga,
+  tamaño en disco y borrado. Detalle en [`VOICE.md`](VOICE.md).
 
 ## Deuda técnica conocida (ver ROADMAP)
 

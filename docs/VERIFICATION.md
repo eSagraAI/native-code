@@ -6560,3 +6560,50 @@ recompiló (el script y el mínimo son compartidos y el host `arm64` sí se
 comprobó). El CDHash ad-hoc cambia entre builds (queda documentado en
 `docs/INSTALL.md` y `docs/LIMITATIONS.md`); migrar a Developer ID queda como
 paso operativo pendiente, sin romper el flujo ad-hoc actual.
+
+## Dictado de voz con TinyASR (2026-12-30)
+
+Rama de trabajo `nc/native-8710041317507405-1798640903699` desde `dev`/base
+`04c796f` (v0.9.1 + Malibu). Windows 10.0.26300 x64, Rust 1.100.1, Node
+24.22.3, Docker 29.10.2. TinyASR integrado desde crates.io `0.1.0`
+(Apache-2.0, API/modelo v9, sin dependencias): modelo INT4 Zipformer, streaming
+y pase completo, Silero VAD v5/v6, `tinylid` y `tinypar`. Captura con cpal
+0.18.2 (WASAPI/CoreAudio/ALSA). Packs y ficheros compartidos fijados al commit
+`0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` de `TelegramMessenger/TinyASR`;
+los SHA-256 de `.gz` coinciden con los LFS oids de Hugging Face y los del pack
+por defecto + compartidos se calcularon sobre los ficheros descomprimidos.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente de `imap-proto`). |
+| `cargo test -p native-code-core --profile native-dev stt:: -- --test-threads=1` | **OK — 12 passed, 0 failed, 2 ignored**: resampler 48k/44,1k (tono, antialias, passthrough), WAV estéreo + downmix + resample, unión de palabras/puntuación, variantes de idioma, descarga HTTP local (checksum OK, checksum erróneo sin instalar ni temporales, reintento tras 500, cancelación), estado/borrado, modelos ausentes. |
+| Pruebas reales opcionales (`--ignored` con `NATIVE_CODE_STT_TEST_DATA`/`_WAV`) | **OK — 2 passed**. WAV TTS inglés de 5,18 s (22,05 kHz/16 bits): texto exacto «Hello, this is a test of native speech recognition inside the application.» en **441–573 ms** (pase completo, incluye carga de modelos, `tinylid` y transcripción) y **12 parciales + `Eou`** en **1,61 s** (streaming con el mismo `push_chunk` del worker). |
+| `cargo test ... -p native-code-gpui --bin native-code --profile native-dev dictation -- --test-threads=1` | **OK — 5 passed**: estados del botón/indicador (grabando/parcial/transcribiendo/descarga/error), inserción del texto final en el cursor sin enviar, aviso sin habla, cancelación con `Esc`, página Ajustes → Voice con modelos y atajo. |
+| `cargo test ... composer_motion_tests -- --test-threads=1` | **OK — 5 passed**: no se rompió el layout del composer ni el primer envío. |
+| `cargo test ... settings::model -- --test-threads=1` | **OK — 7 passed**. |
+| `cargo test ... keybindings_page_lists_the_live_shortcut_table -- --test-threads=1` | **OK — 1 passed**. |
+| `npm run check:fast` | **OK** — higiene + 32 tests de scripts (29 pass, 3 skipped de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 515 enlaces en 62 `.md`, 258 `include`). |
+| `cargo clippy ... --all-targets --profile native-dev` | **0 avisos en los archivos nuevos**. Con `-D warnings` sigue fallando por lints preexistentes ajenos: `native-code-core/src/malibu.rs:409`, `store/shared.rs:1688`, `web/service.rs:297`; `native-code-gpui/src/runtime.rs` (37, 71/72, 219, 359), `transcript/user_links.rs:30`, `transcript/activity_tests.rs:618`, `shell/onboarding.rs:920`. |
+| Linux x64: Docker `ubuntu:20.04` + Rust 1.100.1, `libasound2-dev`, `cargo check --locked -p native-code-core --all-targets --profile native-dev` | **OK** (`Finished`, 1m42s de compilación). Compila cpal/ALSA y TinyASR en Linux x64. No se compiló la app GPUI completa de Linux en este hilo. |
+| macOS | **No compilado ni probado**. Se actualizaron `scripts/bundle-native-macos.sh` (`NSMicrophoneUsageDescription`), `assets/branding/Entitlements.plist` (`com.apple.security.device.audio-input`) y las listas de licencias; falta validar CoreAudio/permiso en un Mac real. |
+| Micrófono físico / permisos interactivos | **No probado**: no hay dispositivo/permiso interactivo en el entorno. La captura compila en Windows y Linux x64; el pipeline se verificó con WAV real. |
+
+### Medidas
+
+| Medida | Valor observado |
+| --- | --- |
+| Descarga inicial (pack `en-es-it-pt` + Silero + tinylid + tinypar) | **38.731.524 bytes** (36,9 MiB) comprimidos; **44.379.806 bytes** (42,3 MiB) en disco tras descomprimir. |
+| Tamaño de modelos descomprimidos | `en-es-it-pt.tzf` 36.923.569 B; `silero_vad.onnx` 2.204.103 B; `tinylid.bin` 4.443.098 B; `tinypar.tpar` 809.036 B. |
+| Transcripción de 5,18 s de voz (WAV 22,05 kHz → 16 kHz) | **441–573 ms** con `transcribe_wav` (carga de modelos + detección + pase completo, ~9–12× tiempo real). |
+| Streaming en vivo (mismos 5,18 s, bloques de 100 ms) | **1,61 s** de CPU hasta `finish`, 12 `Partial`, `Eou=true` (~3,2× tiempo real). |
+| RAM pico del test en vivo (idioma explícito, sin tinylid) | **98,5 MiB** (`PeakWorkingSet64`); `tinylid` añade ~31 MiB. |
+| Tamaño del binario release de Windows | Base `04c796f` 135.002.624 B → nueva build local 138.655.232 B (**+3.652.608 B ≈ 3,5 MiB**). |
+
+No se probó la app abierta con micrófono real ni la emisión de permisos de
+macOS; el atajo `Ctrl+Alt+V`/`⌘⌥V` y el rebinding se cubren por los tests de
+Keybindings y de la página Voice. Queda pendiente validar en cada escritorio
+real (Windows/macOS/Linux) el permiso de micrófono y la captura con hardware.

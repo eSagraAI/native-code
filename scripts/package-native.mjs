@@ -98,6 +98,8 @@ async function notices(directory) {
     "docs/licenses/LICENSE-CUA-DRIVER-MIT",
     "docs/licenses/LICENSE-GPUI-APACHE",
     "docs/licenses/LICENSE-MERMAID-MIT",
+    "docs/licenses/LICENSE-TINYASR-APACHE",
+    "docs/licenses/LICENSE-SILERO-VAD-MIT",
     "crates/native-code-gpui/assets/hugeicons.LICENSE",
     "crates/native-code-gpui/assets/dark-plus.LICENSE",
     "crates/native-code-gpui/assets/native-editor.LICENSE.txt",

@@ -150,8 +150,9 @@ Los dos empaquetan el bundle con `scripts/bundle-native-macos.sh`, que:
 - copia el icono `assets/branding/icon.icns`, `LICENSE`, `NOTICE`, las
   licencias de `docs/licenses/` y las de assets a `Contents/Resources/licenses/`;
 - escribe `Info.plist` con `CFBundleIdentifier = ai.esagra.nativecode`,
-  `LSMinimumSystemVersion = 12.3`, `NSAppleEventsUsageDescription` y
-  `NativeCodeDataMode` (`dev-data` o `native-code-data`);
+  `LSMinimumSystemVersion = 12.3`, `NSAppleEventsUsageDescription`,
+  `NSMicrophoneUsageDescription` y `NativeCodeDataMode` (`dev-data` o
+  `native-code-data`);
 - firma con identidad ad-hoc (`-`) salvo que se defina
   `NATIVE_CODE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
   runtime y `assets/branding/Entitlements.plist`).
@@ -225,10 +226,14 @@ scripts/package-macos.sh --out dist/macos --arch arm64   # cruza desde Intel si 
   `spctl --assess --type execute`, y genera además
   `NativeCode_<versión>_<x64|arm64>.app.tar.gz`, que es lo que el updater
   instala (objetivo `darwin-x86_64-app` o `darwin-aarch64-app`). Los
-  entitlements (`assets/branding/Entitlements.plist`) están vacíos a propósito:
+  entitlements (`assets/branding/Entitlements.plist`) solo incluyen
+  `com.apple.security.device.audio-input` para el dictado con el micrófono:
   la app no necesita JIT ni memoria ejecutable sin firma (QuickJS es un
   intérprete, los shaders Metal se compilan en el servicio del sistema y el
-  contenido de `WKWebView` corre en procesos de WebKit).
+  contenido de `WKWebView` corre en procesos de WebKit). La primera vez que se
+  pulsa el micro, macOS pide permiso (Ajustes del Sistema → Privacidad y
+  seguridad → Micrófono); si se deniega, el composer muestra el error y cómo
+  activarlo.
 - `node scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]`
   empaqueta un binario ya compilado con el mismo criterio (ad-hoc o Developer
   ID según `APPLE_SIGNING_IDENTITY`).
@@ -281,6 +286,9 @@ Nada de esto es obligatorio; sin ello la función se retira o lo dice:
   la app.
 - **Notificaciones** del escritorio por D-Bus.
 - **Sonidos** con `pw-play`, `paplay` o `aplay`.
+- **Micrófono** para el dictado en local vía ALSA (los complementos de
+  PulseAudio/PipeWire lo enrutan si están instalados). No necesita paquetes
+  extra en tiempo de ejecución; para compilar hace falta `libasound2-dev`.
 - **Sesión X11** para el dock y Ask the screen: Wayland no permite a una app
   colocar sus ventanas, leer la pantalla ni registrar atajos globales.
 - **Git**: vale el de la distribución. Con uno anterior a 2.36 la app lee los
@@ -293,7 +301,7 @@ En Debian o Ubuntu:
 ```bash
 sudo apt-get install -y \
   build-essential clang libclang-dev cmake ninja-build pkg-config \
-  libfontconfig1-dev libfreetype6-dev \
+  libasound2-dev libfontconfig1-dev libfreetype6-dev \
   libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
   libegl1-mesa-dev libvulkan-dev libdbus-1-dev

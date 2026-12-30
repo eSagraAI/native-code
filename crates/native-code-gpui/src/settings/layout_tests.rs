@@ -1037,6 +1037,71 @@ fn settings_navigation_has_no_connectors_section(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn voice_page_shows_dictation_models_and_shortcut(cx: &mut TestAppContext) {
+    let data = std::env::temp_dir().join(format!(
+        "native-code-voice-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(data.join("stt/models")).unwrap();
+    let context = SettingsContext {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(1600.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| SettingsView::new(Section::Voice, Preferences::default(), context, cx))
+            },
+        )
+        .unwrap()
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-row-dictation",
+        "settings-toggle-dictation",
+        "settings-row-dictation-language",
+        "settings-select-dictation-language",
+        "settings-row-dictation-pack",
+        "settings-select-dictation-pack",
+        "voice-pack-download",
+        "settings-row-dictation-storage",
+        "voice-delete-all",
+        "shortcut-Chat: Toggle Dictation",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in Settings -> Voice"
+        );
+    }
+    click_selector(visual, "settings-toggle-dictation");
+    window
+        .update(visual, |view, _, _| assert!(!view.prefs.dictation))
+        .unwrap();
+    std::fs::write(data.join("stt/models/en-es-it-pt.tzf"), b"pack").unwrap();
+    window
+        .update(visual, |view, _, cx| view.refresh_voice(cx))
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("voice-pack-delete").is_some());
+    assert!(visual.debug_bounds("voice-pack-download").is_none());
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[gpui::test]
 fn diagnostics_page_exposes_log_actions(cx: &mut TestAppContext) {
     let window = tall_window(Section::Diagnostics, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

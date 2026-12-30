@@ -38,7 +38,8 @@ cp assets/branding/icon.icns "$native_bundle/Contents/Resources/native-code.icns
 native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
 cp LICENSE NOTICE docs/licenses/LICENSE-BLOUB-MIT docs/licenses/LICENSE-CUA-DRIVER-MIT \
-  docs/licenses/LICENSE-GPUI-APACHE docs/licenses/LICENSE-MERMAID-MIT "$native_licenses/"
+  docs/licenses/LICENSE-GPUI-APACHE docs/licenses/LICENSE-MERMAID-MIT \
+  docs/licenses/LICENSE-TINYASR-APACHE docs/licenses/LICENSE-SILERO-VAD-MIT "$native_licenses/"
 native_assets=crates/native-code-gpui/assets
 cp "$native_assets/hugeicons.LICENSE" "$native_assets/dark-plus.LICENSE" \
   "$native_assets/native-editor.LICENSE.txt" "$native_licenses/"
@@ -68,6 +69,7 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>LSMinimumSystemVersion</key><string>12.3</string>
 <key>NSAppleEventsUsageDescription</key><string>A command run by an agent or a terminal in Native Code wants to control another app.</string>
+<key>NSMicrophoneUsageDescription</key><string>Native Code records from the microphone only while you dictate, and transcribes on this Mac.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Hardened runtime needs no extra entitlements: QuickJS is an interpreter,
-     Metal compiles shaders in the system service, and WKWebView runs its
-     content out of process. Never add allow-jit or allow-unsigned-executable-memory. -->
+<!-- Hardened runtime needs no JIT: QuickJS is an interpreter, Metal compiles
+     shaders in the system service, and WKWebView runs its content out of
+     process. Audio input is only for on-device dictation (TinyASR); macOS also
+     asks the user via NSMicrophoneUsageDescription. Never add allow-jit or
+     allow-unsigned-executable-memory. -->
 <plist version="1.0">
-<dict/>
+<dict>
+<key>com.apple.security.device.audio-input</key><true/>
+</dict>
 </plist>

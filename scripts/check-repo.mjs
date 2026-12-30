@@ -69,6 +69,8 @@ const requiredFiles = [
   "docs/licenses/LICENSE-GPUI-APACHE",
   "docs/licenses/LICENSE-BLOUB-MIT",
   "docs/licenses/LICENSE-MERMAID-MIT",
+  "docs/licenses/LICENSE-TINYASR-APACHE",
+  "docs/licenses/LICENSE-SILERO-VAD-MIT",
   "docs/adr/0001-ade-nativo-rust-gpui.md",
   "docs/adr/0002-fork-independiente-y-atribucion.md",
   "docs/adr/0003-flujo-main-dev-y-prs.md",

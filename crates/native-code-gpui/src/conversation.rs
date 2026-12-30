@@ -209,6 +209,7 @@ pub(crate) struct Conversation {
     attaching: bool,
     file_drag: bool,
     attachment_error: Option<String>,
+    pub(crate) dictation: crate::dictation::DictationState,
     app_environment: std::collections::HashMap<String, String>,
     /// The running turn's policy, independent of the next composer's mode.
     pub(crate) app_read_only: bool,
@@ -333,6 +334,7 @@ pub(crate) struct Conversation {
 }
 impl Drop for Conversation {
     fn drop(&mut self) {
+        self.dictation.cancel_silently();
         if let Some(cancel) = self.worktree_name_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -970,6 +972,7 @@ impl Conversation {
             attaching: false,
             file_drag: false,
             attachment_error: None,
+            dictation: Default::default(),
             app_environment: Default::default(),
             app_read_only: false,
             planning_orchestration: false,
@@ -2578,6 +2581,12 @@ impl Conversation {
         cx.emit(SessionChanged);
         cx.notify();
     }
+    /// App data folder (parent of the open store), matching Settings.
+    pub(crate) fn data_folder(&self) -> Option<std::path::PathBuf> {
+        crate::runtime::locked(&self.store)
+            .ok()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
+    }
     fn execution_cwd(&self) -> &str {
         if self.settings.worktree_removed {
             return &self.summary.cwd;
@@ -4142,6 +4151,11 @@ impl Conversation {
                 cx,
             )
         });
+        let dictation_enabled = cx
+            .try_global::<crate::settings::Preferences>()
+            .is_none_or(|p| p.dictation);
+        let dictation_button = dictation_enabled.then(|| self.dictation_button(cx));
+        let dictation_status = self.dictation_status(cx);
         let menu: Vec<_> = self
             .menu
             .as_ref()
@@ -4233,6 +4247,22 @@ impl Conversation {
                             cx.stop_propagation();
                         }
                     }))
+                    .on_action(cx.listener(
+                        |this, _: &crate::shell::ToggleDictation, _, cx| {
+                            this.toggle_dictation(cx);
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .when(self.dictation_active(), |d| {
+                        d.capture_key_down(cx.listener(
+                            |this, event: &gpui::KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    this.cancel_dictation(cx);
+                                }
+                            },
+                        ))
+                    })
                     .relative()
                     .rounded(px(radius))
                     .border_1()
@@ -4253,6 +4283,7 @@ impl Conversation {
                     .child(self.btw_home.0.probe())
                     .child(composer_surface(radius, focused))
                     .children(self.attachment_chips(cx))
+                    .children(dictation_status)
                     .child(
                         div()
                             .px_3()
@@ -4429,6 +4460,7 @@ impl Conversation {
                                             }),
                                     ),
                             )
+                            .children(dictation_button)
                             .child(self.action(has_value, window, cx)),
                     )
                     .children(self.attachment_drop_overlay(12.)),
@@ -7196,6 +7228,198 @@ mod menu_tests {
                 };
                 assert_eq!(caps.get(Capability::Browser), CapabilityOverride::On);
                 assert!(c.menu_is(ComposerMenu::Capabilities));
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod dictation_tests {
+    use super::*;
+    use gpui::{TestAppContext, WindowHandle};
+    use native_code_core::store::Store;
+    use native_code_core::stt::{DictationEvent, DictationPhase, SttError};
+    use std::sync::Mutex;
+
+    fn window(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/work/native-code").unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            let prefs = crate::settings::Preferences::default();
+            crate::theme::configure(&prefs, false);
+            cx.set_global(prefs);
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Conversation::new(summary, store, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |c, w, cx| {
+                c.loaded = true;
+                c.status = "Ready".into();
+                c.summary.has_messages = true;
+                w.focus(&c.input.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+    }
+
+    #[gpui::test]
+    fn dictation_button_and_status_render_for_each_state(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation").is_some());
+        assert!(visual.debug_bounds("composer-dictation-status").is_none());
+
+        // Recording + live partial.
+        window
+            .update(visual, |c, _, cx| {
+                c.apply_dictation_event(DictationEvent::Phase(DictationPhase::Listening), cx);
+                c.apply_dictation_event(DictationEvent::Partial("hello wor".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_some());
+        window
+            .update(visual, |c, _, _| {
+                assert_eq!(
+                    c.dictation.button_face(),
+                    ("square", "Stop dictation", true)
+                );
+                assert!(c.dictation_active());
+                assert_eq!(c.dictation.partial, "hello wor");
+            })
+            .unwrap();
+
+        // Transcribing.
+        window
+            .update(visual, |c, _, cx| {
+                c.apply_dictation_event(DictationEvent::Phase(DictationPhase::Transcribing), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_some());
+        window
+            .update(visual, |c, _, _| {
+                assert_eq!(c.dictation.button_face().0, "loader");
+            })
+            .unwrap();
+
+        // Downloading shows a progress bar and cancels on click.
+        window
+            .update(visual, |c, _, cx| {
+                c.dictation.ui = crate::dictation::DictationUi::Downloading {
+                    label: "Downloading speech models".into(),
+                    downloaded: 5,
+                    total: 10,
+                };
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-progress").is_some());
+
+        // Error state, microphone denied.
+        window
+            .update(visual, |c, _, cx| {
+                c.apply_dictation_event(DictationEvent::Error(SttError::PermissionDenied), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_some());
+        window
+            .update(visual, |c, _, _| {
+                assert_eq!(
+                    c.dictation.button_face(),
+                    ("microphone", "Retry dictation", false)
+                );
+                assert!(!c.dictation_active());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn dictation_final_text_is_inserted_at_the_cursor_and_not_sent(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |c, _, cx| {
+                c.input.update(cx, |i, cx| i.set_text("Draft:".into(), cx));
+                c.apply_dictation_event(DictationEvent::Phase(DictationPhase::Listening), cx);
+                c.apply_dictation_event(
+                    DictationEvent::Final {
+                        text: "hello world".into(),
+                        language: "en".into(),
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_none());
+        window
+            .update(visual, |c, _, cx| {
+                assert_eq!(c.input.read(cx).content.as_ref(), "Draft: hello world");
+                assert!(!c.busy, "dictation never sends the message");
+                assert!(!c.dictation_active());
+                // A second transcript gets a separating space.
+                c.apply_dictation_event(
+                    DictationEvent::Final {
+                        text: "again".into(),
+                        language: "en".into(),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    c.input.read(cx).content.as_ref(),
+                    "Draft: hello world again"
+                );
+                // Empty result shows a notice instead of touching the draft.
+                c.apply_dictation_event(
+                    DictationEvent::Final {
+                        text: "  ".into(),
+                        language: "en".into(),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    c.input.read(cx).content.as_ref(),
+                    "Draft: hello world again"
+                );
+                assert_eq!(c.dictation.notice.as_deref(), Some("No speech detected."));
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_some());
+    }
+
+    #[gpui::test]
+    fn escape_cancels_dictation_without_changing_the_draft(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |c, _, cx| {
+                c.input.update(cx, |i, cx| i.set_text("Keep me".into(), cx));
+                c.apply_dictation_event(DictationEvent::Phase(DictationPhase::Listening), cx);
+                c.apply_dictation_event(DictationEvent::Partial("discard".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, cx| {
+                assert_eq!(c.input.read(cx).content.as_ref(), "Keep me");
+                assert_eq!(c.dictation.ui, crate::dictation::DictationUi::Idle);
+                assert!(c.dictation.partial.is_empty());
             })
             .unwrap();
     }

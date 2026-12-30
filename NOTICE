@@ -120,6 +120,24 @@ Source: https://github.com/gilbarbara/logos
 Source: https://github.com/simple-icons/simple-icons
 Source: https://github.com/pheralb/svgl
 
+On-device speech recognition (TinyASR)
+--------------------------------------
+Dictation uses the tinyasr Rust library and its quantized Zipformer INT4
+language models (https://github.com/dkaraush/tinyasr,
+https://huggingface.co/TelegramMessenger/TinyASR), Copyright Telegram FZ-LLC
+and contributors, licensed under the Apache License 2.0. The model files are
+downloaded on demand from the pinned Hugging Face revision and verified by
+SHA-256 before use. License text: docs/licenses/LICENSE-TINYASR-APACHE
+The models were trained primarily on YODAS v3
+(https://huggingface.co/datasets/espnet/yodas3), a corpus of Creative
+Commons-licensed YouTube audio; see the dataset card for per-source
+attribution (CC BY 3.0).
+Voice activity detection uses Silero VAD (https://github.com/snakers4/silero-vad),
+Copyright (c) 2020-present Silero Team, licensed under the MIT License.
+License text: docs/licenses/LICENSE-SILERO-VAD-MIT
+Audio capture uses cpal (https://github.com/RustAudio/cpal), licensed under
+the Apache License 2.0.
+
 Cuelume sound recipes
 ---------------------
 The native success, arrival and linked-activity chime cues adapt cuelume 0.2.2's synthesis recipes.
