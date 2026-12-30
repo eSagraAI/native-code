@@ -345,6 +345,95 @@ impl Store {
         text.map(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
             .transpose()
     }
+    /// Last assistant snippet cached per session, keyed by the session's
+    /// `updated_at` so stale previews are ignored without decoding history.
+    pub fn session_snippets(
+        &self,
+        wanted: &[(i64, u64)],
+    ) -> Result<std::collections::HashMap<i64, String>, String> {
+        let mut found = std::collections::HashMap::new();
+        if wanted.is_empty() {
+            return Ok(found);
+        }
+        if self.shared.is_some() {
+            return self.shared_session_snippets(wanted);
+        }
+        let mut query = self
+            .conn
+            .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'session-snippet:%'")
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for (key, raw) in rows {
+            let Some(id) = key
+                .strip_prefix("session-snippet:")
+                .and_then(|id| id.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let Some(&(_, updated_at)) = wanted.iter().find(|(wanted, _)| *wanted == id) else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if value["updated_at"].as_u64() == Some(updated_at) {
+                    if let Some(text) = value["text"].as_str() {
+                        found.insert(id, text.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Saves a session's snippet for a known `updated_at`.
+    pub fn save_session_snippet(
+        &self,
+        id: i64,
+        updated_at: u64,
+        snippet: &str,
+    ) -> Result<(), String> {
+        let value = serde_json::json!({"updated_at": updated_at, "text": snippet}).to_string();
+        self.save_setting(&format!("session-snippet:{id}"), &value)
+    }
+
+    /// Saves a session's snippet stamped with its current stored `updated_at`.
+    /// Called when a turn settles so Projects & threads can read it later
+    /// without decoding the conversation.
+    pub fn update_session_snippet(&self, id: i64, snippet: &str) -> Result<(), String> {
+        use rusqlite::OptionalExtension;
+        let updated_at: Option<i64> = if self.shared.is_some() {
+            self.conn
+                .query_row(
+                    &format!(
+                        "SELECT updated_at FROM {} WHERE id=?1",
+                        self.shared_metadata()
+                    ),
+                    [self.persisted_session_id(id)?],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT updated_at FROM native_sessions WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        };
+        let Some(updated_at) = updated_at else {
+            return Ok(());
+        };
+        self.save_session_snippet(id, updated_at.max(0) as u64, snippet)
+    }
+
     /// The provider account selected for this session, without loading its
     /// transcript or settings. Mirrors [`Self::agent_settings`]'s priority:
     /// remote receipts first, then the shared column (or native sidecar).

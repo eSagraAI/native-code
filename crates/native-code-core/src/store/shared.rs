@@ -30,6 +30,10 @@ pub(super) struct Shared {
     extras: RefCell<BTreeMap<String, String>>,
     extras_db: Option<Connection>,
     snapshots: RefCell<HashMap<i64, HistoryRevision>>,
+    /// Decoded blocks of the last load or write of a session, with the
+    /// connection's `PRAGMA data_version` they were read at. Same-connection
+    /// saves reuse them; another connection's commit invalidates them.
+    blocks_cache: RefCell<HashMap<i64, (Vec<Value>, i64)>>,
     /// The first block sequence of each indexed Bot's row numbering.
     windows: RefCell<HashMap<i64, i64>>,
     queues: RefCell<HashMap<i64, String>>,
@@ -713,6 +717,7 @@ impl Store {
                 extras: RefCell::new(extras),
                 extras_db,
                 snapshots: RefCell::new(HashMap::new()),
+                blocks_cache: RefCell::new(HashMap::new()),
                 windows: RefCell::new(HashMap::new()),
                 queues: RefCell::new(HashMap::new()),
                 account_source: RefCell::new(None),
@@ -1087,6 +1092,28 @@ impl Store {
             },
             true,
         ))
+    }
+    pub(super) fn shared_session_snippets(
+        &self,
+        wanted: &[(i64, u64)],
+    ) -> Result<HashMap<i64, String>, String> {
+        let mut found = HashMap::new();
+        let shared = self.shared.as_ref().unwrap();
+        let extras = shared.extras.borrow();
+        for &(id, updated_at) in wanted {
+            let key = format!("session-snippet:{id}");
+            let Some(raw) = extras.get(&key) else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                if value["updated_at"].as_u64() == Some(updated_at) {
+                    if let Some(text) = value["text"].as_str() {
+                        found.insert(id, text.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
     pub(super) fn shared_session_account_id(&self, id: i64) -> Result<Option<String>, String> {
         let field = self.shared_field("provider_account_id", "NULL");
@@ -1479,6 +1506,11 @@ impl Store {
     }
     /// The blocks whose rows this store numbers: an indexed Bot's window, or
     /// the whole history of one stored as a blob.
+    pub(super) fn shared_data_version(&self) -> Result<i64, String> {
+        sql(self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0)))
+    }
     pub(super) fn shared_blocks(&self, id: i64) -> Result<Vec<Value>, String> {
         let original = self.persisted_session_id(id)?;
         if let Some(from) = self.shared_window(id, &original)? {
@@ -1526,12 +1558,23 @@ impl Store {
         }
         let blocks = self.shared_blocks(id)?;
         let rows = blocks::project(&blocks)?;
-        self.shared
-            .as_ref()
-            .unwrap()
+        let version = self.shared_data_version().unwrap_or(-1);
+        let shared = self.shared.as_ref().unwrap();
+        shared
             .snapshots
             .borrow_mut()
             .insert(id, HistoryRevision::of(&blocks));
+        if self
+            .shared_window(id, &self.persisted_session_id(id)?)?
+            .is_none()
+        {
+            shared
+                .blocks_cache
+                .borrow_mut()
+                .insert(id, (blocks, version));
+        } else {
+            shared.blocks_cache.borrow_mut().remove(&id);
+        }
         Ok(Transcript { rows })
     }
     /// Saves the blocks, the flags derived from them and `also` in one
@@ -1543,6 +1586,9 @@ impl Store {
         also: &[(&str, Value)],
     ) -> Result<(), String> {
         let original = self.persisted_session_id(id)?;
+        if let Some(shared) = &self.shared {
+            shared.blocks_cache.borrow_mut().remove(&id);
+        }
         let mut fields = Vec::with_capacity(also.len() + 3);
         let (has_user, draft) = if let Some(from) = self.shared_window(id, &original)? {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
@@ -1696,15 +1742,35 @@ impl Store {
     ) -> Result<(), String> {
         self.shared_writable()?;
         let tx = sql(self.conn.unchecked_transaction())?;
-        let current = self.shared_blocks(id)?;
-        if self
+        let version = self.shared_data_version()?;
+        let cached = self
             .shared
             .as_ref()
             .unwrap()
-            .snapshots
-            .borrow()
-            .get(&id)
-            .is_some_and(|old| !old.matches(&current))
+            .blocks_cache
+            .borrow_mut()
+            .remove(&id)
+            .filter(|(_, cached_version)| *cached_version == version)
+            .map(|(blocks, _)| blocks);
+        let (current, from_cache) = match cached {
+            Some(blocks)
+                if self
+                    .shared_window(id, &self.persisted_session_id(id)?)?
+                    .is_none() =>
+            {
+                (blocks, true)
+            }
+            _ => (self.shared_blocks(id)?, false),
+        };
+        if !from_cache
+            && self
+                .shared
+                .as_ref()
+                .unwrap()
+                .snapshots
+                .borrow()
+                .get(&id)
+                .is_some_and(|old| !old.matches(&current))
         {
             return Err("This conversation changed in another window. Reopen it before saving; its data was preserved.".into());
         }
@@ -1747,12 +1813,18 @@ impl Store {
                 .borrow_mut()
                 .insert(id, queue);
         }
-        self.shared
-            .as_ref()
-            .unwrap()
+        let shared = self.shared.as_ref().unwrap();
+        shared
             .snapshots
             .borrow_mut()
             .insert(id, HistoryRevision::of(&next));
+        if self
+            .shared_window(id, &self.persisted_session_id(id)?)?
+            .is_none()
+        {
+            let version = self.shared_data_version().unwrap_or(-1);
+            shared.blocks_cache.borrow_mut().insert(id, (next, version));
+        }
         // The source appRequestId is the durable, transactional receipt.
         Ok(())
     }

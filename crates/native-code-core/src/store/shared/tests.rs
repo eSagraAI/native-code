@@ -82,6 +82,81 @@ fn light_account_and_receipt_never_decode_blocks() {
 }
 
 #[test]
+fn writer_cache_reuses_blocks_until_another_connection_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut store = Store::open_desktop(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("hello");
+    transcript.begin("assistant");
+    store.write_rows(id, 0, &transcript.rows).unwrap();
+    // The second save on the same connection uses the cached blocks.
+    let at = transcript.append("world");
+    store.write_rows(id, at, &transcript.rows[at..]).unwrap();
+    assert!(store
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text.contains("world")));
+    drop(transcript);
+    // Another connection commits: the first store must notice before saving.
+    let mut other = Store::open_desktop(&path).unwrap();
+    let external = store.load(id).unwrap();
+    let len = external.rows.len();
+    let external_row = crate::transcript::Row {
+        role: "assistant".into(),
+        text: "external".into(),
+        first: true,
+        sent_at: None,
+    };
+    other.write_rows(id, len, &[external_row]).unwrap();
+    // `store` has not reloaded since `other` wrote; its cached blocks are
+    // stale by data_version and the snapshot check must reject the overwrite.
+    let stale_row = crate::transcript::Row {
+        role: "assistant".into(),
+        text: "stale".into(),
+        first: true,
+        sent_at: None,
+    };
+    let result = store.write_rows(id, len, &[stale_row]);
+    assert!(result.is_err(), "stale writer must be rejected");
+    let saved = Store::open_desktop(&path).unwrap().load(id).unwrap();
+    assert!(saved.rows.iter().any(|row| row.text == "external"));
+}
+
+#[test]
+fn snippets_are_cached_by_session_and_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..120 {
+        let session = store.create("codex", "/project").unwrap();
+        let updated = 1000 + i as u64;
+        store
+            .save_session_snippet(session.id, updated, &format!("preview {i}"))
+            .unwrap();
+        ids.push((session.id, updated));
+    }
+    let found = store.session_snippets(&ids).unwrap();
+    assert_eq!(found.len(), 120);
+    assert_eq!(found[&ids[10].0], "preview 10");
+    let mut changed = ids.clone();
+    changed[0].1 += 1;
+    let found = store.session_snippets(&changed).unwrap();
+    assert_eq!(found.len(), 119);
+    assert!(!found.contains_key(&ids[0].0));
+    // Persisted in the sidecar across reopen.
+    drop(store);
+    let reopened = Store::open_desktop(&path).unwrap();
+    assert_eq!(reopened.session_snippets(&ids).unwrap().len(), 120);
+}
+
+#[test]
 fn desktop_operator_access_restores_only_from_submitted_user_messages() {
     for (block, enabled) in [
         (

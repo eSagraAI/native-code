@@ -134,6 +134,16 @@ pub(super) fn save_turn_receipt(
     locked(store)?.save_turn_info(session, turn, &info)
 }
 
+/// Caches the settled reply's preview for Projects & threads so its list does
+/// not have to decode conversations to show a snippet.
+pub(super) fn save_turn_snippet(
+    store: &Database,
+    session: i64,
+    snippet: &str,
+) -> Result<(), String> {
+    locked(store)?.update_session_snippet(session, snippet)
+}
+
 /// Captures the settled turn in the local usage ledger. Missing provider
 /// metrics are still recorded (`has_token_data = false`) so the dashboard can
 /// disclose excluded turns per provider.

@@ -494,8 +494,15 @@ impl ProjectsThreads {
         let task_wanted = wanted.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let mut found = Vec::new();
-                for (id, _) in &task_wanted {
+                let cached = locked(&store)
+                    .ok()
+                    .and_then(|db| db.session_snippets(&task_wanted).ok())
+                    .unwrap_or_default();
+                let mut found: Vec<(i64, String)> = cached.into_iter().collect();
+                for (id, updated) in &task_wanted {
+                    if found.iter().any(|(cached_id, _)| cached_id == id) {
+                        continue;
+                    }
                     // One hold per thread: a large history never blocks other
                     // store users while the other projects are read.
                     let Ok(history) = locked(&store).and_then(|db| db.load(*id)) else {
@@ -504,6 +511,8 @@ impl ProjectsThreads {
                     if let Some(snippet) =
                         crate::preview_text::last_assistant_text(&history.rows, 140)
                     {
+                        let _ = locked(&store)
+                            .and_then(|db| db.save_session_snippet(*id, *updated, &snippet));
                         found.push((*id, snippet));
                     }
                 }

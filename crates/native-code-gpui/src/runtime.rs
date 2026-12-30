@@ -2194,6 +2194,14 @@ fn run_turn_using(
         if let Err(error) = persistence::save_turn_receipt(&store, summary.id, turn, info) {
             status = format!("{status} · Saving turn metadata failed: {error}");
         }
+        if let Some(snippet) = crate::preview_text::last_assistant_text(&transcript.rows, 140)
+            && let Err(error) = persistence::save_turn_snippet(&store, summary.id, &snippet)
+        {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Could not cache the turn snippet for Projects: {error}"
+            );
+        }
         if let Err(error) = usage {
             status = format!("{status} · Saving usage failed: {error}");
         }
