@@ -494,10 +494,11 @@ impl ProjectsThreads {
         let task_wanted = wanted.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let db = locked(&store).ok()?;
                 let mut found = Vec::new();
                 for (id, _) in &task_wanted {
-                    let Ok(history) = db.load(*id) else {
+                    // One hold per thread: a large history never blocks other
+                    // store users while the other projects are read.
+                    let Ok(history) = locked(&store).and_then(|db| db.load(*id)) else {
                         continue;
                     };
                     if let Some(snippet) =
