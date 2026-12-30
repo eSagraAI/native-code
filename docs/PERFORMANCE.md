@@ -131,11 +131,13 @@ esta rama.
   al olvidar/eliminar una sesión (local o remota). Browser y PiP ocultos ya no
   consultan al servicio (solo comprueban vida cada 500 ms; al mostrarse hacen
   un `tick` inmediato). Los chats ocultos sondean interacción cada 2 s en vez
-  de 450 ms.
-- **Pendiente:** medir el peor frame con 200 correos / 1.000 elementos; quedan
-  el sondeo de `needs_you` y el escaneo de últimas filas de Bots en
-  `mobile_host.rs` (P2-4), y no se hizo una prueba de abrir/cerrar 200 sesiones
-  para contar suscripciones.
+  de 450 ms. `needs_you` baja de 500 ms a 2 s con ventana activa y 5 s oculta;
+  el último mensaje de un Bot para el catálogo móvil se busca desde el final
+  (`mobile::transcript::last_message`) y las lecturas de historial móvil usan
+  la conexión de lectura.
+- **Pendiente:** medir el peor frame con 200 correos / 1.000 elementos; no se
+  hizo una prueba de abrir/cerrar 200 sesiones para contar suscripciones; no se
+  hicieron canales `watch` para eliminar los sondeos restantes.
 
 ## Diagnóstico y plataformas (P1-8, P3-2, P3-3)
 
@@ -160,9 +162,10 @@ Sin implementar (o solo parcial): agregados incrementales por turno y
 actualización de solo filas reveladas en `animate_frame` (P0-1 pasos 3-5),
 bloques por fila con migración/copia (P0-3 paso 3 / P1-14), cola de escritura
 de salas y tarjetas (P1-3), resto de escrituras en el hilo principal (P1-5),
-chats de Bot incrementales (P1-7), resto de sondeos y mobile_host (P2-4), shell
-separado del chat (P2-3), CPU de arranque (P2-1) y perfil LTO (P3-1). P2-2
-tiene virtualización de Email y caché de Inbox sin medir el peor frame; P2-6
+chats de Bot incrementales (P1-7), sondeos restantes sin canales de aviso
+(P2-4), shell separado del chat (P2-3), CPU de arranque (P2-1) y perfil LTO
+(P3-1). P2-2 tiene virtualización de Email y caché de Inbox sin medir el peor
+frame; P2-6
 queda con debounce sin medir el redimensionado de 5 s con el candado ocupado.
 P1-5 ya migró lecturas enumeradas, pero quedan escrituras síncronas (To-dos,
 Inbox, salas, capacidades/backdrop de conversación) y el aviso de desarrollo

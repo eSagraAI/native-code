@@ -161,12 +161,13 @@ ambas entradas. Solo Windows x64; no se probó Linux/macOS.
 | GPUI: `active_capabilities_reads_the_cache_while_the_store_lock_is_held` | OK — 1 pasa |
 | GPUI: `inbox::ui::tests` | OK — 9 pasan |
 | GPUI: `email::ui::tests::a_message_with_remote_images_draws_its_banner_blocked_and_shown` | OK — 1 pasa |
+| GPUI: `shell::needs_you_tests` (tras bajar el sondeo y el escaneo móvil) | OK — 6 pasan |
 
 Pendiente de esta ronda: medir bloqueo por guardado de 15 MB (<20 ms), peor
 frame de Email/Inbox con 200/1.000 elementos, prueba de 200 sesiones abiertas y
 cerradas, y el test de «candado retenido 2 s» para abrir, cambiar y enviar en
-la app real. P0-1 pasos 3-5, P1-3, resto de P1-5, P1-7, P1-14, resto de P2-4,
-P2-3, P2-1 y P3-1 siguen abiertos.
+la app real. P0-1 pasos 3-5, P1-3, resto de P1-5, P1-7, P1-14, P2-3, P2-1 y
+P3-1 siguen abiertos; P2-4 conserva sondeos sin canales `watch`.
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
