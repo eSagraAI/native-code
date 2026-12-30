@@ -769,8 +769,11 @@
   TinyFish y Firecrawl; lectores HTTP integrado, Firecrawl, Tavily Extract, Exa
   Contents, Exa MCP y Jina Reader; redacción de claves en todos los errores),
   `service.rs` (`WebService` global, resolución de Vault por id o nombre único
-  en el momento de la tool en `Zeroizing<String>`, probes de Settings para
-  búsqueda y lectura), `tools.rs` (`web_search`, `web_fetch`; validación
+  en el momento de la tool en `Zeroizing<String>`, caché breve de 64 entradas
+  y 5 minutos para `web_search` idénticas por proveedor/consulta/limit/offset/
+  freshness que no guarda errores y se limpia al guardar Settings, probes de
+  Settings para búsqueda y lectura), `tools.rs` (`web_search`, `web_fetch`;
+  validación
   estricta de argumentos, override de proveedor por llamada sin repartir
   consultas, paginación por `offset`/`max_chars` y JSON compacto) y
   `tool_spec.rs` (schemas y guía `web_docs`).
@@ -789,12 +792,16 @@
   acceso y estado, referencia de Vault por proveedor, **Test** real en segundo
   plano, avisos con vuelta al proveedor gratuito y **Use free defaults**. El
   servicio global se inicializa en `shell.rs` junto a image/email/vault.
-- `crates/native-code-gpui/src/transcript/tools/web.rs` dibuja la tarjeta
-  nativa de búsqueda y lectura en hilos y Bots: estados
-  loading/error/cancelled/ok, chips de proveedor y recuento, resultados
-  clicables que abren la URL en el navegador del sistema, vista previa de la
-  página con `next_offset`, y sin plegarse con el trabajo del turno. Detalle
-  completo, proveedores, seguridad, CLI y pruebas en [`SEARCH.md`](SEARCH.md).
+ - `crates/native-code-gpui/src/transcript/tools/web.rs` dibuja la tarjeta
+   nativa de búsqueda y lectura en hilos y Bots: estados
+   loading/error/cancelled/ok, chips de proveedor y recuento, resultados
+   clicables que abren la URL en el navegador del sistema, vista previa de la
+   página con `next_offset`, y sin plegarse con el trabajo del turno. Las
+   búsquedas consecutivas de una misma fase se agrupan en una tarjeta plegada
+   (`N web searches · M results`) con chips de consultas, dedupe de consultas
+   iguales y estados running/failed/cancelled; al expandir conserva cada
+   tarjeta con sus resultados y **Show N more results**. Detalle completo,
+   proveedores, seguridad, CLI y pruebas en [`SEARCH.md`](SEARCH.md).
 
 ## Conectores (apps conectadas)
 

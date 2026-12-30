@@ -5,15 +5,79 @@ use super::http::{HttpClient, NetworkPolicy};
 use super::providers::{self, Endpoints, Fetched, SearchRequest, SearchResponse};
 use crate::vault::redact_secret;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
-    time::Instant,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
 type KeyResolver = Arc<dyn Fn(&str) -> Result<Zeroizing<String>, String> + Send + Sync>;
 
 static GLOBAL: OnceLock<Arc<WebService>> = OnceLock::new();
+
+/// Identical `web_search` calls (same provider, query and paging/freshness)
+/// reuse the same response for a short window instead of contacting the
+/// provider again. Errors are never cached.
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const SEARCH_CACHE_LIMIT: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SearchCacheKey {
+    provider: SearchProvider,
+    query: String,
+    limit: usize,
+    offset: usize,
+    freshness: Option<super::providers::Freshness>,
+}
+
+struct SearchCacheEntry {
+    key: SearchCacheKey,
+    response: SearchResponse,
+    stored_at: Instant,
+}
+
+#[derive(Default)]
+struct SearchCache {
+    entries: VecDeque<SearchCacheEntry>,
+}
+
+impl SearchCache {
+    fn get(&mut self, key: &SearchCacheKey, now: Instant) -> Option<SearchResponse> {
+        self.purge(now);
+        let position = self.entries.iter().position(|entry| &entry.key == key)?;
+        let entry = self.entries.remove(position)?;
+        let response = entry.response.clone();
+        self.entries.push_back(entry);
+        Some(response)
+    }
+
+    fn insert(&mut self, key: SearchCacheKey, response: SearchResponse, now: Instant) {
+        self.purge(now);
+        self.entries.retain(|entry| entry.key != key);
+        while self.entries.len() >= SEARCH_CACHE_LIMIT {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(SearchCacheEntry {
+            key,
+            response,
+            stored_at: now,
+        });
+    }
+
+    fn purge(&mut self, now: Instant) {
+        self.entries
+            .retain(|entry| now.saturating_duration_since(entry.stored_at) < SEARCH_CACHE_TTL);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+fn normalize_query(query: &str) -> String {
+    query.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// Installs the process-wide web service rooted at the app's data directory.
 /// The first root wins, like the other desktop services.
@@ -47,6 +111,7 @@ pub struct WebService {
     resolve_key: KeyResolver,
     http: HttpClient,
     endpoints: Endpoints,
+    search_cache: Mutex<SearchCache>,
 }
 
 impl WebService {
@@ -72,6 +137,7 @@ impl WebService {
             resolve_key,
             http: HttpClient::new(policy),
             endpoints,
+            search_cache: Mutex::new(SearchCache::default()),
         })
     }
 
@@ -84,7 +150,12 @@ impl WebService {
     }
 
     pub fn save_config(&self, config: &Config) -> Result<(), String> {
-        config::save_at(&self.root, config)
+        config::save_at(&self.root, config)?;
+        self.search_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        Ok(())
     }
 
     pub fn available(&self) -> bool {
@@ -123,11 +194,31 @@ impl WebService {
             .config()
             .map_err(|error| format!("Web settings error: {error}"))?;
         let provider = override_provider.unwrap_or(config.search_provider);
+        let cache_key = SearchCacheKey {
+            provider,
+            query: normalize_query(&request.query),
+            limit: request.limit,
+            offset: request.offset,
+            freshness: request.freshness,
+        };
+        if let Some(response) = self
+            .search_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_key, Instant::now())
+        {
+            return Ok(response);
+        }
         let reference = config.search_reference(provider);
         let key = self.key_for(reference, provider.label())?;
         let secret = key.as_deref().map(String::as_str);
-        providers::search(provider, &self.http, &self.endpoints, request, secret)
-            .map_err(|error| redact_secret(&error, secret.unwrap_or("")))
+        let response = providers::search(provider, &self.http, &self.endpoints, request, secret)
+            .map_err(|error| redact_secret(&error, secret.unwrap_or("")))?;
+        self.search_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(cache_key, response.clone(), Instant::now());
+        Ok(response)
     }
 
     pub fn fetch(
@@ -199,6 +290,76 @@ impl WebService {
                 message: error,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{SearchCache, SearchCacheKey, SEARCH_CACHE_LIMIT, SEARCH_CACHE_TTL};
+    use crate::web::config::SearchProvider;
+    use crate::web::providers::SearchResponse;
+    use std::time::{Duration, Instant};
+
+    fn key(query: &str) -> SearchCacheKey {
+        SearchCacheKey {
+            provider: SearchProvider::DuckDuckGo,
+            query: query.into(),
+            limit: 8,
+            offset: 0,
+            freshness: None,
+        }
+    }
+
+    fn response(query: &str) -> SearchResponse {
+        SearchResponse {
+            provider: "duckduckgo".into(),
+            query: query.into(),
+            count: 0,
+            results: Vec::new(),
+            next_offset: None,
+        }
+    }
+
+    #[test]
+    fn cache_hits_expire_and_refresh_lru_order() {
+        let mut cache = SearchCache::default();
+        let now = Instant::now();
+        cache.insert(key("rust"), response("rust"), now);
+        assert!(cache
+            .get(&key("rust"), now + Duration::from_secs(1))
+            .is_some());
+        assert!(cache
+            .get(&key("other"), now + Duration::from_secs(1))
+            .is_none());
+        assert!(cache.get(&key("rust"), now + SEARCH_CACHE_TTL).is_none());
+        cache.insert(key("a"), response("a"), now);
+        cache.insert(key("b"), response("b"), now);
+        assert!(cache.get(&key("a"), now + Duration::from_secs(1)).is_some());
+        assert!(cache.get(&key("b"), now + Duration::from_secs(1)).is_some());
+        cache.clear();
+        assert!(cache.get(&key("a"), now + Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn cache_is_bounded_and_replaces_same_key() {
+        let mut cache = SearchCache::default();
+        let now = Instant::now();
+        for index in 0..SEARCH_CACHE_LIMIT + 5 {
+            cache.insert(key(&format!("q{index}")), response("x"), now);
+        }
+        assert_eq!(cache.entries.len(), SEARCH_CACHE_LIMIT);
+        assert!(cache
+            .get(&key("q0"), now + Duration::from_secs(1))
+            .is_none());
+        cache.insert(key("q4"), response("fresh"), now + Duration::from_secs(1));
+        assert_eq!(cache.entries.len(), SEARCH_CACHE_LIMIT);
+        assert_eq!(
+            cache
+                .get(&key("q4"), now + Duration::from_secs(2))
+                .unwrap()
+                .query,
+            "fresh"
+        );
     }
 }
 

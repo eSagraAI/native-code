@@ -223,6 +223,8 @@ enum Body {
         tail: bool,
         /// Its phase is still the live end of the turn.
         live: bool,
+        /// Consecutive web searches grouped into one collapsible card.
+        web_group: Option<Arc<tools::web::WebSearchSummary>>,
     },
     Phase {
         title: String,
@@ -304,6 +306,73 @@ impl UiRow {
         self.phase_group().is_some()
     }
 }
+fn flush_web_search_group(
+    current: &mut Vec<tools::web::WebSearchItem>,
+    groups: &mut HashMap<usize, Arc<tools::web::WebSearchSummary>>,
+    members: &mut HashMap<usize, usize>,
+) {
+    if current.len() >= 2 {
+        let leader = current[0].at;
+        let summary = Arc::new(tools::web::WebSearchSummary::from_items(current));
+        for item in current.iter() {
+            members.insert(item.at, leader);
+        }
+        groups.insert(leader, summary);
+    }
+    current.clear();
+}
+
+/// Groups web searches that share a work phase without another visible card
+/// tool between them, so consecutive searches collapse into one card.
+fn collect_web_search_groups(
+    source: &[Row],
+    from: usize,
+    phases: &phases::Phases,
+) -> (
+    HashMap<usize, Arc<tools::web::WebSearchSummary>>,
+    HashMap<usize, usize>,
+) {
+    let mut groups = HashMap::new();
+    let mut members = HashMap::new();
+    let mut current: Vec<tools::web::WebSearchItem> = Vec::new();
+    let mut current_phase: Option<usize> = None;
+    let mut at = from;
+    while at < source.len() {
+        let end = (at + 1..source.len())
+            .find(|&index| source[index].first)
+            .unwrap_or(source.len());
+        let row = &source[at];
+        let phase = phases.at(at).map(|group| group.start);
+        if phase != current_phase {
+            flush_web_search_group(&mut current, &mut groups, &mut members);
+            current_phase = phase;
+        }
+        if row.role == "tool"
+            && let Ok(call) = serde_json::from_str::<ToolCall>(&row.text)
+        {
+            match call.web_step() {
+                Some(WebStep::Search) => current.push(tools::web::WebSearchItem { at, call }),
+                Some(WebStep::Fetch | WebStep::Docs) => {
+                    flush_web_search_group(&mut current, &mut groups, &mut members)
+                }
+                None => {
+                    if matches!(
+                        call.image_step(),
+                        Some(ImageStep::Generate | ImageStep::Edit)
+                    ) {
+                        flush_web_search_group(&mut current, &mut groups, &mut members);
+                    }
+                }
+            }
+        } else if matches!(row.role.as_str(), "visual" | "artifact") {
+            flush_web_search_group(&mut current, &mut groups, &mut members);
+        }
+        at = end;
+    }
+    flush_web_search_group(&mut current, &mut groups, &mut members);
+    (groups, members)
+}
+
 const TOP_INSET: f32 = 20.;
 // Saved drafts are presentation rows, outside the provider transcript.
 const SAVED_DRAFT_START: usize = usize::MAX - 1;
@@ -4318,6 +4387,8 @@ impl TranscriptView {
             .collect();
         self.rows.truncate(display_start);
         let mut activity = phases::collect(&self.source, source_start, self.streaming);
+        let (web_groups, web_group_member) =
+            collect_web_search_groups(&self.source, source_start, &activity);
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4789,25 +4860,34 @@ impl TranscriptView {
             } else if role == "tool"
                 && let Ok(tool) = serde_json::from_str::<ToolCall>(&text)
             {
-                self.rows.push(UiRow {
-                    key: (0, 0),
-                    body: Body::Tool {
-                        call: Box::new(tool),
-                        group: if card_tool {
-                            None
-                        } else {
-                            phase.filter(|_| grouped).map(|group| group.start)
+                if web_group_member
+                    .get(&at)
+                    .is_some_and(|leader| *leader != at)
+                {
+                    self.seen_steps.insert(at);
+                } else {
+                    let web_group = web_groups.get(&at).cloned();
+                    self.rows.push(UiRow {
+                        key: (0, 0),
+                        body: Body::Tool {
+                            call: Box::new(tool),
+                            group: if card_tool {
+                                None
+                            } else {
+                                phase.filter(|_| grouped).map(|group| group.start)
+                            },
+                            tail: phase.is_none_or(|group| group.last == at),
+                            live: active,
+                            web_group,
                         },
-                        tail: phase.is_none_or(|group| group.last == at),
-                        live: active,
-                    },
-                    message,
-                    first: false,
-                    last: false,
-                    work: false,
-                    work_tail: false,
-                    thought_phase: None,
-                });
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
+                }
             } else if matches!(role.as_str(), "assistant" | "reasoning") {
                 if role == "reasoning" {
                     self.rows.push(UiRow {
@@ -6565,6 +6645,7 @@ impl TranscriptView {
                 group,
                 tail,
                 live,
+                web_group,
             } => {
                 // A lone step leads with the spinner its phase header shows once
                 // a second step joins it. It keeps spinning after it settles,
@@ -6621,7 +6702,11 @@ impl TranscriptView {
                         div()
                             .when(tiled, |d| d.min_w_0().flex_1())
                             .opacity(step_opacity)
-                            .child(self.tool(*call, message_start, tiled, cx)),
+                            .child(if let Some(summary) = web_group {
+                                self.web_group_card(summary, message_start, cx)
+                            } else {
+                                self.tool(*call, message_start, tiled, cx)
+                            }),
                     )
                     .into_any_element()
             }
