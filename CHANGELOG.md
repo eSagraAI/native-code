@@ -30,7 +30,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   now waits for a frame request instead of flushing and invalidating every
   visible window at display refresh forever, cutting release idle CPU from
   2.19 % to 0.08 % empty and from 1.56–2.06 % to 0.16 % with 10 chats, while
-  frame-triggered animations and input keep redrawing.
+  frame-triggered animations and input keep redrawing. Release startup CPU in
+  the first 6 s dropped from 4.39 s to 2.25–2.31 s (still above the 1.5 s target).
 - **Row-block transcript storage with backup and repeatable migration
   (P0-3 step 3 / P1-14):** shared conversations now move from one
   `blocks_json` blob to indexed `bot_blocks` rows after a

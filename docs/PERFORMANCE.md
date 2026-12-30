@@ -460,12 +460,12 @@ Not done / not verified:
   accessibility remains open. No accessibility verification was run.
 - Item 18 (startup CPU): release Windows build, isolated profile, 6 s sample
   before the GPUI vsync change: 4.39 s total CPU (first 2 s: 4.27 s); warm
-  second run 4.00 s, 87–93 threads. After the on-demand vsync fix: **3.11–3.14 s**
-  (clean profile 3.11 s, onboarding profile 3.14 s); top threads 0.66/0.64/
-  0.31 s rather than one 1.5–1.6 s thread. The first frame is presented at
+  second run 4.00 s, 87–93 threads. After the on-demand vsync fix: **2.25–2.31 s**
+  (first second 1.69 s, second 0.44 s, then ~0.02 s/s); top threads 0.52/0.31/
+  0.14 s rather than one 1.5–1.6 s thread. The first frame is presented at
   621–718 ms; Shell construction is 45–79 ms. The VSyncProvider thread was a
-  large part of the old startup drain (~1 s removed), but the `< 1.5 s` target
-  is still not met; remaining CPU is spread across several non-UI workers not
-  identified in this pass. Threads could not be named through
+  large part of the old startup drain (~2 s removed), but the `< 1.5 s` target
+  is still not met; remaining CPU is spread across several short-lived/worker
+  threads not identified in this pass. Threads could not be named through
   `GetThreadDescription` (Rust thread names are not exposed on this Windows
   build).
