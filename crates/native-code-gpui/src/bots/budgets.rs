@@ -43,6 +43,7 @@ impl Bots {
     pub(crate) fn refresh_budgets(&mut self, cx: &mut Context<Self>) {
         let bots = budget_bots(&self.roster);
         let store = self.store.clone();
+        let epoch = crate::runtime::usage_epoch();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
             let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
@@ -53,7 +54,9 @@ impl Bots {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(overview) => {
                     this.budget_error = None;
-                    this.budget_spend_epoch = crate::runtime::usage_epoch();
+                    // Only record the epoch the refresh was based on; if usage
+                    // was recorded meanwhile, the next tick refreshes again.
+                    this.budget_spend_epoch = epoch;
                     if this.budget_overview != overview {
                         this.budget_overview = overview;
                         cx.notify();

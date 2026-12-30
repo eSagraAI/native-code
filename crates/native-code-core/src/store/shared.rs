@@ -1556,9 +1556,12 @@ impl Store {
                 .insert(id, HistoryRevision(digest.finalize().into()));
             return Ok(Transcript { rows });
         }
+        // Read `data_version` before the blocks: if another connection commits
+        // in between, the blocks are newer than the tag, so the next write
+        // misses the cache instead of trusting stale blocks.
+        let version = self.shared_data_version().unwrap_or(-1);
         let blocks = self.shared_blocks(id)?;
         let rows = blocks::project(&blocks)?;
-        let version = self.shared_data_version().unwrap_or(-1);
         let shared = self.shared.as_ref().unwrap();
         shared
             .snapshots
@@ -1741,7 +1744,12 @@ impl Store {
         message_id: Option<&str>,
     ) -> Result<(), String> {
         self.shared_writable()?;
-        let tx = sql(self.conn.unchecked_transaction())?;
+        // Immediate transaction: the write lock is held from the start, so no
+        // other connection can commit between the version check and the write.
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
         let version = self.shared_data_version()?;
         let cached = self
             .shared
@@ -1822,7 +1830,9 @@ impl Store {
             .shared_window(id, &self.persisted_session_id(id)?)?
             .is_none()
         {
-            let version = self.shared_data_version().unwrap_or(-1);
+            // The version read at the start of the transaction still tags the
+            // cache: another connection's later commit bumps data_version and
+            // the next write misses the cache.
             shared.blocks_cache.borrow_mut().insert(id, (next, version));
         }
         // The source appRequestId is the durable, transactional receipt.

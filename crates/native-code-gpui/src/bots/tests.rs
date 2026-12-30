@@ -5466,6 +5466,10 @@ fn the_profile_shows_bot_budget_progress_banner_and_resumes_the_period(cx: &mut 
             db.record_usage(&row).unwrap();
         }
     }
+    // Budgets gate from the in-memory overview, refreshed on edits (as the
+    // Shell does after changing a budget or when usage is recorded).
+    s.manager.update(cx, |m, cx| m.refresh_budgets(cx));
+    cx.run_until_parked();
     let blocked = s
         .manager
         .update(cx, |m, cx| {
