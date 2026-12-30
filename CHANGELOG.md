@@ -26,6 +26,9 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Hidden browser polling stopped (P2-4):** `BrowserView` and `BrowserPip` wake
+  their 16 ms polling task with a bounded channel when shown and park it while
+  hidden instead of waking every 500 ms.
 - **Incremental Bot chat updates (P1-7):** Bot transcripts now take the tail
   rebuild path for streaming tool bursts and continuation prose. A tail update
   rebuilds the previous source message together with the new one, replacing

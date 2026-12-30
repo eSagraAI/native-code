@@ -365,3 +365,22 @@ Not done / not verified:
 - macOS and Linux builds/tests, including platform resource pressure and
   inotify watches, were not executed; report them as unverified until run on
   those hosts.
+
+## Remaining checklist: polling, subscriptions and space state (item 16, P2-4..P2-6, partial)
+
+- P2-4: `BrowserView` and `BrowserPip` now park their polling task on an
+  `async_channel` receiver while hidden; `set_visible`/`set_active` sends one
+  wake and ticks immediately. No 500 ms hidden wake-up remains. Conversation
+  interaction polling still uses the existing 450 ms visible / 2 s hidden
+  cadence; `needs_you` keeps its 2 s / 5 s cached board poll and mobile polling
+  was not changed.
+- P2-5: the codebase already stores per-session subscriptions in
+  `Shell::session_observations` and removes the entry when a session is
+  forgotten (`shell::bots`, `remote_sessions`, `session_groups`). No new leak
+  fix was needed; a dedicated 200-open/close assertion was not added.
+- P2-6: workspace state saving already goes through the 250 ms background
+  debounce and `on_app_quit`; no change was needed here.
+- Verification: `cargo check --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` and
+  browser tests. The `< 1 %` idle measurement with 10 open chats and the
+  subscription-count test remain to be run; this item is not claimed complete.
