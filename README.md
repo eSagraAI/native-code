@@ -19,8 +19,9 @@
 
 **Un ADE enfocado en bots, completamente nativo.** Agentes residentes con
 identidad, historial y memoria trabajan por ti entre proyectos, con correo y
-vault cifrado integrados. Interfaz GPUI, lógica Rust: sin webview, sin React,
-sin Node.js en tiempo de ejecución.
+vault cifrado integrados. Interfaz GPUI, lógica Rust: sin webview de app, sin
+React, sin Node.js en tiempo de ejecución (los documentos HTML generados se
+renderizan en un `WKWebView` aislado solo en macOS).
 
 **Windows 10/11 x64** es la plataforma principal. Hay versión de escritorio para
 **Linux x86_64** ([instalar](docs/INSTALL.md#linux)) y para **macOS** Intel y

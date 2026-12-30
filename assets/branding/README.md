@@ -11,7 +11,8 @@ desde ellos.
   horizontal para fondo claro y oscuro.
 - `icon.png`, `icon.ico`, `icon.icns`: iconos empaquetados.
 - `native-code-menubar.png`: plantilla monocroma para la barra de menú de macOS.
-- `Entitlements.plist`: permisos de firma de macOS.
+- `Entitlements.plist`: permisos de firma de macOS; vacío a propósito (sin JIT
+  ni memoria ejecutable sin firma).
 
 Consumidores:
 

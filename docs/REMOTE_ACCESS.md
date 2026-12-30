@@ -261,7 +261,9 @@ native-code-host --version
 `linux-arm64` tras `rustup target add aarch64-unknown-linux-gnu` e instalar
 `gcc-aarch64-linux-gnu` y `g++-aarch64-linux-gnu` (en un contenedor
 `ubuntu:20.04` tarda unos 3 min y el binario pide glibc 2.30+: Ubuntu 20.04+,
-Debian 11+ o RHEL 9+). Para que el paquete x64 arranque en cualquier
+Debian 11+ o RHEL 9+). En macOS el host se compila con
+`MACOSX_DEPLOYMENT_TARGET=12.3`, el mismo mínimo que la app. Para que el
+paquete x64 arranque en cualquier
 distribución de Linux, compílalo en un contenedor con glibc 2.28 (p. ej.
 `almalinux:8`); si necesitas glibc 2.28 en arm64, usa `almalinux:8` con
 `--platform linux/arm64` (emulado con qemu, mucho más lento). En Windows, los

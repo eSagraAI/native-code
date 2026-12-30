@@ -31,6 +31,7 @@ esac
 manifest=crates/native-code-gpui/Cargo.toml
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 # The oldest macOS with ScreenCaptureKit; Info.plist declares the same one.
+# Keep in sync with scripts/package-host.sh and LSMinimumSystemVersion.
 export MACOSX_DEPLOYMENT_TARGET=12.3
 cargo build --locked --release --manifest-path "$manifest" -p native-code-gpui --bin native-code \
   --target "$arch-apple-darwin"

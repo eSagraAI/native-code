@@ -190,8 +190,11 @@ aísla cualquier build.
 - **Diálogos** abrir/guardar, abrir URLs y revelar en Finder: paneles nativos de
   GPUI/AppKit. **Fuentes**: `.SystemUIFont` (San Francisco) y `Menlo` para
   código y terminal.
-- **Emoji y paneles HTML**: los paneles HTML usan el fallback de texto, igual
-  que en Linux; el alojamiento de medios necesita soporte de plataforma.
+- **Documentos HTML**: los documentos HTML que generan los Bots se renderizan
+  en un `WKWebView` aislado (almacén no persistente, sin puente con la app y
+  navegación externa limitada al navegador del sistema); es el único uso de
+  `WebKit.framework`, la interfaz no usa webview. En Windows y Linux usan el
+  fallback de texto. El alojamiento de medios necesita soporte de plataforma.
 
 ### Empaquetar, firmar y notarizar
 
@@ -211,14 +214,21 @@ scripts/package-macos.sh --out dist/macos --arch arm64   # cruza desde Intel si 
   El `.dmg` lleva el `.app` y un acceso directo a `/Applications`. La primera
   vez macOS pide permitirla en Ajustes del Sistema → Privacidad y seguridad →
   «Abrir igualmente». No entra en el feed del updater: la app avisa de la
-  versión nueva y enlaza a la descarga, pero no se sustituye sola.
+  versión nueva y enlaza a la descarga, pero no se sustituye sola. Cada build
+  ad-hoc tiene un CDHash distinto, así que macOS vuelve a pedir los permisos
+  de Grabación de pantalla, AppleEvents y Llavero tras actualizar; con
+  Developer ID la identidad es estable y se conservan.
 - **Con Developer ID** (`APPLE_SIGNING_IDENTITY="Developer ID Application: …"`,
   `APPLE_API_KEY_PATH`, `APPLE_API_KEY` y `APPLE_API_ISSUER`): firma con
   endurecimiento de runtime, notariza y grapa `.app` y `.dmg` con `notarytool`
   y `stapler`, verifica con `codesign --verify --deep --strict` y
   `spctl --assess --type execute`, y genera además
   `NativeCode_<versión>_<x64|arm64>.app.tar.gz`, que es lo que el updater
-  instala (objetivo `darwin-x86_64-app` o `darwin-aarch64-app`).
+  instala (objetivo `darwin-x86_64-app` o `darwin-aarch64-app`). Los
+  entitlements (`assets/branding/Entitlements.plist`) están vacíos a propósito:
+  la app no necesita JIT ni memoria ejecutable sin firma (QuickJS es un
+  intérprete, los shaders Metal se compilan en el servicio del sistema y el
+  contenido de `WKWebView` corre en procesos de WebKit).
 - `node scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]`
   empaqueta un binario ya compilado con el mismo criterio (ad-hoc o Developer
   ID según `APPLE_SIGNING_IDENTITY`).

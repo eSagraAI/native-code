@@ -19,7 +19,8 @@
 
 **一个以 Bots 为核心的完全原生 ADE。** 具有身份、历史和记忆的常驻智能体
 跨项目为你工作，内置邮件客户端和加密 vault。GPUI 界面、Rust 逻辑：
-运行时没有 webview、React，也没有 Node.js。
+应用界面不使用 webview，没有 React，运行时也没有 Node.js（生成的 HTML
+文档仅在 macOS 上使用沙箱化的 `WKWebView` 渲染）。
 
 **Windows 10/11 x64** 是主要平台。另有 **Linux x86_64** 桌面版
 （[安装](docs/INSTALL.md#linux)）和 **macOS**（Intel 与 Apple Silicon，
