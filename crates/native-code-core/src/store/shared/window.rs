@@ -25,12 +25,39 @@ impl Store {
                 |row| row.get::<_, bool>(0),
             ))?)
     }
+    /// True when the session is a whole-history row store (`window=0`) whose
+    /// `blocks_json` is empty. A non-empty blob written by an older reader wins
+    /// and keeps the session on the blob path until the rows are migrated again.
+    pub(super) fn shared_row_indexed(&self, original: &str) -> Result<bool, String> {
+        if !has_table(&self.conn, "bot_transcripts")?
+            || !table_has_column(&self.conn, "bot_transcripts", "window")?
+        {
+            return Ok(false);
+        }
+        Ok(sql(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_transcripts t JOIN sessions s ON s.id=t.session_id
+             WHERE t.session_id=?1 AND t.window=0 AND s.blocks_json='[]')",
+            [original],
+            |row| row.get::<_, bool>(0),
+        ))?)
+    }
     /// The first block sequence of an indexed Bot's window, chosen once per
     /// store so that every row index handed out for it shares one origin.
     /// None for a history stored as one blob, which is always read whole.
     pub(super) fn shared_window(&self, id: i64, original: &str) -> Result<Option<i64>, String> {
         if !self.shared_indexed(original)? {
             return Ok(None);
+        }
+        if table_has_column(&self.conn, "bot_transcripts", "window")? {
+            let (window, blob_empty): (i64, bool) = sql(self.conn.query_row(
+                "SELECT t.window, coalesce((SELECT s.blocks_json='[]' FROM sessions s WHERE s.id=t.session_id),0)
+                 FROM bot_transcripts t WHERE t.session_id=?1",
+                [original],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ))?;
+            if window == 0 {
+                return Ok(blob_empty.then_some(0));
+            }
         }
         let windows = &self.shared.as_ref().unwrap().windows;
         if let Some(from) = windows.borrow().get(&id) {

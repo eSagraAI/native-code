@@ -568,6 +568,8 @@ pub(crate) fn merge(
     start: usize,
     delta: &[Row],
 ) -> Result<Vec<Value>, String> {
+) -> Result<(Vec<Value>, usize), String> {
+    let mut first_change = blocks.len();
     let mut spans = Vec::with_capacity(blocks.len());
     let mut firsts: Vec<bool> = Vec::new();
     let mut total = 0usize;
@@ -713,6 +715,7 @@ pub(crate) fn merge(
         }
         if let Some(value) = changed {
             blocks[ix] = value;
+            first_change = first_change.min(ix);
         }
     }
     for (slot, &boundary) in group_starts.iter().enumerate() {
@@ -725,21 +728,24 @@ pub(crate) fn merge(
         let end = group_starts.get(slot + 1).copied().unwrap_or(final_len);
         let rows = rows_between(boundary, end);
         if rows[0].role == crate::transcript::attachments::ROLE {
-            let prompt = blocks
-                .last_mut()
-                .filter(|block| block["role"] == "user")
+            let prompt_ix = blocks
+                .iter()
+                .rposition(|block| block["role"] == "user")
                 .ok_or("Attachment manifest has no user message; history was preserved")?;
             let files: Value =
                 super::parse(&rows.iter().map(|r| r.text.as_str()).collect::<String>())?;
             if !files.is_array() {
                 return Err("Invalid attachment manifest; history was preserved".into());
             }
-            prompt["attachments"] = files;
+            blocks[prompt_ix]["attachments"] = files;
+            first_change = first_change.min(prompt_ix);
         } else {
+            let ix = blocks.len();
             blocks.push(update(None, &rows)?);
+            first_change = first_change.min(ix);
         }
     }
-    Ok(blocks)
+    Ok((blocks, first_change))
 }
 
 #[cfg(test)]

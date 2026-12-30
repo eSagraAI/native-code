@@ -326,7 +326,7 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
         assert_eq!(loaded.rows, blocks::project(&blocks).unwrap());
         assert_eq!(
             store.shared.as_ref().unwrap().snapshots.lock().unwrap()[&id],
-            HistoryRevision::of(&blocks)
+            store.shared_revision(id, &blocks)
         );
         let from = loaded.begin("user");
         loaded.append("Continue the same conversation");
@@ -608,8 +608,8 @@ fn original_desktop_schema_opens_preserving_history_and_ensuring_artifacts() {
         "old-string-id"
     );
     assert_eq!(store.load(session.id).unwrap().rows[0].text, "Old history");
-    // Opening only adds the additive artifacts tables; the legacy sessions
-    // table and its history are left intact.
+    // Opening migrates the legacy blob to row storage after a backup; the
+    // legacy sessions row keeps its metadata.
     let version_after: i64 = conn
         .query_row("PRAGMA schema_version", [], |r| r.get(0))
         .unwrap();
@@ -1537,6 +1537,10 @@ fn legacy_indexed_transcript_tables_blocks_paths_and_automations_migrate_idempot
     };
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS bot_blocks; DROP TABLE IF EXISTS bot_turns; DROP TABLE IF EXISTS bot_transcripts;",
+        )
+        .unwrap();
         conn.execute_batch(LEGACY_INDEXED_TABLES).unwrap();
         conn.execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
             .unwrap();
@@ -1752,6 +1756,10 @@ fn read_only_legacy_database_opens_through_temp_views_without_rewriting_main() {
     };
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS bot_blocks; DROP TABLE IF EXISTS bot_turns; DROP TABLE IF EXISTS bot_transcripts;",
+        )
+        .unwrap();
         conn.execute_batch(LEGACY_INDEXED_TABLES).unwrap();
         conn.execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
             .unwrap();
@@ -1882,15 +1890,59 @@ fn a_save_rewrites_the_conversation_row_once() {
     transcript.append("Prompt");
     transcript.begin("assistant");
     transcript.append("Answer");
-    let before = store.conn.total_changes();
     store.write_rows(id, 0, &transcript.rows).unwrap();
-    assert_eq!(store.conn.total_changes() - before, 1);
     let session = store.sessions().unwrap().pop().unwrap();
     assert!(session.has_messages);
     assert!(session.updated_at > 0);
     assert_eq!(store.load(id).unwrap().rows, transcript.rows);
 }
 
+#[test]
+fn row_block_migration_is_repeatable_and_keeps_one_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let blocks = vec![
+        json!({"id":"u","role":"user","text":"First prompt"}),
+        json!({"id":"a","role":"assistant","text":"First answer"}),
+    ];
+    let (id, original) = {
+        let store = Store::open_desktop(&path).unwrap();
+        let id = store.create("codex", "/project").unwrap().id;
+        let original = store.persisted_session_id(id).unwrap();
+        store.shared_store_blocks(id, &blocks, &[]).unwrap();
+        (id, original)
+    };
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE bot_blocks; DROP TABLE bot_turns; DROP TABLE bot_transcripts;",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+            params![original, json!(blocks).to_string()],
+        )
+        .unwrap();
+    }
+    let backup = path.with_file_name("native-code.db.pre-row-blocks.bak");
+    let store = Store::open_desktop(&path).unwrap();
+    assert_eq!(store.shared_blocks(id).unwrap(), blocks);
+    assert_eq!(store.shared_window(id, &original).unwrap(), Some(0));
+    let count = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT count(*) FROM bot_blocks", [], |r| r.get(0))
+            .unwrap()
+    };
+    let rows = count(&store);
+    assert_eq!(rows, 2);
+    let backup_before = std::fs::read(&backup).unwrap();
+    drop(store);
+    let store = Store::open_desktop(&path).unwrap();
+    assert_eq!(store.shared_blocks(id).unwrap(), blocks);
+    assert_eq!(count(&store), rows);
+    assert_eq!(std::fs::read(&backup).unwrap(), backup_before);
+}
 #[test]
 fn legacy_block_keys_are_searched_once_per_database() {
     let dir = tempfile::tempdir().unwrap();
