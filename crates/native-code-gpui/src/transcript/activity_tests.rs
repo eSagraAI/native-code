@@ -606,3 +606,140 @@ fn seats_join_neighbours_and_drop_the_surface_on_a_rail(cx: &mut TestAppContext)
         })
         .unwrap();
 }
+
+/// A call that sent a job to the background, `sent_at` seconds into the chat.
+fn launched(name: &str, tool: &str, input: serde_json::Value, sent_at: u64) -> Row {
+    let mut call = ToolCall::new(name, tool);
+    call.input = input.to_string();
+    call.output = format!("[backgrounded as {name}, deadline 600s total; never poll]");
+    call.state = ToolState::Completed;
+    Row {
+        sent_at: Some(sent_at * 1_000),
+        ..row("tool", &serde_json::to_string(&call).unwrap())
+    }
+}
+fn at(sent_at: u64, row: Row) -> Row {
+    Row {
+        sent_at: Some(sent_at * 1_000),
+        ..row
+    }
+}
+fn job_origins(
+    window: gpui::WindowHandle<TranscriptView>,
+    cx: &mut TestAppContext,
+) -> Vec<Option<job_card::JobOrigin>> {
+    window
+        .update(cx, |view, _, _| {
+            view.rows
+                .iter()
+                .filter_map(|row| match &row.body {
+                    Body::Job { origin, .. } => Some(origin.as_deref().cloned()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_job_card_says_how_long_the_job_took_and_what_it_ran(cx: &mut TestAppContext) {
+    let window = open(
+        cx,
+        false,
+        vec![
+            row("user", "Run everything"),
+            launched(
+                "eval-js",
+                "eval",
+                serde_json::json!({"language": "js", "code": "await audit()", "title": "Audit links"}),
+                100,
+            ),
+            at(
+                165,
+                job(
+                    "<system-notice>\nBackground job eval-js has completed.\nResume your work using the result below.\n3 links checked\n</system-notice>",
+                ),
+            ),
+            job(CHECK_OK),
+            row("assistant", "All good."),
+        ],
+    );
+    let origins = job_origins(window, cx);
+    assert_eq!(origins.len(), 2);
+    assert!(origins[0].is_some());
+    assert_eq!(
+        origins[1], None,
+        "a job without a launching call has no origin"
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(visual, "job-state-2-completed").is_some());
+    assert!(bounds(visual, "job-time-2").is_some());
+    assert!(
+        bounds(visual, "job-time-3").is_none(),
+        "an unknown duration is left out, not guessed"
+    );
+    click(visual, "job-row-2");
+    for detail in [
+        "job-started-2",
+        "job-took-2",
+        "job-command-text-2",
+        "job-output-text-2",
+    ] {
+        assert!(bounds(visual, detail).is_some(), "{detail}");
+    }
+    click(visual, "job-copy-2");
+    let copied = visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    assert_eq!(copied, "await audit()\n\n3 links checked");
+}
+
+#[gpui::test]
+fn job_cards_share_one_shape_in_every_state(cx: &mut TestAppContext) {
+    let window = open(
+        cx,
+        false,
+        vec![
+            row("user", "Run the checks"),
+            job(CHECK_OK),
+            job(TEST_FAILED),
+            row("assistant", "The tests don't compile."),
+        ],
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.set_running_jobs(
+                vec![native_code_core::provider::BackgroundTask {
+                    id: "dev".into(),
+                    description: "Dev server".into(),
+                    agent: false,
+                    command: Some("cd web\nnpm run dev -- --host".into()),
+                    started_at: native_code_core::time::now_ms() - 65_000,
+                }],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let done = bounds(visual, "job-row-1").unwrap();
+    let failed = bounds(visual, "job-row-2").unwrap();
+    let running = bounds(visual, "running-job-row-dev").unwrap();
+    assert_eq!(done.size, failed.size);
+    assert_eq!(done.size, running.size);
+    assert_eq!(done.left(), running.left());
+    assert!(bounds(visual, "running-job-state-dev-running").is_some());
+    assert!(bounds(visual, "running-job-clock-dev").is_some());
+    assert!(bounds(visual, "job-state-2-failed").is_some());
+    assert!(bounds(visual, "job-note-1").is_none());
+    let surface = bounds(visual, "job-surface-2").unwrap();
+    let note = bounds(visual, "job-note-2").unwrap();
+    assert!(note.top() >= failed.bottom() && note.bottom() <= surface.bottom());
+
+    assert!(bounds(visual, "running-job-detail-dev").is_none());
+    click(visual, "running-job-row-dev");
+    assert!(bounds(visual, "running-job-command-text-dev").is_some());
+    click(visual, "running-job-row-dev");
+    assert!(bounds(visual, "running-job-detail-dev").is_none());
+}

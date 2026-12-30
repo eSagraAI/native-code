@@ -2958,7 +2958,9 @@ fn idle_compaction_markers_never_render_as_notices(cx: &mut TestAppContext) {
                 .rows
                 .iter()
                 .filter_map(|row| match &row.body {
-                    Body::Interjection(note) | Body::Job { note } => Some(note.custom_type.clone()),
+                    Body::Interjection(note) | Body::Job { note, .. } => {
+                        Some(note.custom_type.clone())
+                    }
                     _ => None,
                 })
                 .collect();
