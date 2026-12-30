@@ -57,11 +57,18 @@ esta rama.
   conversación para el chequeo de cuenta y el recibo de turno; el bloque de
   contexto del guardado usa un solo candado. Paridad nativa/compartida/remota
   probada, incluso con `blocks_json` ilegible.
-- `projects_threads.rs` toma el candado una vez por hilo al pedir extractos.
+- `projects_threads.rs` toma el candado una vez por hilo al pedir extractos y
+  lee extractos cacheados por `updated_at` desde el sidecar en una sola pasada;
+  los hilos sin extracto o con `updated_at` nuevo se cargan y guardan su
+  extracto para la siguiente vez. Al cerrar un turno, `runtime` guarda el
+  extracto de la última respuesta (`Store::update_session_snippet`).
 - Escritores SQLite: `WAL` + `synchronous=NORMAL` + `cache_size=-65536`
   (seguro ante cierre de la app; un corte de luz puede perder el último commit).
-- **Pendiente:** estado en memoria del escritor y bloques por fila (P0-3 pasos
-  2-3 / migración P1-14); sin eso `write_rows` de un cambio de 15 MB sigue
+  El escritor compartido conserva los bloques descodificados del último
+  `load`/`write_rows` y los reutiliza mientras `PRAGMA data_version` no cambie;
+  si otra conexión confirma, recarga y mantiene la comprobación de revisión.
+- **Pendiente:** codificar fuera del candado y bloques por fila (P0-3 pasos 2-3
+  / migración P1-14); sin eso `write_rows` de un cambio de 15 MB sigue
   reescribiendo el blob completo. Tiempos de bloqueo de Projects con 120 hilos
   no medidos tras el cambio.
 
@@ -86,6 +93,10 @@ esta rama.
 - `fs_watch.rs` en Linux registra vigilantes no recursivos solo en directorios
   relevantes (omite `node_modules`, `target`, objetos de `.git`…).
 - Cachés de hover de GitHub y salud MCP limitadas a 256 entradas.
+- `shell.rs` agrupa los guardados de estado de ventana por mover/redimensionar
+  en un único trabajo 250 ms después del último cambio; `latest_state` se
+  actualiza al instante y `on_app_quit` guarda sin espera (los tests usan la
+  ruta inmediata).
 
 ## Lo que queda fuera de esta rama
 
@@ -94,6 +105,7 @@ actualización de solo filas reveladas en `animate_frame` (P0-1 pasos 3-5),
 conexión de lectura aparte (P0-3 paso 1 / P1-8), bloques por fila con migración
 y copia (P0-3 paso 3 / P1-14), capacidades/tareas/cola de salas en segundo plano
 (P1-3, P1-4), resto de accesos al almacén en el hilo principal (P1-5), chats de
-Bot incrementales (P1-7), listas de Email/Inbox (P2-2), sondeos/suscripciones/
-estado de ventana (P2-4 a P2-6), shell separado del chat (P2-3), CPU de arranque
-(P2-1) y perfil LTO (P3-1).
+Bot incrementales (P1-7), listas de Email/Inbox (P2-2), sondeos/suscripciones
+(P2-4, P2-5), shell separado del chat (P2-3), CPU de arranque (P2-1) y perfil
+LTO (P3-1). El estado de ventana (P2-6) queda solo con debounce, sin medir el
+redimensionado de 5 s con el candado ocupado.

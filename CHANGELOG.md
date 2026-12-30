@@ -33,14 +33,16 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   approval, question, delivery, config or worktree boundaries. Bots read spending
   budgets from the in-memory overview, refresh after usage is recorded, notify only
   when a tick changes state and re-check budgets in the background before launching
-  a scheduled run. Projects & threads releases the store between snippet loads,
-  turn receipts update only the settings sidecar (`session_account_id` /
-  `save_turn_info`), and the command palette ranks file matches with a top-40 heap
-  on a background worker. Diagnostics now log silent busy seconds, the last UI
-  operation on stalls, slow store holders/waiters and tool-row parse counts; host
-  CPU/memory pressure works on Windows and Linux, Linux file watches skip ignored
-  trees, hover/health caches are bounded to 256 entries, and SQLite writers use WAL
-  with `synchronous=NORMAL` and a 64 MiB page cache.
+  a scheduled run. Projects & threads releases the store between snippet loads and
+  caches turn snippets by `updated_at` in the settings sidecar; turn receipts update
+  only that sidecar (`session_account_id` / `save_turn_info`), and the command
+  palette ranks file matches with a top-40 heap on a background worker. Diagnostics
+  now log silent busy seconds, the last UI operation on stalls, slow store
+  holders/waiters and tool-row parse counts; host CPU/memory pressure works on
+  Windows and Linux, Linux file watches skip ignored trees, hover/health caches are
+  bounded to 256 entries, SQLite writers use WAL with `synchronous=NORMAL` and a
+  64 MiB page cache and reuse decoded blocks while `PRAGMA data_version` is
+  unchanged, and window-state saves coalesce over 250 ms in production.
 - **macOS packaging metadata and entitlements:** `assets/branding/Entitlements.plist`
   no longer requests `com.apple.security.cs.allow-jit` or
   `com.apple.security.cs.allow-unsigned-executable-memory`; hardened-runtime

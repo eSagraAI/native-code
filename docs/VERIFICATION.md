@@ -101,6 +101,7 @@ calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
 | Core: `usage_ledger::budget` (incluye `overview_blocks_from_memory_like_the_store_query`) | OK — 4 pasan |
 | Core: `search::tests` (incluye paridad del montículo top-40) + `store::tests::session_account_id_and_turn_info_match_full_agent_settings` | OK — 9 pasan |
 | Core: `store::shared::tests::light_account_and_receipt_never_decode_blocks` | OK — 1 pasa |
+| Core: `store::shared::tests::writer_cache_reuses_blocks_until_another_connection_writes` y `snippets_are_cached_by_session_and_updated_at` | OK — 2 pasan (reutilización de caché, rechazo de escritor obsoleto, 120 extractos filtrados por `updated_at` y persistentes al reabrir) |
 | Core: `resources::tests` (incluye `host_usage_reports_memory_pressure_and_cpu`) | OK — 2 pasan |
 | Core: `mcp_registry::tests::health_cache_stays_bounded_after_a_thousand_servers` | OK — 1 pasa |
 | GPUI: `bots::tests::scheduler_tick_returns_while_the_store_lock_is_held` | OK — termina en <5 ms con el candado retenido en otro hilo |
@@ -108,6 +109,7 @@ calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
 | GPUI: `runtime::stream_coalesce_tests` | OK — 2 pasan |
 | GPUI: `transcript::` | 220 pasan, 1 falla: `a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, fallo preexistente en `dev` ya documentado arriba |
 | GPUI: `transcript::user_links::tests::hover_card_caches_stay_bounded_after_a_thousand_links` | OK — 1 pasa |
+| `cargo fmt --all -- --check` y `cargo check --locked --all-targets --profile native-dev` tras el último cambio de código (`shell.rs`) | OK |
 
 **No ejecutado / pendiente.** No se compiló para Linux ni macOS en esta rama
 (solo Windows; los cambios nuevos de plataforma están bajo `cfg(windows)` y
@@ -115,8 +117,11 @@ calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
 almacén ni las mediciones de paleta/Projects; los tiempos de `write_rows` con
 15 MB no cambian hasta la migración a bloques por fila (P1-14), que no se hizo.
 El resto de partidas de la lista de la auditoría (P0-1 pasos 3-5, P0-3 pasos
-1-3, P1-3/P1-4/P1-5/P1-7, P2-1 a P2-6, P3-1) quedan pendientes y se detallan
-en `docs/PERFORMANCE.md`.
+1-3, P1-3/P1-4/P1-5/P1-7, P2-1 a P2-5, P3-1) quedan pendientes y se detallan
+en `docs/PERFORMANCE.md`. P2-6 tiene debounce de 250 ms sin medir el
+redimensionado de 5 s con el candado ocupado; P1-1 tiene extractos cacheados
+pero no se midió el tiempo de 120 hilos; P0-3 paso 2 tiene caché de bloques
+pero aún codifica y escribe el blob completo dentro del candado.
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
