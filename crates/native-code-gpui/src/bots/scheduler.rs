@@ -1775,15 +1775,16 @@ impl Bots {
             let eligible: HashSet<String> = ids.iter().cloned().collect();
             // The in-memory check ran earlier; confirm against storage right
             // before launching a run so a budget spent since then still blocks.
+            // Use the read connection and a fresh timestamp: the claim task can
+            // queue behind other work, and the writer lock may be busy saving.
+            let reader = crate::runtime::read_store(&store);
             let budget_allows = |bot_id: &str| -> bool {
                 let name = bot_names.get(bot_id).map(String::as_str).unwrap_or(bot_id);
-                let Ok(db) = locked(&store) else {
+                let Ok(db) = reader.lock() else {
                     return false;
                 };
-                matches!(
-                    db.usage_budget_block(Some((bot_id, name)), now.min(i64::MAX as u64) as i64),
-                    Ok(None)
-                )
+                let now = now_ms().min(i64::MAX as u64) as i64;
+                matches!(db.usage_budget_block(Some((bot_id, name)), now), Ok(None))
             };
             for id in all_ids {
                 let allowed = eligible.contains(&id) && claims.len() < slots && budget_allows(&id);
