@@ -987,6 +987,16 @@ pub struct McpHealth {
 
 static HEALTH_CACHE: LazyLock<Mutex<HashMap<String, McpHealth>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+const HEALTH_CACHE_LIMIT: usize = 256;
+
+fn cache_health(map: &mut HashMap<String, McpHealth>, key: String, health: McpHealth) {
+    if map.len() >= HEALTH_CACHE_LIMIT && !map.contains_key(&key) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, health);
+}
 
 fn health_key(def: &McpServerDef) -> String {
     format!(
@@ -1032,10 +1042,11 @@ pub fn test_server(def: &McpServerDef) -> McpHealth {
             checked_at_ms: now_ms(),
         },
     };
-    HEALTH_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(health_key(def), health.clone());
+    cache_health(
+        &mut HEALTH_CACHE.lock().unwrap_or_else(|e| e.into_inner()),
+        health_key(def),
+        health.clone(),
+    );
     health
 }
 
@@ -1590,6 +1601,26 @@ pub fn colliding_discovered(registry: &McpRegistry, cwd: &str) -> Vec<McpConnect
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_cache_stays_bounded_after_a_thousand_servers() {
+        let mut cache = HashMap::new();
+        for i in 0..1_000 {
+            cache_health(
+                &mut cache,
+                format!("server-{i}"),
+                McpHealth {
+                    ok: true,
+                    latency_ms: 1,
+                    tools: 0,
+                    error: None,
+                    checked_at_ms: i,
+                },
+            );
+        }
+        assert_eq!(cache.len(), 256);
+        assert!(cache.contains_key("server-999"));
+    }
 
     fn stdio(name: &str, command: &str) -> McpServerDef {
         McpServerDef {

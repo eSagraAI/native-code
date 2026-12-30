@@ -649,6 +649,14 @@ impl Store {
         let conn = sql(Connection::open_with_flags(path, flags))?;
         sql(conn.busy_timeout(std::time::Duration::from_secs(5)))?;
         sql(conn.execute_batch("PRAGMA foreign_keys=ON;"))?;
+        if !read_only {
+            // WAL plus NORMAL is durable across app crashes (a power cut can
+            // lose only the newest commit); a larger page cache keeps the
+            // shared conversation column warm between saves.
+            let _ = conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;",
+            );
+        }
         if !exists && !read_only {
             sql(conn.execute_batch("PRAGMA journal_mode=WAL;"))?;
             let tx = sql(conn.unchecked_transaction())?;
