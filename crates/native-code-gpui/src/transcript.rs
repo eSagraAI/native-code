@@ -10,6 +10,8 @@ pub(crate) mod attachments;
 pub(crate) mod burst;
 mod connectors;
 pub(crate) mod dates;
+#[cfg(test)]
+mod dedupe_tests;
 mod drafts;
 #[cfg(test)]
 mod follow_tests;
@@ -17,6 +19,7 @@ pub(crate) mod git_turns;
 mod history;
 pub(crate) use history::{HistoryPager, PreparedHistory};
 mod bot_divider;
+pub(crate) mod job_card;
 mod links;
 mod live_phase;
 mod mascot;
@@ -67,7 +70,10 @@ pub(crate) struct ToolFacts {
     pub call: Arc<ToolCall>,
     pub panel: Option<Panel>,
     pub web_step: Option<WebStep>,
+    pub web_search: Option<Arc<tools::web::WebSearchFacts>>,
     pub image_step: Option<ImageStep>,
+    /// The background job this call started, when it was sent there.
+    pub job: Option<Arc<native_code_core::transcript::JobLaunch>>,
     pub connector: Option<native_code_core::tool::ConnectorPresentation>,
     pub failed: bool,
     /// Session receipts of an app call: `(is_sessions_start, session_id)`.
@@ -79,7 +85,10 @@ impl ToolFacts {
         let call = parse_tool(text)?;
         let panel = call.panel();
         let web_step = call.web_step();
+        let web_search = (web_step == Some(WebStep::Search))
+            .then(|| Arc::new(tools::web::WebSearchFacts::read(&call)));
         let image_step = call.image_step();
+        let job = native_code_core::transcript::JobLaunch::read(&call).map(Arc::new);
         let connector = call.connector();
         let failed = call.state == ToolState::Failed;
         let launches = native_code_core::bot::work::app_session_receipts(&call)
@@ -103,7 +112,9 @@ impl ToolFacts {
             call: Arc::new(call),
             panel,
             web_step,
+            web_search,
             image_step,
+            job,
             connector,
             failed,
             launches,
@@ -340,6 +351,7 @@ enum Body {
     /// A background job's report card.
     Job {
         note: native_code_core::transcript::Interjection,
+        origin: Option<Arc<job_card::JobOrigin>>,
     },
     /// A background task the provider yielded while it still runs.
     RunningJob(usize),
@@ -403,75 +415,49 @@ impl UiRow {
         self.phase_group().is_some()
     }
 }
-fn flush_web_search_group(
-    current: &mut Vec<tools::web::WebSearchItem>,
-    groups: &mut HashMap<usize, Arc<tools::web::WebSearchSummary>>,
-    members: &mut HashMap<usize, usize>,
-) {
-    if current.len() >= 2 {
-        let leader = current[0].at;
-        let summary = Arc::new(tools::web::WebSearchSummary::from_items(current));
-        for item in current.iter() {
-            members.insert(item.at, leader);
-        }
-        groups.insert(leader, summary);
-    }
-    current.clear();
+/// The web searches one card stands for, by the row that shows it, and the
+/// row each grouped search is shown on.
+#[derive(Default)]
+struct WebSearchGroups {
+    cards: HashMap<usize, Arc<tools::web::WebSearchSummary>>,
+    shown_at: HashMap<usize, usize>,
 }
-
-/// Groups web searches that share a work phase without another visible card
-/// tool between them, so consecutive searches collapse into one card.
-fn collect_web_search_groups(
-    source: &[Row],
-    facts: &[Option<Arc<ToolFacts>>],
-    from: usize,
-    phases: &phases::Phases,
-) -> (
-    HashMap<usize, Arc<tools::web::WebSearchSummary>>,
-    HashMap<usize, usize>,
-) {
-    let mut groups = HashMap::new();
-    let mut members = HashMap::new();
-    let mut current: Vec<tools::web::WebSearchItem> = Vec::new();
-    let mut current_phase: Option<usize> = None;
-    let mut at = from;
-    while at < source.len() {
-        let end = (at + 1..source.len())
-            .find(|&index| source[index].first)
-            .unwrap_or(source.len());
-        let row = &source[at];
-        let phase = phases.at(at).map(|group| group.start);
-        if phase != current_phase {
-            flush_web_search_group(&mut current, &mut groups, &mut members);
-            current_phase = phase;
-        }
-        if row.role == "tool"
-            && let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref())
-        {
-            match facts.web_step {
-                Some(WebStep::Search) => current.push(tools::web::WebSearchItem {
-                    at,
-                    call: facts.call.clone(),
-                }),
-                Some(WebStep::Fetch | WebStep::Docs) => {
-                    flush_web_search_group(&mut current, &mut groups, &mut members)
+impl WebSearchGroups {
+    /// Adds one turn's searches. Those with nothing readable between them
+    /// share a card (`None` marks where something is), and asking for the
+    /// same page again counts on the card that already has it.
+    fn add_turn(&mut self, steps: &[Option<tools::web::WebSearchItem>]) {
+        let mut groups: Vec<Vec<tools::web::WebSearchItem>> = Vec::new();
+        let mut asked: HashMap<&str, usize> = HashMap::new();
+        let mut open = false;
+        for step in steps {
+            let Some(item) = step else {
+                open = false;
+                continue;
+            };
+            let group = *asked.entry(item.page()).or_insert_with(|| {
+                if !open {
+                    groups.push(Vec::new());
+                    open = true;
                 }
-                None => {
-                    if matches!(
-                        facts.image_step,
-                        Some(ImageStep::Generate | ImageStep::Edit)
-                    ) {
-                        flush_web_search_group(&mut current, &mut groups, &mut members);
-                    }
-                }
-            }
-        } else if matches!(row.role.as_str(), "visual" | "artifact") {
-            flush_web_search_group(&mut current, &mut groups, &mut members);
+                groups.len() - 1
+            });
+            groups[group].push(item.clone());
         }
-        at = end;
+        for group in groups.iter().filter(|group| group.len() > 1) {
+            let card = group[0].at;
+            self.shown_at
+                .extend(group.iter().map(|item| (item.at, card)));
+            self.cards.insert(
+                card,
+                Arc::new(tools::web::WebSearchSummary::from_items(group)),
+            );
+        }
     }
-    flush_web_search_group(&mut current, &mut groups, &mut members);
-    (groups, members)
+    /// Whether another row's card already stands for this search.
+    fn absorbed(&self, at: usize) -> bool {
+        self.shown_at.get(&at).is_some_and(|card| *card != at)
+    }
 }
 
 const TOP_INSET: f32 = 20.;
@@ -686,7 +672,9 @@ pub(crate) fn run_launches(
             }
         } else if source[at].role == "tool" {
             let text: String = source[at..next].iter().map(|r| r.text.as_str()).collect();
-            if let Some(tool) = parse_tool(&text) {
+            if text.contains("sessions.")
+                && let Some(tool) = parse_tool(&text)
+            {
                 for (action, result) in native_code_core::bot::work::app_session_receipts(&tool) {
                     let id = result["sessionId"]
                         .as_i64()
@@ -1064,6 +1052,8 @@ pub(crate) struct TranscriptView {
     delegation_motions: HashMap<String, DelegationCardState>,
     /// Entrance and status-transition clocks for launched-thread cards.
     launch_motions: HashMap<i64, DelegationCardState>,
+    /// The same for the job results that arrive while the reader watches.
+    job_motions: HashMap<usize, DelegationCardState>,
     launches: HashMap<i64, LaunchView>,
     /// Background tasks the current turn still waits on, streaming cards at
     /// the tail until their result arrives.
@@ -2485,6 +2475,7 @@ impl TranscriptView {
             self.expanded_delegations.clear();
             self.delegation_motions.clear();
             self.launch_motions.clear();
+            self.job_motions.clear();
             self.push_pending(0);
             self.list.reset(self.rows.len() + 1);
             if self.list.is_following_tail() || self.rows.len() <= self.pending.len() {
@@ -2692,6 +2683,130 @@ impl TranscriptView {
                 r.first
                     && (matches!(r.role.as_str(), "tool" | "reasoning")
                         || (internal && r.role == "assistant"))
+            })
+    }
+    /// The cards the searches from the turn around `from` onwards share. Only
+    /// what the reader sees between two searches keeps them apart: jobs,
+    /// thoughts, other tools and folded or hidden prose do not.
+    fn web_search_groups(&self, from: usize) -> WebSearchGroups {
+        let mut groups = WebSearchGroups::default();
+        let mut turn = self.source[..from.min(self.source.len())]
+            .iter()
+            .rposition(Row::is_prompt)
+            .map_or(0, |prompt| prompt + 1);
+        while turn < self.source.len() {
+            let end = (turn..self.source.len())
+                .find(|&at| self.source[at].is_prompt())
+                .unwrap_or(self.source.len());
+            let start = turn.max(self.history_start).min(end);
+            let searches = self.facts[start.min(self.facts.len())..end.min(self.facts.len())]
+                .iter()
+                .flatten()
+                .filter(|facts| facts.web_search.is_some())
+                .count();
+            if searches > 1 {
+                groups.add_turn(&self.web_search_steps(turn, start, end));
+            }
+            turn = end + 1;
+        }
+        groups
+    }
+    /// The searches in `start..end`, with `None` wherever something the
+    /// reader sees stands between them.
+    fn web_search_steps(
+        &self,
+        turn: usize,
+        start: usize,
+        end: usize,
+    ) -> Vec<Option<tools::web::WebSearchItem>> {
+        let fold =
+            (self.fold_work && !self.bot && !self.work_folds.get(&turn).copied().unwrap_or(false))
+                .then(|| {
+                    (turn..end).rev().find(|&at| {
+                        self.source[at].role == "assistant"
+                            && self.source[at].first
+                            && self.answer_visible(at)
+                    })
+                })
+                .flatten()
+                .filter(|&answer| self.source[turn..answer].iter().any(phases::is_work));
+        let mut steps = Vec::new();
+        for at in (start..end).filter(|&at| self.source[at].first) {
+            let row = &self.source[at];
+            let seen = match row.role.as_str() {
+                "tool" => {
+                    let Some(facts) = self.facts.get(at).and_then(|facts| facts.as_deref()) else {
+                        continue;
+                    };
+                    if let Some(search) = &facts.web_search {
+                        steps.push(Some(tools::web::WebSearchItem {
+                            at,
+                            call: facts.call.clone(),
+                            facts: search.clone(),
+                        }));
+                        continue;
+                    }
+                    facts.is_web_card() || facts.is_image_card()
+                }
+                "reasoning"
+                | "bot-document"
+                | "bot-launch"
+                | native_code_core::transcript::attachments::ROLE => false,
+                "interjection" => {
+                    serde_json::from_str::<native_code_core::transcript::Interjection>(&row.text)
+                        .is_ok_and(|note| !note.is_hidden_marker() && !note.card().is_job())
+                }
+                "visual"
+                | "bot-card"
+                | "bot-note"
+                | "remote-plan"
+                | native_code_core::artifacts::ROLE => !progress::is_note(row),
+                role => {
+                    fold.is_none_or(|answer| at >= answer)
+                        && !(self.bot
+                            && role == "assistant"
+                            && (row.text.trim().starts_with("<reaction>")
+                                || self.bot_prose_hidden(at)))
+                        && self.source[at..end]
+                            .iter()
+                            .enumerate()
+                            .take_while(|(offset, row)| *offset == 0 || !row.first)
+                            .any(|(_, row)| !row.text.trim().is_empty())
+                }
+            };
+            if seen {
+                steps.push(None);
+            }
+        }
+        steps
+    }
+    /// Whether a search drawn before message `message_ix`, in the turn that
+    /// message belongs to, no longer matches the card it should share.
+    fn web_cards_stale(&self, message_ix: usize, turn: usize, groups: &WebSearchGroups) -> bool {
+        self.messages[..message_ix]
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, message)| message.start >= turn)
+            .filter(|(_, message)| {
+                self.facts
+                    .get(message.start)
+                    .and_then(|facts| facts.as_deref())
+                    .is_some_and(|facts| facts.web_search.is_some())
+            })
+            .any(|(ix, message)| {
+                let shown = self
+                    .rows
+                    .iter()
+                    .skip(message.display_start)
+                    .take_while(|row| row.message == ix)
+                    .find_map(|row| match &row.body {
+                        Body::Tool { web_group, .. } => Some(web_group.as_ref()),
+                        _ => None,
+                    });
+                let expected =
+                    (!groups.absorbed(message.start)).then(|| groups.cards.get(&message.start));
+                shown != expected
             })
     }
     /// botSpawnedSessions: sessions a run's `sessions.start` calls accepted.
@@ -3593,6 +3708,7 @@ impl TranscriptView {
             expanded_delegations: HashSet::new(),
             delegation_motions: HashMap::new(),
             launch_motions: HashMap::new(),
+            job_motions: HashMap::new(),
             launches: HashMap::new(),
             running_jobs: Vec::new(),
             launch_ticker: false,
@@ -3930,6 +4046,7 @@ impl TranscriptView {
             .delegation_motions
             .values_mut()
             .chain(self.launch_motions.values_mut())
+            .chain(self.job_motions.values_mut())
         {
             state.born = now
                 .checked_sub(std::time::Duration::from_secs(1))
@@ -4574,6 +4691,23 @@ impl TranscriptView {
                 message_ix -= 1;
             }
         }
+        let web_searches = self.web_search_groups(if message_ix == 0 {
+            self.history_start
+        } else {
+            self.messages[message_ix].start
+        });
+        if message_ix > 0 {
+            // A new search can join a card drawn before the rebuilt suffix.
+            let turn = self.source[..self.messages[message_ix].start]
+                .iter()
+                .rposition(Row::is_prompt)
+                .map_or(0, |prompt| prompt + 1);
+            if self.web_cards_stale(message_ix, turn, &web_searches) {
+                while message_ix > 0 && self.messages[message_ix - 1].start >= turn {
+                    message_ix -= 1;
+                }
+            }
+        }
         let source_start = if message_ix == 0 {
             self.history_start
         } else {
@@ -4612,8 +4746,23 @@ impl TranscriptView {
         self.rows.truncate(display_start);
         let mut activity =
             phases::collect_with_facts(&self.source, &self.facts, source_start, self.streaming);
-        let (web_groups, web_group_member) =
-            collect_web_search_groups(&self.source, &self.facts, source_start, &activity);
+        // A web card says what its call did, so the phase around it only
+        // speaks for the rest of the work.
+        for (at, facts) in self.facts.iter().enumerate().skip(source_start) {
+            if let Some(facts) = facts.as_deref().filter(|facts| facts.is_web_card()) {
+                activity.absorb(at, &facts.call.id);
+            }
+        }
+        // A thread keeps the card it got when it started; later work with it
+        // updates that card instead of adding another one.
+        let mut launched: HashSet<i64> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row.body {
+                Body::Launch(id) => Some(id),
+                _ => None,
+            })
+            .collect();
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4916,7 +5065,10 @@ impl TranscriptView {
                 {
                     self.rows.push(UiRow {
                         key: (0, 0),
-                        body: Body::Job { note },
+                        body: Body::Job {
+                            note,
+                            origin: self.job_origin(at).map(Arc::new),
+                        },
                         message,
                         first: false,
                         last: false,
@@ -5088,13 +5240,10 @@ impl TranscriptView {
                 }
                 // WorkFoldLine puts earlier commentary and work behind its receipt.
             } else if let Some(facts) = parsed_tool {
-                if web_group_member
-                    .get(&at)
-                    .is_some_and(|leader| *leader != at)
-                {
+                if web_searches.absorbed(at) {
                     self.seen_steps.insert(at);
                 } else {
-                    let web_group = web_groups.get(&at).cloned();
+                    let web_group = web_searches.cards.get(&at).cloned();
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::Tool {
@@ -5266,8 +5415,9 @@ impl TranscriptView {
                     && has_work
                     && ready
                     && role != "visual"
-                    // Connector work under a closed fold stands on its own.
-                    && !(turn_runs_apply && matches!(row.body, Body::Connector(_)))
+                    // Connectors and web cards outlive a closed fold, so they
+                    // stand on their own.
+                    && !(turn_runs_apply && (card_tool || matches!(row.body, Body::Connector(_))))
                     && !activity.pinned.contains(&at)
                     && final_answer.is_some_and(|answer| at < answer)
                     && !matches!(row.body, Body::WorkLine { .. });
@@ -5355,6 +5505,9 @@ impl TranscriptView {
                 // A thread the Bot opened appears at once, even while the Bot
                 // is still working, so the user can follow it live.
                 for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                    if !launched.insert(id) {
+                        continue;
+                    }
                     self.rows.push(UiRow {
                         key: (at, usize::MAX - 64 + k.min(60)),
                         body: Body::Launch(id),
@@ -5369,6 +5522,9 @@ impl TranscriptView {
             }
             if !self.bot && !is_prompt && end == turn_end && !self.document {
                 for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                    if !launched.insert(id) {
+                        continue;
+                    }
                     self.rows.push(UiRow {
                         key: (at, usize::MAX - 64 + k.min(60)),
                         body: Body::Launch(id),
@@ -5941,6 +6097,7 @@ impl TranscriptView {
         self.delegation_motions
             .values()
             .chain(self.launch_motions.values())
+            .chain(self.job_motions.values())
             .any(|state| state.animating_at(now))
     }
     fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -6561,7 +6718,7 @@ impl TranscriptView {
                 let seat = seat.expect("seated above");
                 self.connector_row(&run, seat, cx)
             }
-            Body::Job { note, .. } => self.job_row(&note, message_start, cx),
+            Body::Job { note, origin } => self.job_row(&note, origin.as_deref(), message_start, cx),
             Body::BotCard(ref value) => {
                 let chosen = self.reply_after(row.message);
                 let delegation = matches!(

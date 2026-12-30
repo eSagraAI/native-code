@@ -26,6 +26,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Background job cards redesigned.** A running job and its result now share one
+  card: an icon for the kind of work (shell, build, checks, tests, search, Git,
+  JavaScript, process, agent) with its live state on the corner, a title, one
+  readable line (the test counts, Cargo's `Finished` line, the last thing it
+  printed or the command without its `cd`/`export` setup), how long it took and
+  its state. A failed job shows its first error and exit code without opening it.
+  Opening a card, also with the keyboard and also while the job runs, shows when
+  it started, its duration, the whole command or script and its output. Durations
+  go from launch to result and are left out when a time is missing. A script sent
+  to the background keeps its own title and code instead of reading "Eval js".
+  Launched thread cards use the same surface, state badge and progress line, and
+  nothing moves under reduced motion.
 - **Performance audit follow-up (P0-1, P0-2, P0-3, P1-1, P1-2, P1-4, P1-5, P1-6, P1-8, P2-2, P2-4, P2-5, P2-6, P3-2, P3-3):**
   the transcript caches parsed tool facts (`ToolFacts`, `Arc<ToolCall>`) and reuses them
   across rebuilds, phases, web groups, activity panels, launch cards and git turns;
@@ -65,6 +77,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Fixed
 
+- **One card per started thread.** Steering a thread, or an agent following it up
+  in a later turn, updates the card it already has instead of adding another
+  "started a thread" card, on the desktop and on the phone. A session that two
+  threads of a Bot worked with is kept as one launch, with the times and result
+  the app had learned about it.
+- **Web searches no longer pile up.** Searches in a turn share one card unless
+  something you can read stands between them: a background job, reasoning,
+  another tool or commentary folded away with the work no longer splits them.
+  Asking the same query again in the turn counts on the card that has it, a
+  search that worked on a second try is not reported as failed, and another page
+  of the same query keeps its own results instead of being hidden as a repeat.
+  The empty "Ran a tool" line above a search card is gone.
+- **Job reports without a command are recognized when their output has
+  parentheses;** they used to read "Background job sent an update".
 - **Consecutive web searches no longer pile up as repeated cards.** The
   transcript now groups consecutive `web_search` calls into one compact,
   collapsed-by-default group (`N web searches · M results`) with query chips,

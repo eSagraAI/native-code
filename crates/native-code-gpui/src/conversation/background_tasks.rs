@@ -51,6 +51,30 @@ impl Conversation {
         cx.notify();
     }
 
+    /// The card tour's fixture: a command and a subagent still at work.
+    pub(crate) fn fixture_running_jobs(&mut self, cx: &mut Context<Self>) {
+        let now = native_code_core::time::now_ms();
+        let task = |id: &str, description: &str, command: Option<&str>, ago: u64| BackgroundTask {
+            id: id.into(),
+            description: description.into(),
+            agent: command.is_none(),
+            command: command.map(str::to_owned),
+            started_at: now.saturating_sub(ago),
+        };
+        self.set_background(
+            vec![
+                task(
+                    "fixture-tests",
+                    "Run the GPUI tests",
+                    Some("cargo test -p native-code-gpui -- --test-threads=1"),
+                    128_000,
+                ),
+                task("fixture-review", "Review the release plan", None, 37_000),
+            ],
+            cx,
+        );
+    }
+
     pub(super) fn clear_background(&mut self, cx: &mut Context<Self>) {
         self.background.tasks.clear();
         self.transcript.update(cx, |transcript, cx| {

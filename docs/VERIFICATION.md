@@ -16,6 +16,48 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-30**.
 
+## Background job cards and duplicate search/thread cards (2026-12-30)
+
+Branch `nc/native-1685696468181698-1798628835218` on `dev` (`9109d7a`). Every
+run used its own `CARGO_TARGET_DIR` under `%TEMP%` and isolated data and user
+folders; the user's open app, its target, `native-dev`, `dev`/`main` and GitHub
+Actions were not touched.
+
+**Causes.** (1) Launch cards were deduplicated only inside one turn. A steer adds
+a prompt and therefore a turn, so the `sessions.send` that follows drew a second
+card for the same session; the phone had the same rule, and
+`Bot::apply_thread_work` kept one `Launch` per thread that had used the session.
+(2) Searches were grouped by work phase. Job results, connectors, panels and
+prose that the settled turn folds away (or a Bot hides) close a phase without
+leaving anything on screen, so the cards ended up touching each other; the dedupe
+key also ignored `offset`, which hid page 2 of a query. (3) A job report without
+a command was not recognized when its output had a parenthesis, and carried no
+duration, title or code.
+
+**Changes.** `TranscriptView::rebuild_rows` keeps each launch card at its first
+place and updates it there; `mobile/transcript.rs` and `bot/work.rs` follow the
+same rule. `web_search_groups` separates searches only by what the reader sees.
+`transcript/job_card.rs` draws running and settled jobs with one shape, using
+`JobLaunch`, `readable_command` and `NoticeCard::outcome` from the core.
+
+| Check | Observed result |
+| --- | --- |
+| Regression tests on the code before the change (same new `dedupe_tests.rs`) | **6 of 8 fail, as expected**: steered thread (2 cards instead of 1), job between searches, folded prose, a Bot's hidden prose, a repeated query and a second page of results. The two that pass are controls: simultaneous searches in one phase and two different threads. |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core tests (`transcript::`, `bot::`, `tool::`, `store::bots`, `--test-threads=1`) | **OK — 174 passed, 0 failed**, including one launch per session with its learned times, `JobLaunch`, `readable_command`, `outcome` and a report whose output has parentheses. |
+| GPUI `transcript::` without `follow_tests` | **174 passed, 1 failed**. The failure, `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, is the one already recorded on `dev`; it fails the same way before this change. Covers `dedupe_tests` (8), the running/completed/failed card shape, borrowed title, code and duration, and keyboard use. |
+| GPUI `follow_tests` | **OK — 58 passed**. |
+| GPUI `mobile::`, `background_tasks`, `activity::`, `status::`, `bots::cards`, `cli::` | **OK — 56 passed**, including a followed-up session staying on the card of the run that started it. |
+| All `bots::`, `conversation::`, `shell::` and `mobile::` GPUI tests (656, in five parallel processes, each with `--test-threads=1`) | **652 passed, 4 failed**: `the_environment_menu_binds_a_sandbox_to_the_thread`, `operator_budgets_api_lists_sets_gates_sends_and_resumes`, `focused_new_button_starts_a_blank_thread_in_the_current_project` and `opening_a_session_card_uses_the_shared_sidebar_state`. Run by themselves three times on this branch and on the code before it, all four also fail on the old code (the last one passed once here, so it is intermittent). |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 pass, 3 skipped** (macOS-only scripts). |
+| Real captures, before and after | **OK — 20 + 20 PNG** in `docs/screenshots/job-cards/` (not versioned): `{before,after}-{dark,light}-{1600,860}-{results,results-open,running,steered,searches}.png`, from `native-code --dev-data --jobs-fixture` with `NATIVE_CODE_JOBS_TOUR=<folder>`. Before: "started a thread" drawn twice after a steer, separate "Searched the web" cards under a "Ran a tool" line, and an evaluated script shown as "Background job / sent an update". After: one thread card, one `3 web searches · 7 results` group and the new job cards. A sample across both themes and both widths was looked at, with no overlap or overflow. |
+| Platforms | Windows x64 only. The change is portable Rust/GPUI without OS-specific code; Linux and macOS were **not built**. |
+
+Not executed: a live provider turn with real background jobs or a real steer (the
+states come from fixtures and tests), hover and focus captures, and the phone app
+itself (its JSON is covered by tests).
+
 ## Malibu free preset in onboarding and Providers (2026-12-30)
 
 Branch `nc/native-3434565391375477-1798599295473` on `dev` (`bcb7860`).

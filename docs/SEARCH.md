@@ -273,16 +273,20 @@ El CLI imprime el texto de la tool (JSON compacto) o el error por stderr.
 
 ## Tarjeta en el transcript
 
-Las llamadas `web_search` consecutivas de un mismo tramo de trabajo se agrupan
-en una sola tarjeta plegada por defecto (`N web searches · M results`), con
+Las llamadas `web_search` de un turno que no tienen nada legible entre ellas se
+agrupan en una sola tarjeta plegada por defecto (`N web searches · M results`), con
 chips de las consultas, un chip `+N` si hay más de tres y contadores de
 estado (`running`, `failed`, `cancelled`). Las consultas idénticas (tras
-normalizar espacios) se deduplican dentro del grupo y muestran `×N`; al
+normalizar espacios) de la misma página (`offset`) se deduplican y muestran
+`×N`, también si se repiten más adelante en el turno: cuentan en la tarjeta que
+ya las tiene; otra página de la misma consulta es una búsqueda aparte. Al
 expandir el grupo se conserva cada búsqueda con sus resultados y su botón
 **Show N more results**. El encabezado es un botón accesible (foco visible,
 Enter/Espacio, `aria-expanded`), la animación respeta `reduce-motion` y los
-chips se reacomodan en anchos estrechos. Una lectura de página, `web_docs` o
-prosa del asistente separa grupos; el historial y las llamadas originales no
+chips se reacomodan en anchos estrechos. Separan grupos una lectura de página,
+`web_docs`, una imagen, un visual o la prosa **visible** del asistente; no los
+separan los background jobs, el razonamiento, otras herramientas ni la prosa
+plegada con el trabajo del turno u oculta en el chat de un Bot. El historial y las llamadas originales no
 se borran.
 
 `web_search` cachea en memoria las consultas idénticas durante 5 minutos

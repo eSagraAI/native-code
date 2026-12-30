@@ -426,7 +426,12 @@
   `sessions.start` (CLI `native-code app`, shell o herramienta MCP
   `native_code_app`) y `sessions.send` se reconocen con
   `bot::work::app_session_receipts`; `transcript::run_launches` deduplica
-  sesión lanzada por turno y sustituye el recibo por una tarjeta
+  la sesión dentro del turno y `rebuild_rows` dentro de la conversación: cada
+  hilo tiene **una sola** tarjeta, en el turno que lo inició, y un steer o un
+  `sessions.send` posterior la actualiza en su sitio en vez de añadir otra (el
+  móvil sigue la misma regla en `mobile/transcript.rs::bot_turn` y
+  `Bot::apply_thread_work` guarda un único `Launch` por sesión aunque la hayan
+  usado varios hilos). El recibo se sustituye por una tarjeta
   `Body::Launch` (`cards::launch`) con cabecera «<Bot> started a thread»,
   título, proyecto, modelo/harness, estado y tiempo. Mientras la sesión está
   `working` pinta punto pulsante/spinner (estático con reduced-motion) y
@@ -799,9 +804,13 @@
    loading/error/cancelled/ok, chips de proveedor y recuento, resultados
    clicables que abren la URL en el navegador del sistema, vista previa de la
    página con `next_offset`, y sin plegarse con el trabajo del turno. Las
-   búsquedas consecutivas de una misma fase se agrupan en una tarjeta plegada
-   (`N web searches · M results`) con chips de consultas, dedupe de consultas
-   iguales y estados running/failed/cancelled; al expandir conserva cada
+   búsquedas de un turno sin nada legible entre ellas se agrupan en una tarjeta
+   plegada (`N web searches · M results`) con chips de consultas, dedupe de
+   consultas iguales y estados running/failed/cancelled
+   (`TranscriptView::web_search_groups`). Solo separa lo que se ve: prosa
+   visible, una lectura de página, una imagen o un visual; jobs, razonamiento,
+   otras herramientas y prosa plegada u oculta no. Repetir la misma consulta y
+   página en el turno suma `×N` en la tarjeta que ya la tiene; al expandir conserva cada
    tarjeta con sus resultados y **Show N more results**. Detalle completo,
    proveedores, seguridad, CLI y pruebas en [`SEARCH.md`](SEARCH.md).
 
@@ -1247,13 +1256,19 @@ que el proveedor entrante no llegó a aceptar).
   la actividad: marca, frase, estado y detalle plegable con teclado, foco y
   reduced-motion. `Seat` decide si se apoya en una superficie (las vecinas
   comparten una sola) o en el rail de una fase, un turno desplegado o el panel
-  de un Bot. La usan `connectors.rs` y `notices.rs`.
-- `crates/native-code-gpui/src/transcript/notices.rs` cuenta cada background job
-  como una de esas líneas, con comando y salida (últimas 80 líneas, altura
-  acotada) detrás. Los jobs rutinarios son un paso más de su fase y se pliegan
-  con ella; uno que falla se queda fuera y dice por qué. Si un aviso posterior
-  del mismo job lo reemplaza (`Phases::superseded`), el anterior deja de alarmar.
-  Las notas escritas por alguien (advisor, recordatorios) siguen legibles.
+  de un Bot. La usa `connectors.rs`.
+- `crates/native-code-gpui/src/transcript/job_card.rs` dibuja cada background job
+  como una tarjeta con la misma forma mientras corre y al terminar: icono del
+  tipo de trabajo con su estado, título, resultado o comando legible
+  (`readable_command`, `NoticeCard::outcome`), tiempo y estado; un fallo muestra
+  su primer error y el código de salida. Al abrirla enseña inicio, duración,
+  comando o código y salida (últimas 80 líneas, altura acotada). El aviso de un
+  job solo trae su nombre, así que `JobLaunch` lee la llamada que lo mandó a
+  segundo plano (`[backgrounded as …]`) para el título, el código y la hora de
+  inicio; la duración va del lanzamiento al aviso y, si falta una de las dos
+  horas, no se muestra. Si un aviso posterior del mismo job lo reemplaza
+  (`Phases::superseded`), el anterior deja de alarmar. `notices.rs` pone los
+  textos y dibuja las notas escritas por alguien (advisor, recordatorios).
 - Las fases en marcha también son una línea hasta que se abren; el ajuste **Show
   steps while working** (`show_live_steps`) las abre mientras trabajan. El
   recibo de un turno plegado dice cuántos pasos fallaron.
