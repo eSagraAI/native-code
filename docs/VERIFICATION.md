@@ -16,6 +16,49 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-30**.
 
+## Malibu free preset in onboarding and Providers (2026-12-30)
+
+Branch `nc/native-3434565391375477-1798599295473` on `dev` (`bcb7860`).
+All runs used an isolated `CARGO_TARGET_DIR` under `%TEMP%` and isolated
+app data/user folders (`NATIVE_CODE_DATA_DIR`, `USERPROFILE`, `HOME`); the
+user's open app, `dev`/`main`, `native-dev` and GitHub Actions were not
+touched. No real Malibu account approval, API key or chat completion was
+used.
+
+**Changes.** `crates/native-code-core/src/malibu.rs` adds the RFC 8628 device
+flow (`/v1/auth/device/start` and `/poll`) with backoff/cancel/expiry, live
+`GET /v1/models` parsing with `free_access` metadata, tier-aware default
+selection, Vault-only key storage (`Malibu API key`, tag `malibu`), the
+idempotent Pi `~/.pi/agent/models.json` merge (one-time backup, other
+providers preserved, `apiKey` interpolating `$MALIBU_API_KEY`), non-secret
+`<data>/malibu.json` state and `apply_harness_env`. `provider::launch_command`
+injects `MALIBU_API_KEY` from the Vault into Pi/omp child processes.
+`usage::Limit::from_error` also recognizes Malibu's daily free request limit
+while leaving `plan_slow_lane_paced` / `plan_slots_busy` retryable.
+`crates/native-code-gpui/src/malibu_ui.rs` renders the shared card in
+onboarding (first item of the free/provider section) and Settings → Providers,
+with **Connect with browser**, user code/browser reopen/cancel, free/locked
+model rows with tier reasons, refresh/reconnect/disconnect, and the Pi harness
+status/install prompt. Onboarding and Settings both apply
+`default_provider = pi` + `default_models["pi"] = malibu/<model>` when a free
+model is selected; Settings exposes a search entry for the preset.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — no differences. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — no warnings from this change; only the pre-existing `imap-proto` future-incompatibility notice. |
+| Core Malibu tests (`cargo test --locked ... -p native-code-core --lib malibu:: -- --test-threads=1`) | **OK — 14 passed, 0 failed**: mock HTTP server device start/poll (pending, `slow_down`, approved, 503 retry, denied/expired/invalid_grant, timeout, cancel), Vault storage/update/delete without duplicates, offline and 401/429 catalog errors with no key leakage, `free_access` parsing and tier defaults/fallbacks, Pi config create/merge/backup/invalid-JSON/idempotency/remove, state round-trip without secrets, env injection without argv. |
+| Core usage-limit test (`... -p native-code-core --lib exhausted_accounts_wait_for_all_windows_and_resume_only_when_armed`) | **OK — 1 passed** (includes `Daily free request limit reached. Resets at 00:00 UTC.`, `quota_exhausted`, and retryable Malibu pacing codes). |
+| Targeted GPUI tests (`cargo test --locked ... -p native-code-gpui --profile native-dev <filter> -- --test-threads=1`) | **OK**: `malibu` filter — **2 passed**: onboarding Malibu card first free preset, connected free/locked rows, default chip, locked click ignored, login code/cancel, disconnect confirm + `MalibuDisconnected` clearing defaults; Settings → Providers Malibu group above Accounts/Agents, locked click ignored, model click emits `SettingsEvent::Changed` with `pi` + `malibu/glm-5.3-flash-free`, login/error render. Existing coverage still green: `onboarding` filter **7 passed** (including custom engines, local free servers and the Free API tier form); `providers_page_shows_managed_install_update_progress_and_errors`, `custom_engines_section_lists_and_saves_engines` **1 passed each**. |
+| `node scripts/check-repo.mjs` | **OK — 6 checks** (required files, version, no Actions, includes, Markdown links, secret scan). |
+| `npm run check:fast` | **OK — 29 pass, 3 skip** (macOS-only script skips), editor bundle and GPUI fork checks unchanged. |
+| Live API probe (unauthenticated) | `GET https://api.malibu.tech/v1/models` returned four `free_access` routes (`glm-5.3-flash-free` `test_drive` / `verified_account`, `deepseek-v4.1-flash-1214-free` `entry_paid` / `active_paid_subscription_or_deposit`, `deepseek-v4.1-flash-1214-uncensored-free` and `gpt-6-luna-free` `pro_plus` / `pro_max_or_unlimited_subscription`). `POST /v1/auth/device/start` with `client_name` returned `device_code`, `user_code`, `verification_uri`, `verification_uri_complete`, `expires_in: 600`, `interval: 5`. The probe code was not approved and no key was issued; live auth approval and a real model turn are **not executed**. |
+| Visual check (isolated app/fixtures) | Screenshots in `%TEMP%\nc-malibu-shots` (outside the repo): `onboarding-disconnected-dark.png` (isolated `--dev-data` binary, fresh data dir: Malibu card first under **FREE PRESETS & CUSTOM ENGINES** with **Connect with browser**), `onboarding-connected-dark.png` (seeded fixture Vault key + cached catalog: Connected, Test Drive allowance, four free rows with locked reasons and `Free` badge), `providers-dark/providers-1.png` and `providers-light/providers-1.png` (Settings → Providers via `scripts/perf/settings-run.ps1 -Mode tour -Pages providers -Look wide[,light]`: Malibu group first above Accounts/Agents, default line, Pi harness install prompt with verified v1.11.0 · 59 MB). The onboarding capture shows an unrelated pre-existing "shortcut already in use" toast because the user's main Native Code instance owns the global hotkey. A temporary core integration seeder created the fixture Vault/state and was removed afterwards. |
+| Platforms | Windows x64 only in this verification. The new code is portable Rust/std/ureq with no OS-specific branches; pinned Pi downloads remain Windows x64 in `runtime-lock.json` and macOS/Linux show the manual Pi install hint (not built here). |
+
+Not executed: full core/GPUI suites, macOS/Linux builds, a real Malibu
+device approval, or a live Pi chat turn against Malibu.
+
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
 Rama `nc/native-1397496904567901-1798586826223` sobre `dev` (`e2bd0df`).

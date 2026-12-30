@@ -3,6 +3,7 @@
 //! store marks it done or when there is prior usage/preferences.
 use crate::{
     input::Input,
+    malibu_ui::{self, CardStyle, HarnessInfo, MalibuHost, MalibuUi},
     modal,
     primitives::{action_button, focus_ring},
     provider_runtimes::{self, InstallMessage, RuntimePhase},
@@ -81,6 +82,7 @@ pub(crate) enum Event {
     ProviderChanged(String),
     ModelChanged(String, String),
     ProviderInstalled(Kind),
+    MalibuDisconnected,
 }
 
 #[derive(Clone)]
@@ -125,6 +127,7 @@ pub(crate) struct Onboarding {
     local_scanning: bool,
     _local_task: Option<Task<()>>,
     free_form: Option<FreeApiForm>,
+    malibu: MalibuUi,
     runtimes: HashMap<Kind, provider::ProviderRuntimeStatus>,
     runtime_phases: HashMap<Kind, RuntimePhase>,
     runtime_updates: UpdateCache,
@@ -211,6 +214,7 @@ impl Onboarding {
             _models_task: None,
             preferences,
             cwd,
+            malibu: MalibuUi::new(runtime_data_dir.clone()),
             runtime_data_dir,
             engines,
             engines_error,
@@ -233,6 +237,7 @@ impl Onboarding {
             this.check_runtime_updates(false, cx);
             this.scan_local_servers(cx);
         }
+        malibu_ui::maybe_refresh_on_open(&mut this, cx);
         this
     }
 
@@ -669,6 +674,58 @@ impl Onboarding {
     }
 
     #[cfg(test)]
+    pub(crate) fn malibu_seed_for_test(
+        &mut self,
+        connected: bool,
+        account: Option<native_code_core::malibu::AccountStatus>,
+        catalog: Option<native_code_core::malibu::Catalog>,
+        selected_model: Option<String>,
+    ) {
+        self.malibu
+            .seed_for_test(connected, account, catalog, selected_model);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn malibu_seed_login_for_test(
+        &mut self,
+        auth: native_code_core::malibu::DeviceAuth,
+    ) {
+        self.malibu.seed_login_for_test(auth);
+    }
+
+    fn apply_malibu_model(&mut self, model_id: String, cx: &mut Context<Self>) {
+        let provider_id = Kind::Pi.id().to_owned();
+        let full_model = format!("{}/{model_id}", native_code_core::malibu::HARNESS_PROVIDER);
+        let provider_changed = self.provider != provider_id;
+        self.provider = provider_id.clone();
+        self.preferences.default_provider = Some(provider_id.clone());
+        self.preferences
+            .default_models
+            .insert(provider_id.clone(), full_model.clone());
+        self.model = Some(full_model.clone());
+        self.models_state = ModelsState::Idle;
+        self.models_error = None;
+        self.models_generation = self.models_generation.wrapping_add(1);
+        self._models_task = None;
+        self.models = model_options(
+            &self.preferences,
+            &provider_id,
+            &self.engines,
+            &self.cwd,
+            12,
+            cx,
+        );
+        if provider_changed {
+            cx.emit(Event::ProviderChanged(provider_id.clone()));
+        }
+        cx.emit(Event::ModelChanged(provider_id, full_model));
+        if !cx.is_test() && provider::resolve(Kind::Pi).is_some() {
+            self.load_models(cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn seed_free_api_form_for_test(
         &mut self,
         [name, id, base_url, model, headers, key_reference]: [&str; 6],
@@ -1039,8 +1096,9 @@ impl Onboarding {
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(0.38))
-                .child("CUSTOM ENGINES & FREE TIERS"),
+                .child("FREE PRESETS & CUSTOM ENGINES"),
         );
+        section = section.child(malibu_ui::render_card(self, cx, CardStyle::onboarding()));
         let mut rows = Vec::new();
         for engine in self.engines.clone() {
             let harness = engine.harness();
@@ -1677,6 +1735,65 @@ impl Onboarding {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl MalibuHost for Onboarding {
+    fn malibu_ui(&self) -> &MalibuUi {
+        &self.malibu
+    }
+    fn malibu_ui_mut(&mut self) -> &mut MalibuUi {
+        &mut self.malibu
+    }
+    fn malibu_apply_model(&mut self, model_id: String, cx: &mut Context<Self>) {
+        self.apply_malibu_model(model_id, cx);
+    }
+    fn malibu_cleared(&mut self, cx: &mut Context<Self>) {
+        let malibu_default = self
+            .preferences
+            .default_models
+            .get(Kind::Pi.id())
+            .is_some_and(|model| model.starts_with("malibu/"));
+        if malibu_default {
+            self.preferences.default_models.remove(Kind::Pi.id());
+        }
+        cx.emit(Event::MalibuDisconnected);
+        if self.provider == Kind::Pi.id()
+            && self
+                .model
+                .as_deref()
+                .is_some_and(|model| model.starts_with("malibu/"))
+        {
+            self.select_provider(Kind::Codex.id().to_owned(), cx);
+        }
+    }
+    fn malibu_install_harness(&mut self, cx: &mut Context<Self>) {
+        if provider::resolve(Kind::Pi).is_some() {
+            return;
+        }
+        if self
+            .runtime_phases
+            .get(&Kind::Pi)
+            .is_some_and(RuntimePhase::busy)
+        {
+            return;
+        }
+        if let Some(entry) = cli_runtimes::entry(Kind::Pi) {
+            self.install_runtime(Kind::Pi, entry, cx);
+        }
+    }
+    fn malibu_harness(&self) -> HarnessInfo {
+        let status = self.runtimes.get(&Kind::Pi);
+        let status_known = status.is_some();
+        let status_installed = status
+            .and_then(|status| status.resolved.path.as_ref())
+            .is_some();
+        let managed_version = status.and_then(|status| match &status.resolved.source {
+            RuntimeSource::Managed { version } => Some(version.clone()),
+            _ => None,
+        });
+        let phase = self.runtime_phases.get(&Kind::Pi).cloned();
+        HarnessInfo::new(status_known, status_installed, managed_version, phase)
     }
 }
 

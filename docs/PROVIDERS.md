@@ -208,6 +208,102 @@ del turno se atribuye al modelo que respondió.
   Apache-2.0), en blanco sobre tesela neutra como el resto de marcas
   monocromas.
 
+## Malibu free preset (first free option)
+
+Malibu is the first free preset offered in both first-run onboarding (Step 1,
+**Provider & model**) and **Settings → Providers**: the **Start free with
+Malibu** card sits at the top of the free/provider section. It needs no manual
+CLI configuration or API key copy-paste.
+
+- **Device sign-in (RFC 8628).** **Connect with browser** calls
+  `POST https://api.malibu.tech/v1/auth/device/start` with
+  `client_name: "native-code"`, displays the returned `user_code` and opens
+  `verification_uri_complete` (on `https://malibu.tech/console/connect`).
+  A background worker polls `POST /v1/auth/device/poll` using the server's
+  `interval` (clamped 2–30 s, with `slow_down` backoff), stops on cancel or
+  code expiry (`expires_in`, default 600 s) and retries transient network,
+  HTTP 429 and 5xx errors until the deadline. `authorization_pending` keeps
+  waiting; `access_denied`, `expired_token` and `invalid_grant` end the flow
+  with recoverable messages and a new **Connect with browser** attempt.
+  Approved replies return the scoped `mp_...` key once.
+- **Vault-only key.** The key is stored only in the encrypted Vault as the
+  entry **Malibu API key** (tag `malibu`, API key kind). Metadata, UI state and
+  logs never contain the secret. **Reconnect** starts the device flow again
+  and updates the existing entry instead of duplicating it; **Disconnect**
+  deletes the Vault entry and the managed harness provider block.
+- **Live catalog and `free_access`.** After sign-in (and on **Refresh**) Native
+  Code reads `GET https://api.malibu.tech/v1/models`, keeps chat models and
+  parses each route's `free_access` metadata (`min_tier`, `requires`,
+  `paid_alternative`, `expires_at`) plus tool, vision, reasoning, context and
+  max-output capabilities. The model list is never hardcoded: the card shows
+  every advertised `-free` route with its **Free** or **Locked · reason**
+  badge (for example `$5+ deposit, Starter or Builder plan` or
+  `Pro, Max or Unlimited plan`). Daily `-free` allowances reset at `00:00 UTC`
+  (Malibu documents 25/100/250 requests/day for Test Drive / Entry Paid /
+  Pro & Up, alongside the legacy 1M tokens/day community-pool quota).
+  - Default selection is tier-aware from the winning poll's optional
+    `account_status` (`funded`, `plan_tier`, `unlimited_active`): new verified
+    signups and unknown tiers prefer `glm-5.3-flash-free`; Entry Paid and
+    higher prefer `deepseek-v4.1-flash-1214-free` when it is available and
+    unlocked. If routes rotate, the first unlocked free route (largest context
+    first) is chosen; with no free routes, a paid coding model is used as the
+    fallback. Choosing a free model in the card sets `default_provider = pi`
+    and `default_models["pi"] = malibu/<model-id>`.
+  - Pay-as-you-go models and Malibu Unlimited work on the same key. When the
+    daily free cap is hit the gateway returns HTTP 429 `quota_exhausted`
+    (reset at `00:00 UTC`, optional `X-Malibu-Paid-Alternative`); Native Code's
+    existing usage-limit classification (`usage::Limit::from_error`) treats
+    those messages as quota exhaustion and leaves transient
+    `plan_slow_lane_paced` / `plan_slots_busy` pacing retryable. Offline,
+    rejected-key (401/403 reconnect hint), rate-limited (429) and invalid
+    catalog errors are shown in the card with **Refresh** / **Reconnect**
+    recovery.
+- **Harness path: managed Pi with tools.** The generic OpenAI-compatible
+  engine transport is text-only, so the Malibu preset does not use it.
+  Instead Native Code configures the managed **Pi** harness:
+  - `~/.pi/agent/models.json` (or `$PI_CODING_AGENT_DIR/models.json`, matching
+    Pi's own override semantics) is merged idempotently. Only
+    `providers.malibu` is written or updated; every other provider, top-level
+    key and existing custom model is preserved, and stale `-free` routes are
+    pruned. The block uses `baseUrl: "https://api.malibu.tech/v1"`,
+    `apiKey` field interpolating `$MALIBU_API_KEY` (never the secret),
+    `api: "openai-completions"`, `authHeader: true`, Malibu's
+    compatibility flags and the live free routes plus a curated set of paid
+    coding models (`deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`,
+    `glm-5.3-flash-uncensored`, `deepseek-v4.1-flash-1214-uncensored-tee`).
+  - The original file is backed up once as `models.json.native-code.bak`
+    before the first change. Invalid JSON or a non-object `providers.malibu`
+    is left untouched and reported in the card.
+  - `malibu::apply_harness_env` injects `MALIBU_API_KEY` into the child
+    environment of Pi (and omp) processes from the Vault when
+    `provider::launch_command` spawns them; the key never appears in argv or
+    config files. If no Vault entry exists, the process environment is left
+    untouched so a shell-provided `MALIBU_API_KEY` keeps working.
+  - On Windows x64 the pinned Pi runtime in `runtime-lock.json` is offered by
+    the card's **Install Pi** button (with verified download, progress and
+    retry) and is started automatically after a successful Malibu connection
+    when Pi is missing. On platforms without a pinned Pi artifact the card
+    shows the manual hint (`npm install -g @earendil-works/pi-coding-agent`)
+    and a link to Pi's docs; no network download is attempted without a
+    verified hash.
+  - **Disconnect** removes `providers.malibu` only when Native Code created it
+    (`pi_config_initialized && !pi_provider_preexisting`); a pre-existing
+    user provider block is preserved. `~/.pi/agent/auth.json` is never read or
+    modified.
+- **Persisted state.** `<data>/malibu.json` stores only non-secret metadata
+  (`vault_entry_id`, `selected_model`, reported `account_status`, the cached
+  catalog with `fetched_ms`, and the Pi config ownership flags). The catalog
+  is reused offline and refreshed automatically when older than 15 minutes or
+  on demand.
+- **Verification limits.** Device start/poll, catalog parsing, tier selection,
+  Vault storage and Pi config merging are covered by automated tests against a
+  local mock HTTP server and a temporary Vault. The live API was probed on
+  2026-12-30 for the documented response fields (`device_code`, `user_code`,
+  `verification_uri_complete`, `expires_in: 600`, `interval: 5`; unauthenticated
+  `/v1/models` advertises `free_access` on four `-free` routes). An actual
+  Malibu account approval and a live model turn are not exercised by automated
+  tests.
+
 ## Motores personalizados (`engines.json`)
 
 Además de los proveedores fijos, Native Code puede ejecutar **motores definidos
@@ -344,14 +440,14 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
   fijos y muestran un error claro si se intentan en un motor custom. Un motor
   custom que no anuncie modelos ACP puede usarse con «Default» (modelo del
   servidor) pero no ofrece modelos seleccionables.
-- **Onboarding**: el primer arranque lista también los motores `custom:*`
-  configurados, los servidores locales gratuitos detectados (Ollama/LM Studio)
-  y una tarjeta **Free API tier** para crear en el momento un motor
-  OpenAI-compatible sin CLI de pago (con cabeceras HTTP opcionales y clave
-  Vault opcional). Un usuario sin CLIs integrados instalados puede elegir o
-  configurar su motor y continuar el onboarding; el proveedor y modelo
-  seleccionados quedan como `default_provider`/`default_models` y los nuevos
-  hilos usan ese harness `custom:*`.
+- **Onboarding**: the first run lists the **Malibu** free preset first
+  ("Start free with Malibu") and also lists configured `custom:*` engines,
+  detected local free servers (Ollama/LM Studio) and a **Free API tier** card
+  to create an OpenAI-compatible engine without a paid CLI (optional HTTP
+  headers and optional Vault key). A user without installed built-in CLIs can
+  pick or configure an engine and continue onboarding; the selected provider
+  and model become `default_provider`/`default_models` and new threads use the
+  `custom:*` harness (or `pi` with `malibu/<model>` for Malibu).
 
 ### UI: Settings → Providers → Custom engines
 

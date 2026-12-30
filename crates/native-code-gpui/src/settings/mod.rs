@@ -325,6 +325,7 @@ pub(crate) struct SettingsView {
     binary_anchors: RefCell<HashMap<native_code_core::provider::Kind, AnchorSlot>>,
     mcp: pages::McpState,
     engines: pages::CustomEnginesState,
+    pub(crate) malibu: crate::malibu_ui::MalibuUi,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
@@ -500,6 +501,7 @@ impl SettingsView {
             management_generation: 0,
             binary_anchors: RefCell::default(),
             mcp: pages::McpState::default(),
+            malibu: crate::malibu_ui::MalibuUi::new(runtime_data_dir.clone()),
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
@@ -553,6 +555,7 @@ impl SettingsView {
         this.watch_webhooks(cx);
         this.watch_telegram(cx);
         this.watch_engines(cx);
+        this.watch_malibu(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -654,6 +657,7 @@ impl SettingsView {
             self.watch_webhooks(cx);
             self.watch_telegram(cx);
             self.watch_engines(cx);
+            self.watch_malibu(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_registry(cx);
             }

@@ -61,6 +61,7 @@ mod ink_field;
 mod input;
 mod interaction_ui;
 mod machines;
+mod malibu_ui;
 mod markdown;
 mod markdown_model;
 mod marketplace;
