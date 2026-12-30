@@ -79,19 +79,17 @@ impl PendingSave {
             store.write_rows(session, from, &transcript.rows[from..])?;
         }
         if self.context_dirty {
-            let selected = {
-                let store = locked(store)?;
-                if let Some((provider, account)) = &self.context_owner {
-                    store
-                        .agent_settings(session)?
-                        .is_some_and(|settings| settings.account.id == *account)
-                        && store.session_provider_matches(session, provider)?
-                } else {
-                    true
-                }
+            // One hold for the account/provider check and the write itself.
+            let store = locked(store)?;
+            let selected = if let Some((provider, account)) = &self.context_owner {
+                store
+                    .session_account_id(session)?
+                    .is_some_and(|selected| selected == *account)
+                    && store.session_provider_matches(session, provider)?
+            } else {
+                true
             };
             if selected {
-                let store = locked(store)?;
                 store.save_context_usage(session, context)?;
             }
         }
@@ -131,12 +129,9 @@ pub(super) fn save_turn_receipt(
     turn: usize,
     info: native_code_core::agent::TurnInfo,
 ) -> Result<(), String> {
-    let store = locked(store)?;
-    // The picker/composer may have changed during the run. Update only its
-    // immutable turn receipts, using the latest settings revision.
-    let mut settings = store.agent_settings(session)?.unwrap_or_default();
-    settings.turns.insert(turn, info);
-    store.save_agent_settings(session, &settings)
+    // Updates only this turn's receipt in the settings sidecar: the picker and
+    // composer may change during the run, and their settings stay untouched.
+    locked(store)?.save_turn_info(session, turn, &info)
 }
 
 /// Captures the settled turn in the local usage ledger. Missing provider
@@ -248,7 +243,11 @@ pub(super) fn record_turn_usage(
         cost_usd: None,
     };
     record.estimate_cost(&pricing);
-    store.record_usage(&record)
+    let result = store.record_usage(&record);
+    if result.is_ok() {
+        super::note_usage_recorded();
+    }
+    result
 }
 
 #[cfg(test)]

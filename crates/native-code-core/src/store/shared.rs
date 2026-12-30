@@ -1080,6 +1080,36 @@ impl Store {
             true,
         ))
     }
+    pub(super) fn shared_session_account_id(&self, id: i64) -> Result<Option<String>, String> {
+        let field = self.shared_field("provider_account_id", "NULL");
+        let account: Option<Option<String>> = sql(self
+            .conn
+            .query_row(
+                &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
+                [self.persisted_session_id(id)?],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional())?;
+        Ok(account.map(|account| account.unwrap_or_else(|| crate::accounts::DEFAULT.into())))
+    }
+    /// Updates one turn receipt in the sidecar settings without decoding or
+    /// rewriting the conversation blocks.
+    pub(super) fn shared_save_turn_info(
+        &self,
+        id: i64,
+        turn: usize,
+        info: &crate::agent::TurnInfo,
+    ) -> Result<(), String> {
+        self.shared_writable()?;
+        let key = format!("agent:{id}");
+        let mut settings: Settings = self
+            .shared_setting(&key)?
+            .map(|raw| parse(&raw))
+            .transpose()?
+            .unwrap_or_default();
+        settings.turns.insert(turn, info.clone());
+        self.shared_save_setting(&key, &encode(&settings)?)
+    }
     pub(super) fn shared_agent(&self, id: i64) -> Result<Option<Settings>, String> {
         let fields = ["harness", "model", "model_settings", "runtime_mode"]
             .into_iter()

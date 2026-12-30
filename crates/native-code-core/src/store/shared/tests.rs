@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+fn light_account_and_receipt_never_decode_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let mut settings = crate::agent::Settings {
+        revision: 11,
+        model: Some("next-model".into()),
+        ..Default::default()
+    };
+    settings.account.id = "acct-shared".into();
+    store.save_agent_settings(session.id, &settings).unwrap();
+    let expected = store
+        .agent_settings(session.id)
+        .unwrap()
+        .unwrap()
+        .account
+        .id;
+    assert_eq!(expected, "acct-shared");
+    assert_eq!(
+        store.session_account_id(session.id).unwrap().as_deref(),
+        Some("acct-shared")
+    );
+    // Even with undecodable blocks, the light queries answer and update.
+    let original = store.persisted_session_id(session.id).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET blocks_json='broken JSON' WHERE id=?1",
+            [&original],
+        )
+        .unwrap();
+    assert_eq!(
+        store.session_account_id(session.id).unwrap().as_deref(),
+        Some("acct-shared")
+    );
+    let info = crate::agent::TurnInfo {
+        provider: "codex".into(),
+        model: "Turn Model".into(),
+        provider_turn_id: Some("turn-id".into()),
+        duration_ms: 4000,
+        duration_known: true,
+        ..Default::default()
+    };
+    store.save_turn_info(session.id, 2, &info).unwrap();
+    let saved: Settings = parse(
+        &store
+            .shared_setting(&format!("agent:{}", session.id))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 11);
+    assert_eq!(saved.model.as_deref(), Some("next-model"));
+    assert_eq!(saved.account.id, "acct-shared");
+    assert_eq!(saved.turns[&2].provider_turn_id.as_deref(), Some("turn-id"));
+    assert_eq!(saved.turns[&2].duration_ms, 4000);
+    // A readable session's full settings agree with the light receipt.
+    let other = store.create("codex", "/project").unwrap();
+    let mut settings = crate::agent::Settings::default();
+    settings.account.id = "acct-other".into();
+    store.save_agent_settings(other.id, &settings).unwrap();
+    store.save_turn_info(other.id, 1, &info).unwrap();
+    let full = store.agent_settings(other.id).unwrap().unwrap();
+    assert_eq!(full.account.id, "acct-other");
+    assert_eq!(full.turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
+    // Remote receipts follow remote-agent settings first.
+    let mut remote = crate::agent::Settings::default();
+    remote.account.id = "acct-remote".into();
+    store.save_agent_settings(-7, &remote).unwrap();
+    assert_eq!(
+        store.session_account_id(-7).unwrap().as_deref(),
+        Some("acct-remote")
+    );
+    store.save_turn_info(-7, 1, &info).unwrap();
+    let saved = store.agent_settings(-7).unwrap().unwrap();
+    assert_eq!(saved.account.id, "acct-remote");
+    assert_eq!(saved.turns[&1].duration_ms, 4000);
+}
+
+#[test]
 fn desktop_operator_access_restores_only_from_submitted_user_messages() {
     for (block, enabled) in [
         (
