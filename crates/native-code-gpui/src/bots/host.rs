@@ -1691,13 +1691,26 @@ impl Bots {
                         if let Some(session) = group.session_id {
                             self.roster.hidden_sessions.retain(|id| *id != session);
                             let store = self.store.clone();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    if let Ok(mut db) = locked(&store) {
-                                        let _ = db.delete(session);
-                                    }
-                                })
-                                .detach();
+                            cx.spawn(async move |this, cx| {
+                                let deleted = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let mut db = locked(&store)?;
+                                        db.delete(session)
+                                    })
+                                    .await;
+                                if let Err(error) = deleted {
+                                    let message = format!("Could not delete room session: {error}");
+                                    let _ = this.update(cx, |this, cx| {
+                                        if !this.roster.hidden_sessions.contains(&session) {
+                                            this.roster.hidden_sessions.push(session);
+                                        }
+                                        this.error = Some(message);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
                         }
                         if self.active_room.as_deref() == Some(group.id.as_str()) {
                             self.active_room = None;
