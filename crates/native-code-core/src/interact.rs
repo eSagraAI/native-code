@@ -200,15 +200,29 @@ pub struct AskService {
 static ASK_SERVICE: LazyLock<AskService> = LazyLock::new(AskService::default);
 
 /// Wakes conversation cards when an ask or Vault request is added or removed.
-static PENDING_CHANGED: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
-    LazyLock::new(|| async_channel::bounded(1));
+/// Each open conversation owns a channel so every one wakes, not just one
+/// consumer of a shared receiver.
+static PENDING_CHANGED: LazyLock<Mutex<Vec<async_channel::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub fn watch_pending_changes() -> async_channel::Receiver<()> {
-    PENDING_CHANGED.1.clone()
+    let (sender, receiver) = async_channel::bounded(1);
+    let mut senders = PENDING_CHANGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    senders.retain(|sender| !sender.is_closed());
+    senders.push(sender);
+    receiver
 }
 
 pub(crate) fn pending_changed() {
-    let _ = PENDING_CHANGED.0.try_send(());
+    let mut senders = PENDING_CHANGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    senders.retain(|sender| match sender.try_send(()) {
+        Ok(()) | Err(async_channel::TrySendError::Full(_)) => true,
+        Err(async_channel::TrySendError::Closed(_)) => false,
+    });
 }
 
 pub fn ask_service() -> &'static AskService {
@@ -1564,6 +1578,15 @@ mod tests {
     use super::*;
 
     static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+    #[test]
+    fn every_pending_watcher_wakes_on_a_change() {
+        let first = watch_pending_changes();
+        let second = watch_pending_changes();
+        pending_changed();
+        assert!(first.try_recv().is_ok());
+        assert!(second.try_recv().is_ok());
+    }
 
     fn service_ask(arguments: Value) -> (Result<AskOutcome, String>, Vec<String>) {
         let parsed = parse_ask(&arguments).unwrap();
