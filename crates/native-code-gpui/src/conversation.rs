@@ -1751,7 +1751,26 @@ impl Conversation {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Ok(update) = rx.recv().await {
+            let mut pending = None;
+            loop {
+                let first = match pending.take() {
+                    Some(update) => update,
+                    None => match rx.recv().await {
+                        Ok(update) => update,
+                        Err(_) => break,
+                    },
+                };
+                // Fold everything queued for this frame into one patch; stop
+                // at any update that carries a boundary of its own.
+                let mut update = first;
+                if crate::runtime::can_coalesce(&update) {
+                    while let Ok(next) = rx.try_recv() {
+                        if let Err(next) = crate::runtime::coalesce_into(&mut update, next) {
+                            pending = Some(next);
+                            break;
+                        }
+                    }
+                }
                 gpui::frame_stats::count("stream:update");
                 let finished = update.finished;
                 if this

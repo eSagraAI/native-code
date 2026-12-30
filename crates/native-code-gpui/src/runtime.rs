@@ -127,6 +127,187 @@ pub(crate) struct Update {
     pub(crate) status: String,
     pub(crate) finished: bool,
 }
+
+/// A streaming update may be folded into the next frame's update when it only
+/// carries progress: no boundary (finish, approval, question, delivery,
+/// configuration, worktree, background or title) may be crossed while merging.
+pub(super) fn can_coalesce(update: &Update) -> bool {
+    !update.finished
+        && update.worktree_cwd.is_none()
+        && update.commands.is_none()
+        && !update.turn_ready
+        && update.follow_up_delivered.is_empty()
+        && update.follow_up_errors.is_empty()
+        && update.delivered.is_none()
+        && update.config_settings.is_none()
+        && update.title.is_none()
+        && update.handoff.is_none()
+        && update.background.is_none()
+        && update.approvals.is_empty()
+        && update.approvals_resolved.is_empty()
+        && update.questions.is_empty()
+        && update.questions_resolved.is_empty()
+}
+
+/// Folds `next` into `target` as one row patch. Returns `next` back (leaving
+/// `target` untouched) when the two updates cannot be represented as one patch.
+pub(super) fn coalesce_into(target: &mut Update, next: Update) -> Result<(), Update> {
+    if !can_coalesce(&next) || next.start > target.start + target.rows.len() {
+        return Err(next);
+    }
+    if next.start <= target.start {
+        target.start = next.start;
+        target.rows = next.rows;
+    } else {
+        target.rows.truncate(next.start - target.start);
+        target.rows.extend(next.rows);
+    }
+    target.provider_turn_id = next.provider_turn_id.or(target.provider_turn_id.take());
+    target.provider_id = next.provider_id.or(target.provider_id.take());
+    target.model = next.model.or(target.model.take());
+    target.turn_identity = next.turn_identity.or(target.turn_identity.take());
+    target.config_model = next.config_model.or(target.config_model.take());
+    target.context = next.context.or(target.context.take());
+    target.metrics = next.metrics.or(target.metrics.take());
+    target.usage_limit = next.usage_limit.or(target.usage_limit.take());
+    if !next.status.is_empty() {
+        target.status = next.status;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod stream_coalesce_tests {
+    use super::*;
+
+    fn progress(start: usize, rows: Vec<Row>, status: &str) -> Update {
+        Update {
+            worktree_cwd: None,
+            commands: None,
+            provider_turn_id: None,
+            turn_ready: false,
+            follow_up_delivered: Vec::new(),
+            follow_up_errors: Vec::new(),
+            delivered: None,
+            start,
+            rows,
+            provider_id: None,
+            model: None,
+            turn_identity: None,
+            config_model: None,
+            config_settings: None,
+            title: None,
+            context: None,
+            metrics: None,
+            usage_limit: None,
+            background: None,
+            approvals: Vec::new(),
+            approvals_resolved: Vec::new(),
+            questions: Vec::new(),
+            questions_resolved: Vec::new(),
+            handoff: None,
+            status: status.into(),
+            finished: false,
+        }
+    }
+
+    fn row(text: &str) -> Row {
+        Row {
+            role: "assistant".into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
+    #[test]
+    fn coalescing_appends_suffixes_and_keeps_the_latest_progress() {
+        let mut first = progress(2, vec![row("a"), row("b")], "Working…");
+        first.model = Some("m".into());
+        let mut next = progress(4, vec![row("c")], "Streaming…");
+        next.metrics = Some(Default::default());
+        assert!(coalesce_into(&mut first, next).is_ok());
+        assert_eq!(first.start, 2);
+        let texts: Vec<_> = first.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "c"]);
+        assert_eq!(first.status, "Streaming…");
+        assert_eq!(first.model.as_deref(), Some("m"));
+        assert!(first.metrics.is_some());
+        // Replacing a row at the same start drops the superseded suffix.
+        let replacement = progress(3, vec![row("B2"), row("C2")], "");
+        assert!(coalesce_into(&mut first, replacement).is_ok());
+        let texts: Vec<_> = first.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "B2", "C2"]);
+        assert_eq!(first.status, "Streaming…");
+    }
+
+    #[test]
+    fn coalescing_stops_at_finish_approvals_questions_delivery_and_gaps() {
+        for boundary in [
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.finished = true;
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.approvals.push(native_code_core::agent::Approval {
+                    id: "approval".into(),
+                    title: String::new(),
+                    detail: String::new(),
+                    can_remember: false,
+                });
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.questions.push(native_code_core::agent::Question {
+                    id: "question".into(),
+                    title: String::new(),
+                    items: Vec::new(),
+                    auto_resolve_at: None,
+                });
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.delivered = Some("message".into());
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.config_settings = Some(Default::default());
+                update
+            },
+            progress(9, vec![row("gap")], ""),
+        ] {
+            let mut first = progress(2, vec![row("a"), row("b")], "Working…");
+            let snapshot = format!(
+                "{:?}",
+                first
+                    .rows
+                    .iter()
+                    .map(|r| r.text.clone())
+                    .collect::<Vec<_>>()
+            );
+            let returned = coalesce_into(&mut first, boundary).expect_err("must not merge");
+            assert_eq!(returned.start == 9 || returned.start == 4, true);
+            assert_eq!(
+                snapshot,
+                format!(
+                    "{:?}",
+                    first
+                        .rows
+                        .iter()
+                        .map(|r| r.text.clone())
+                        .collect::<Vec<_>>()
+                )
+            );
+            assert_eq!(first.status, "Working…");
+        }
+    }
+}
+
 /// A progress note is one card row, like the other cards a Bot posts.
 fn append_note(transcript: &mut Transcript, note: &serde_json::Value) -> usize {
     let at = transcript.begin("bot-card");

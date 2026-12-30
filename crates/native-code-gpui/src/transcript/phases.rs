@@ -46,7 +46,7 @@ pub(crate) struct ConnectorRun {
 pub(crate) enum RunStep {
     Call {
         at: usize,
-        call: Box<ToolCall>,
+        call: Arc<ToolCall>,
         shown: Box<ConnectorPresentation>,
     },
     /// What the agent thought between two calls to the same app.
@@ -180,10 +180,16 @@ impl Collector {
         }
         self.run_open = false;
     }
-    fn connector(&mut self, rows: &[Row], at: usize, call: ToolCall, shown: ConnectorPresentation) {
+    fn connector(
+        &mut self,
+        rows: &[Row],
+        at: usize,
+        call: Arc<ToolCall>,
+        shown: ConnectorPresentation,
+    ) {
         let step = RunStep::Call {
             at,
-            call: Box::new(call),
+            call,
             shown: Box::new(shown),
         };
         let RunStep::Call { shown, .. } = &step else {
@@ -229,7 +235,36 @@ fn message_text(rows: &[Row], at: usize) -> String {
         .collect()
 }
 
+/// Parses tool rows on the fly; callers with cached facts use
+/// [`collect_with_facts`] to avoid decoding them again.
 pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool) -> Phases {
+    let facts = super::tool_facts_for(rows);
+    collect_with_facts(rows, &facts, from, streaming)
+}
+
+/// Summary of a turn's calls, without the tool output.
+fn trimmed_call(call: &ToolCall) -> ToolCall {
+    let mut panel = call.panel.clone();
+    if let Some(Panel::Agent(run)) = &mut panel {
+        run.steps.clear();
+    }
+    ToolCall {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        input: call.input.clone(),
+        output: String::new(),
+        state: call.state.clone(),
+        panel,
+        display: call.display.clone(),
+    }
+}
+
+pub(crate) fn collect_with_facts(
+    rows: &[Row],
+    facts: &[Option<Arc<super::ToolFacts>>],
+    from: usize,
+    streaming: bool,
+) -> Phases {
     let mut work = Collector {
         result: Phases::default(),
         members: Vec::new(),
@@ -267,12 +302,12 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool) -> Phases {
             work.flush(at);
             leading = false;
         } else if role == "tool"
-            && let Some(mut call) = super::parse_tool(&rows[at].text)
+            && let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref())
         {
-            let standalone = match call.panel() {
+            let standalone = match facts.panel {
                 Some(Panel::Agent(_))
                     if live_turn.is_some_and(|turn| at >= turn)
-                        || matches!(call.state, ToolState::Failed | ToolState::Cancelled) =>
+                        || matches!(facts.call.state, ToolState::Failed | ToolState::Cancelled) =>
                 {
                     work.result.pinned.insert(at);
                     true
@@ -286,26 +321,22 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool) -> Phases {
                 at = end;
                 continue;
             }
-            if call.panel().is_none()
-                && let Some(shown) = call.connector()
+            if facts.panel.is_none()
+                && let Some(shown) = facts.connector.clone()
             {
-                work.connector(rows, at, call, shown);
+                work.connector(rows, at, facts.call.clone(), shown);
                 at = end;
                 continue;
             }
             // Keep compaction and handoffs visible as their own step instead of
             // burying them in an unrelated group of reads, commands or reasoning.
-            let compaction = call.is_milestone();
+            let compaction = facts.call.is_milestone();
             if compaction {
                 work.flush(at);
             }
             work.members.push(at);
             // Summaries never need command output; do not retain another copy.
-            call.output = String::new();
-            if let Some(Panel::Agent(run)) = &mut call.panel {
-                run.steps.clear();
-            }
-            work.calls.push(call);
+            work.calls.push(trimmed_call(&facts.call));
             if compaction {
                 work.flush(end);
             }
