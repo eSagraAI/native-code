@@ -23,6 +23,17 @@ const ROSE: u32 = 0xfb7185;
 type Key = (String, &'static str, u64);
 static ITEMS: LazyLock<Mutex<HashMap<Key, Item>>> = LazyLock::new(Default::default);
 static DETAILS: LazyLock<Mutex<HashMap<Key, Details>>> = LazyLock::new(Default::default);
+/// Hover-card caches stay bounded, evicting the oldest entry on overflow.
+const CACHE_LIMIT: usize = 256;
+
+fn insert_bounded<V>(map: &mut HashMap<Key, V>, key: Key, value: V) {
+    if map.len() >= CACHE_LIMIT && !map.contains_key(&key) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, value);
+}
 
 fn key(work: &GithubWorkItemLink) -> Key {
     (work.repo.to_lowercase(), work.kind, work.number)
@@ -268,7 +279,7 @@ impl TranscriptView {
             let item = match fetch_item {
                 Some(task) => task.await.ok().inspect(|item| {
                     if let Ok(mut items) = ITEMS.lock() {
-                        items.insert(key.clone(), item.clone());
+                        insert_bounded(&mut items, key.clone(), item.clone());
                     }
                 }),
                 None => item,
@@ -276,7 +287,7 @@ impl TranscriptView {
             let details = match fetch_details {
                 Some(task) => task.await.ok().inspect(|details| {
                     if let Ok(mut all) = DETAILS.lock() {
-                        all.insert(key.clone(), details.clone());
+                        insert_bounded(&mut all, key.clone(), details.clone());
                     }
                 }),
                 None => details,
@@ -711,6 +722,15 @@ mod tests {
     use super::*;
     use gpui::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
 
+    #[test]
+    fn hover_card_caches_stay_bounded_after_a_thousand_links() {
+        let mut cache = HashMap::new();
+        for i in 0..1_000u64 {
+            insert_bounded(&mut cache, ("repo".into(), "pr", i), ());
+        }
+        assert_eq!(cache.len(), CACHE_LIMIT);
+        assert!(cache.contains_key(&("repo".into(), "pr", 999)));
+    }
     #[gpui::test]
     fn a_prompt_with_a_plain_link_wraps_inside_its_bubble(cx: &mut TestAppContext) {
         let window = cx.update(|cx| {

@@ -140,12 +140,18 @@ fn pretty_path(path: &str) -> String {
 }
 /// Port of shared/lib/fuzzy.ts. Positions are native UTF-8 byte ranges.
 pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+    let mut ranges = Vec::new();
+    let score = fuzzy_inner(query, text, Some(&mut ranges))?;
+    Some((score, ranges))
+}
+/// Shared scoring loop: collects highlight byte ranges only when `ranges` is
+/// `Some`, so ranking thousands of file names does not allocate per candidate.
+fn fuzzy_inner(query: &str, text: &str, mut ranges: Option<&mut Vec<Range<usize>>>) -> Option<i64> {
     let chars: Vec<_> = text
         .char_indices()
         .flat_map(|(at, ch)| ch.to_lowercase().map(move |lower| (at, ch, lower)))
         .collect();
     let mut score = 0;
-    let mut ranges = Vec::new();
     for token in query.split_whitespace() {
         let needle: Vec<_> = token.chars().flat_map(char::to_lowercase).collect();
         let mut qi = 0;
@@ -165,7 +171,9 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
             } else if ch.is_ascii_uppercase() && !chars[ix - 1].1.is_ascii_uppercase() {
                 score += 10;
             }
-            ranges.push(at..at + ch.len_utf8());
+            if let Some(ranges) = ranges.as_deref_mut() {
+                ranges.push(at..at + ch.len_utf8());
+            }
             qi += 1;
         }
         if qi != needle.len() {
@@ -173,9 +181,11 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
         }
         score -= chars.len() as i64 - needle.len() as i64;
     }
-    ranges.sort_by_key(|r| r.start);
-    ranges.dedup();
-    Some((score, ranges))
+    if let Some(ranges) = ranges {
+        ranges.sort_by_key(|r| r.start);
+        ranges.dedup();
+    }
+    Some(score)
 }
 pub fn titles(rows: &[Session], query: &str) -> Vec<Hit> {
     if query.trim().is_empty() {
@@ -221,41 +231,102 @@ pub fn projects(paths: &[String], query: &str) -> Vec<Hit> {
         })
         .collect()
 }
+/// Like [`fuzzy`], without collecting highlight ranges or allocating for them:
+/// the scoring loop used to rank thousands of file names before keeping 40.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
+    fuzzy_inner(query, text, None)
+}
+
 pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<Hit> {
-    let mut hits: Vec<_> = files
+    const KEPT: usize = 40;
+    /// One candidate's ranking key. The ordering treats the worst candidate
+    /// as greatest, so a max-heap keeps the 40 best and pops the worst.
+    #[derive(PartialEq, Eq)]
+    struct Ranked<'a> {
+        score: i64,
+        relative: &'a str,
+        name_matched: bool,
+        index: usize,
+    }
+    impl Ord for Ranked<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            other
+                .score
+                .cmp(&self.score)
+                .then_with(|| self.relative.len().cmp(&other.relative.len()))
+                .then_with(|| self.relative.cmp(other.relative))
+                .then_with(|| self.index.cmp(&other.index))
+        }
+    }
+    impl PartialOrd for Ranked<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    let recent_score: HashMap<&str, i64> = recent
         .iter()
-        .filter_map(|f| {
-            let (mut score, highlights) = if let Some((s, h)) = fuzzy(query, &f.name) {
-                (s + 400, h)
-            } else {
-                (fuzzy(query, &f.relative)?.0, vec![])
-            };
-            if let Some(ix) = recent.iter().position(|p| p == &f.path) {
-                score += (30 - ix.min(30)) as i64 * 8;
-            }
-            Some(Hit {
-                id: format!("file:{}", f.path),
-                target: Target::File {
-                    path: f.path.clone(),
-                    location: None,
-                },
-                title: f.name.clone(),
-                meta: f.relative.clone(),
-                provider: String::new(),
-                highlights,
-                score,
-                updated_at: 0,
-            })
-        })
+        .enumerate()
+        .map(|(ix, path)| (path.as_str(), (30 - ix.min(30)) as i64 * 8))
         .collect();
-    hits.sort_by(|a, b| {
+    let mut heap = std::collections::BinaryHeap::<Ranked>::with_capacity(KEPT + 1);
+    for (index, file) in files.iter().enumerate() {
+        let (mut score, name_matched) = match fuzzy_score(query, &file.name) {
+            Some(score) => (score + 400, true),
+            None => match fuzzy_score(query, &file.relative) {
+                Some(score) => (score, false),
+                None => continue,
+            },
+        };
+        if let Some(bonus) = recent_score.get(file.path.as_str()) {
+            score += bonus;
+        }
+        let candidate = Ranked {
+            score,
+            relative: &file.relative,
+            name_matched,
+            index,
+        };
+        if heap.len() < KEPT {
+            heap.push(candidate);
+        } else if heap.peek().is_some_and(|worst| candidate < *worst) {
+            heap.pop();
+            heap.push(candidate);
+        }
+    }
+    let mut ranked = heap.into_vec();
+    ranked.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
-            .then(a.meta.len().cmp(&b.meta.len()))
-            .then(a.meta.cmp(&b.meta))
+            .then_with(|| a.relative.len().cmp(&b.relative.len()))
+            .then_with(|| a.relative.cmp(b.relative))
+            .then_with(|| a.index.cmp(&b.index))
     });
-    hits.truncate(40);
-    hits
+    ranked
+        .into_iter()
+        .map(|candidate| {
+            let file = &files[candidate.index];
+            let highlights = if candidate.name_matched {
+                fuzzy(query, &file.name)
+                    .map(|(_, highlights)| highlights)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Hit {
+                id: format!("file:{}", file.path),
+                target: Target::File {
+                    path: file.path.clone(),
+                    location: None,
+                },
+                title: file.name.clone(),
+                meta: file.relative.clone(),
+                provider: String::new(),
+                highlights,
+                score: candidate.score,
+                updated_at: 0,
+            }
+        })
+        .collect()
 }
 pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {

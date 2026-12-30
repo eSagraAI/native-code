@@ -179,7 +179,152 @@ pub fn usage() -> Usage {
             memory_pressure: ok.then_some(pressure),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    unsafe {
+        use std::sync::Mutex;
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemTimes(
+                idle: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+            fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+        }
+        fn ticks(time: FileTime) -> u64 {
+            (u64::from(time.high) << 32) | u64::from(time.low)
+        }
+        static CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+        let mut idle = FileTime { low: 0, high: 0 };
+        let mut kernel = FileTime { low: 0, high: 0 };
+        let mut user = FileTime { low: 0, high: 0 };
+        let mut cpu_percent = None;
+        if GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0 {
+            let idle = ticks(idle);
+            let total = ticks(kernel).saturating_add(ticks(user));
+            if let Ok(mut previous) = CPU.lock() {
+                if let Some((old_idle, old_total)) = *previous {
+                    let total_delta = total.saturating_sub(old_total);
+                    let idle_delta = idle.saturating_sub(old_idle);
+                    if total_delta > 0 {
+                        cpu_percent = Some(
+                            100.0 * total_delta.saturating_sub(idle_delta) as f64
+                                / total_delta as f64,
+                        );
+                    }
+                }
+                *previous = Some((idle, total));
+            }
+        }
+        // Sampled on every call: resource pressure is polled while the app
+        // runs, so caching it would freeze the memory level at startup.
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        let memory_pressure = if GlobalMemoryStatusEx(&mut status) != 0 {
+            // Same scale as macOS's memory pressure levels: 1 normal,
+            // 2 warning, 4 critical.
+            if status.memory_load >= 90 {
+                4
+            } else if status.memory_load >= 80 {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        };
+        Usage {
+            cpu_percent,
+            memory_pressure: (memory_pressure > 0).then_some(memory_pressure),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::Mutex;
+        static CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+        let mut cpu_percent = None;
+        if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
+            if let Some(line) = stat.lines().next() {
+                let values: Vec<u64> = line
+                    .split_whitespace()
+                    .skip(1)
+                    .filter_map(|value| value.parse().ok())
+                    .collect();
+                if values.len() >= 4 {
+                    let idle = values[3].saturating_add(*values.get(4).unwrap_or(&0));
+                    let total: u64 = values.iter().sum();
+                    if let Ok(mut previous) = CPU.lock() {
+                        if let Some((old_idle, old_total)) = *previous {
+                            let total_delta = total.saturating_sub(old_total);
+                            let idle_delta = idle.saturating_sub(old_idle);
+                            if total_delta > 0 {
+                                cpu_percent = Some(
+                                    100.0 * total_delta.saturating_sub(idle_delta) as f64
+                                        / total_delta as f64,
+                                );
+                            }
+                        }
+                        *previous = Some((idle, total));
+                    }
+                }
+            }
+        }
+        // Sampled on every call: resource pressure is polled while the app
+        // runs, so caching it would freeze the memory level at startup.
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let field = |name: &str| -> Option<u64> {
+            meminfo
+                .lines()
+                .find(|line| line.starts_with(name))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse().ok())
+        };
+        let total = field("MemTotal:").unwrap_or(0);
+        let available = field("MemAvailable:").unwrap_or(total);
+        let memory_pressure = if total == 0 {
+            0
+        } else {
+            let used_percent = 100.0 * total.saturating_sub(available) as f64 / total as f64;
+            if used_percent >= 90. {
+                4
+            } else if used_percent >= 80. {
+                2
+            } else {
+                1
+            }
+        };
+        Usage {
+            cpu_percent,
+            memory_pressure: (memory_pressure > 0).then_some(memory_pressure),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     Usage::default()
 }
 
@@ -399,6 +544,19 @@ mod tests {
             },
             stall_share: 0.,
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn host_usage_reports_memory_pressure_and_cpu() {
+        let first = usage();
+        assert!(first.memory_pressure.is_some());
+        std::thread::sleep(Duration::from_millis(20));
+        let second = usage();
+        assert!(second.memory_pressure.is_some());
+        assert!(second
+            .cpu_percent
+            .is_some_and(|cpu| (0. ..=100.).contains(&cpu)));
     }
 
     #[test]

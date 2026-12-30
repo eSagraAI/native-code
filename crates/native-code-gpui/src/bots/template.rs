@@ -159,7 +159,8 @@ impl Bots {
             }
         };
         let filename = bot_template::suggested_filename(&template);
-        let directory = locked(&self.store)
+        let directory = crate::runtime::read_store(&self.store)
+            .lock()
             .ok()
             .and_then(|db| db.data_dir().map(std::path::Path::to_path_buf))
             .filter(|dir| dir.exists())

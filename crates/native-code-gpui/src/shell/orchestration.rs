@@ -36,13 +36,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use crate::conversation::composer_features::{StartOrchestration, StopOrchestration};
-        self.observations.push(cx.subscribe(
-            view,
-            move |this, _, event: &StartOrchestration, cx| {
+        let session = self.session_observations.entry(id).or_default();
+        session.push(
+            cx.subscribe(view, move |this, _, event: &StartOrchestration, cx| {
                 this.start_orchestration(id, event.0.clone(), cx)
-            },
-        ));
-        self.observations.push(
+            }),
+        );
+        session.push(
             cx.subscribe(view, move |this, _, _: &StopOrchestration, cx| {
                 this.stop_orchestration(id, cx)
             }),

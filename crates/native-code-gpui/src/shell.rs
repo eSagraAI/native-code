@@ -97,7 +97,7 @@ use crate::{
     resource_pressure::{ResourceMonitor, StopSession},
     response_actions::Transfer,
     right_panel::{PanelEvent, RightPanel},
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     session_mark::{SessionMark, State as MarkState},
     tab_tile::{Face, NARROW_TAB, TAB_TILE, TAB_TILE_GAP, mark_tile},
     terminal::{Terminal, TerminalEvent},
@@ -113,7 +113,11 @@ use gpui::{
     StyleRefinement, Subscription, Window, WindowControlArea, actions, canvas, div, prelude::*, px,
     rgb, rgba,
 };
-use native_code_core::{provider::Kind, store::Session};
+use native_code_core::{
+    capabilities::{CapabilityOverrides, EffectiveCapabilities},
+    provider::Kind,
+    store::Session,
+};
 pub(crate) use session_groups::CancelRename;
 use session_groups::local_reminder_label;
 use std::{
@@ -965,9 +969,31 @@ pub(crate) struct Shell {
     viewport_width: f32,
     viewport_height: f32,
     observations: Vec<Subscription>,
+    /// Subscriptions owned by each open session, dropped when it closes.
+    session_observations: HashMap<i64, Vec<Subscription>>,
     generation: Arc<AtomicU64>,
     latest_state: Arc<Mutex<String>>,
+    /// Pending debounced workspace-state save (window resize/move).
+    save_state_task: Option<gpui::Task<()>>,
+    /// Last resolved capabilities for the focused Bot or thread, reused while
+    /// the target and the global capability generation are unchanged.
+    capability_cache: std::cell::RefCell<Option<(CapabilityCacheKey, EffectiveCapabilities)>>,
     pub(crate) render_passes: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum CapabilityCacheKey {
+    Bot {
+        generation: u64,
+        id: String,
+        overrides: CapabilityOverrides,
+        session: Option<i64>,
+    },
+    Thread {
+        generation: u64,
+        id: i64,
+        owner: Option<(String, CapabilityOverrides)>,
+    },
 }
 /// The desktop the live preview shows: the one it is on while a turn keeps
 /// working there, otherwise the one used last. Two Bots at work do not make the
@@ -1024,15 +1050,18 @@ impl Shell {
         crate::usage_dashboard::install(store.clone(), cx);
         let startup_started = std::time::Instant::now();
         let mut startup_last = startup_started;
+        let mut startup_steps: Vec<(&'static str, u128)> = Vec::new();
         macro_rules! startup_step {
             ($name:literal) => {{
                 let now = std::time::Instant::now();
+                let elapsed = now.duration_since(startup_last).as_millis();
                 log::debug!(
                     target: "native_code_gpui::app_log",
                     "Startup: {} ready in {} ms",
                     $name,
-                    now.duration_since(startup_last).as_millis()
+                    elapsed
                 );
+                startup_steps.push(($name, elapsed));
                 startup_last = now;
             }};
         }
@@ -1518,8 +1547,11 @@ impl Shell {
                 resource_stops,
                 classic_search_subscription,
             ],
+            session_observations: HashMap::new(),
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
+            save_state_task: None,
+            capability_cache: std::cell::RefCell::new(None),
             render_passes: 0,
         };
         if !cfg!(test) {
@@ -1528,7 +1560,8 @@ impl Shell {
         let usage_store = this.store.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let db = locked(&usage_store)?;
+                let reader = read_store(&usage_store);
+                let db = reader.lock()?;
                 let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
                 let today =
                     db.usage_summary(native_code_core::usage_ledger::UsageRange::Today, now)?;
@@ -1687,10 +1720,15 @@ impl Shell {
         this.update_chat_visibility(cx);
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
-        log::debug!(
+        log::info!(
             target: "native_code_gpui::app_log",
-            "Startup: Shell constructed in {} ms",
-            startup_started.elapsed().as_millis()
+            "Startup: Shell constructed in {} ms ({})",
+            startup_started.elapsed().as_millis(),
+            startup_steps
+                .iter()
+                .map(|(name, ms)| format!("{name} {ms}ms"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         this.poll_reminders(cx);
         this.initialize_automations(cx);
@@ -1812,7 +1850,9 @@ impl Shell {
                 transcript.apply_preferences(&self.workspace.preferences, cx)
             });
         });
-        self.observations
+        self.session_observations
+            .entry(id)
+            .or_default()
             .push(cx.subscribe(&view, move |this, _, _: &SessionChanged, cx| {
                 let Some(view) = this.sessions.get(&id) else {
                     return;
@@ -1840,31 +1880,41 @@ impl Shell {
                 cx.notify();
             }));
         self.watch_environment(&view, id, cx);
-        self.observations
-            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
+        self.session_observations.entry(id).or_default().push(
+            cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
-            }));
-        self.observations.push(cx.subscribe(
-            &view,
-            |this, _, event: &crate::conversation::BudgetBlocked, cx| {
-                this.error = Some(event.0.clone());
-                cx.notify();
-            },
-        ));
-        self.observations
-            .push(cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
+            }),
+        );
+        self.session_observations
+            .entry(id)
+            .or_default()
+            .push(cx.subscribe(
+                &view,
+                |this, _, event: &crate::conversation::BudgetBlocked, cx| {
+                    this.error = Some(event.0.clone());
+                    cx.notify();
+                },
+            ));
+        self.session_observations.entry(id).or_default().push(
+            cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
                 this.branch_created(branch.clone(), cx)
-            }));
-        self.observations.push(cx.subscribe(
-            &view,
-            move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
-                let tab = event.0.clone();
-                // The card's pane takes focus, so its review opens beside it.
-                this.pending_review = Some((id, tab));
-                cx.notify();
-            },
-        ));
-        self.observations
+            }),
+        );
+        self.session_observations
+            .entry(id)
+            .or_default()
+            .push(cx.subscribe(
+                &view,
+                move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
+                    let tab = event.0.clone();
+                    // The card's pane takes focus, so its review opens beside it.
+                    this.pending_review = Some((id, tab));
+                    cx.notify();
+                },
+            ));
+        self.session_observations
+            .entry(id)
+            .or_default()
             .push(cx.observe(&view, move |this, _, cx| {
                 this.settings_stale = true;
                 if this
@@ -2164,13 +2214,27 @@ impl Shell {
         &self,
         cx: &App,
     ) -> native_code_core::capabilities::EffectiveCapabilities {
+        let generation = native_code_core::capabilities::generation();
         if self.bot_active(cx)
             && let Some(bots) = self.bots.as_ref()
         {
             let manager = bots.read(cx);
             if let Some(bot) = manager.current() {
+                let key = CapabilityCacheKey::Bot {
+                    generation,
+                    id: bot.id.clone(),
+                    overrides: bot.capabilities,
+                    session: bot.session_id,
+                };
+                if let Some((cached, capabilities)) = self.capability_cache.borrow().as_ref()
+                    && cached == &key
+                {
+                    return *capabilities;
+                }
                 if let Ok(store) = locked(&self.store) {
-                    return store.resolve_bot_capabilities(bot);
+                    let capabilities = store.resolve_bot_capabilities(bot);
+                    *self.capability_cache.borrow_mut() = Some((key, capabilities));
+                    return capabilities;
                 }
                 return native_code_core::capabilities::resolve(
                     native_code_core::capabilities::global(),
@@ -2186,8 +2250,20 @@ impl Shell {
                 .bots
                 .as_ref()
                 .and_then(|bots| bots.read(cx).roster.owner_of_session(id).cloned());
+            let key = CapabilityCacheKey::Thread {
+                generation,
+                id,
+                owner: owner.as_ref().map(|bot| (bot.id.clone(), bot.capabilities)),
+            };
+            if let Some((cached, capabilities)) = self.capability_cache.borrow().as_ref()
+                && cached == &key
+            {
+                return *capabilities;
+            }
             if let Ok(store) = locked(&self.store) {
-                return store.resolve_session_capabilities(id, owner.as_ref());
+                let capabilities = store.resolve_session_capabilities(id, owner.as_ref());
+                *self.capability_cache.borrow_mut() = Some((key, capabilities));
+                return capabilities;
             }
         }
         native_code_core::capabilities::resolve(
@@ -5249,6 +5325,36 @@ impl Shell {
         let state = serde_json::to_string(&self.workspace).unwrap();
         *self.latest_state.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
         let revision = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Window moves and resizes arrive in bursts. Production coalesces them
+        // into one background write 250 ms after the last change; quitting
+        // still flushes the latest state synchronously via on_app_quit.
+        if !cfg!(test) {
+            if self.save_state_task.is_some() {
+                return;
+            }
+            let latest = self.latest_state.clone();
+            let store = self.store.clone();
+            self.save_state_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let snapshot = latest.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let work = cx.background_executor().spawn(async move {
+                    locked(&store)?.save_ui_state(&snapshot)?;
+                    Ok::<_, String>(())
+                });
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.save_state_task = None;
+                    if let Err(error) = result {
+                        log::error!("Could not save workspace: {error}");
+                        this.error = Some(format!("Could not save workspace: {error}"));
+                        cx.notify();
+                    }
+                });
+            }));
+            return;
+        }
         let generation = self.generation.clone();
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {

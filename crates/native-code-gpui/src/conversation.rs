@@ -39,7 +39,7 @@ use crate::{
         menu_popover, popover,
     },
     response_actions::{Request as ResponseRequest, Transfer},
-    runtime::{Database, locked, run_turn},
+    runtime::{Database, locked, read_store, run_turn},
     theme::*,
     transcript::TranscriptView,
 };
@@ -869,6 +869,9 @@ impl Conversation {
         let interaction_session = summary.id;
         let interaction_poll = cx.spawn(async move |this, cx| {
             loop {
+                let visible = this
+                    .update(cx, |this, cx| this.transcript.read(cx).is_visible())
+                    .unwrap_or(false);
                 let snapshot = cx
                     .background_executor()
                     .spawn(async move { interaction::pending_snapshot(interaction_session) })
@@ -881,18 +884,28 @@ impl Conversation {
                 {
                     break;
                 }
+                // Hidden chats keep catching approvals/questions, just far less
+                // often than the foreground one.
                 cx.background_executor()
-                    .timer(Duration::from_millis(450))
+                    .timer(Duration::from_millis(if visible { 450 } else { 2000 }))
                     .await;
             }
         });
         let plan_store = store.clone();
         let plan_session = summary.id;
-        let plan_changes = locked(&store)
-            .ok()
-            .map(|guard| guard.subscribe_todo_changes());
         let plan_watch = cx.spawn(async move |this, cx| {
-            let Some(changes) = plan_changes else {
+            // Register off the interface thread so a save in progress cannot
+            // hold up opening a thread.
+            let store = plan_store.clone();
+            let changes = cx
+                .background_executor()
+                .spawn(async move {
+                    locked(&store)
+                        .ok()
+                        .map(|guard| guard.subscribe_todo_changes())
+                })
+                .await;
+            let Some(changes) = changes else {
                 return;
             };
             loop {
@@ -900,7 +913,8 @@ impl Conversation {
                 let plan = cx
                     .background_executor()
                     .spawn(async move {
-                        let guard = locked(&store)?;
+                        let reader = read_store(&store);
+                        let guard = reader.lock()?;
                         native_code_core::session_plan::load(&guard, plan_session)
                     })
                     .await
@@ -1074,7 +1088,7 @@ impl Conversation {
     pub(crate) fn history_pager(&self) -> crate::transcript::HistoryPager {
         let store = self.store.clone();
         let id = self.summary.id;
-        Arc::new(move |before, all| locked(&store)?.load_before(id, before, all))
+        Arc::new(move |before, all| read_store(&store).lock()?.load_before(id, before, all))
     }
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
         if self.is_remote() {
@@ -1099,46 +1113,64 @@ impl Conversation {
             .as_ref()
             .map(|context| context.bot.capabilities);
         let work = cx.background_executor().spawn(async move {
-            let settings = locked(&store).and_then(|s| s.agent_settings(id));
-            (
-                locked(&store)
-                    .and_then(|s| {
-                        let history = s.load(id)?;
-                        let edits = if bot {
-                            Vec::new()
-                        } else {
-                            git_actions::restored_session_edits(&s, id, &history.rows)?
-                        };
-                        Ok((history, edits))
-                    })
-                    .map(|(history, edits)| {
-                        (
-                            crate::transcript::PreparedHistory::new(history.rows, bot),
-                            edits,
-                        )
-                    }),
-                settings,
-                locked(&store).and_then(|s| s.context_usage(id)),
-                locked(&store).and_then(|s| s.follow_ups(id)),
-                locked(&store).and_then(|s| s.history_before(id)),
-                native_code_core::sandbox::global()
-                    .map(|service| service.providers().iter().any(|provider| provider.has_key))
-                    .unwrap_or(false),
-                {
-                    use native_code_core::capabilities::{Capability, resolve};
-                    let thread = locked(&store)
-                        .and_then(|s| s.session_capabilities(id))
-                        .unwrap_or_default();
-                    resolve(native_code_core::capabilities::global(), thread, bot_caps)
-                        .get(Capability::Sandbox)
-                },
-                locked(&store)
-                    .and_then(|s| s.session_backdrop(id))
-                    .unwrap_or_default(),
-                locked(&store)
-                    .and_then(|s| s.chat_meta(id))
-                    .unwrap_or_default(),
-            )
+            let sandbox_offer = native_code_core::sandbox::global()
+                .map(|service| service.providers().iter().any(|provider| provider.has_key))
+                .unwrap_or(false);
+            let reader = read_store(&store);
+            match reader.lock() {
+                Ok(store) => {
+                    let settings = store.agent_settings(id);
+                    let result = store
+                        .load(id)
+                        .and_then(|history| {
+                            let edits = if bot {
+                                Vec::new()
+                            } else {
+                                git_actions::restored_session_edits(&store, id, &history.rows)?
+                            };
+                            Ok((history, edits))
+                        })
+                        .map(|(history, edits)| {
+                            (
+                                crate::transcript::PreparedHistory::new(history.rows, bot),
+                                edits,
+                            )
+                        });
+                    let context = store.context_usage(id);
+                    let follow_ups = store.follow_ups(id);
+                    let before = store.history_before(id);
+                    let sandbox_capable = {
+                        use native_code_core::capabilities::{Capability, resolve};
+                        let thread = store.session_capabilities(id).unwrap_or_default();
+                        resolve(native_code_core::capabilities::global(), thread, bot_caps)
+                            .get(Capability::Sandbox)
+                    };
+                    let backdrop = store.session_backdrop(id).unwrap_or_default();
+                    let meta = store.chat_meta(id).unwrap_or_default();
+                    (
+                        result,
+                        settings,
+                        context,
+                        follow_ups,
+                        before,
+                        sandbox_offer,
+                        sandbox_capable,
+                        backdrop,
+                        meta,
+                    )
+                }
+                Err(error) => (
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error),
+                    sandbox_offer,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                ),
+            }
         });
         cx.spawn(async move |this, cx| {
             let (
@@ -1372,18 +1404,12 @@ impl Conversation {
         if self.is_remote() {
             return None;
         }
-        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        let store = locked(&self.store).ok()?;
-        match self.settings.bot.as_ref() {
-            Some(context) => store
-                .usage_budget_block(
-                    Some((context.bot.id.as_str(), context.bot.name.as_str())),
-                    now,
-                )
-                .ok()
-                .flatten(),
-            None => store.usage_budget_block(None, now).ok().flatten(),
-        }
+        let bot = self
+            .settings
+            .bot
+            .as_ref()
+            .map(|context| context.bot.id.as_str());
+        crate::runtime::budget_block_for(&self.store, bot)
     }
     fn reject_budget(
         &mut self,
@@ -1751,7 +1777,26 @@ impl Conversation {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Ok(update) = rx.recv().await {
+            let mut pending = None;
+            loop {
+                let first = match pending.take() {
+                    Some(update) => update,
+                    None => match rx.recv().await {
+                        Ok(update) => update,
+                        Err(_) => break,
+                    },
+                };
+                // Fold everything queued for this frame into one patch; stop
+                // at any update that carries a boundary of its own.
+                let mut update = first;
+                if crate::runtime::can_coalesce(&update) {
+                    while let Ok(next) = rx.try_recv() {
+                        if let Err(next) = crate::runtime::coalesce_into(&mut update, next) {
+                            pending = Some(next);
+                            break;
+                        }
+                    }
+                }
                 gpui::frame_stats::count("stream:update");
                 let finished = update.finished;
                 if this
@@ -3751,7 +3796,8 @@ impl Conversation {
     /// Re-reads the thread's effective cloud sandbox capability after a change.
     fn refresh_sandbox_capable(&mut self) {
         use native_code_core::capabilities::{Capability, resolve};
-        let thread = crate::runtime::locked(&self.store)
+        let thread = crate::runtime::read_store(&self.store)
+            .lock()
             .and_then(|store| store.session_capabilities(self.summary.id))
             .unwrap_or_default();
         let bot = self
@@ -3827,7 +3873,8 @@ impl Conversation {
     fn capability_menu_items(&self) -> Vec<MenuItem> {
         use native_code_core::capabilities::{Capability, resolve};
         let global = native_code_core::capabilities::global();
-        let thread = crate::runtime::locked(&self.store)
+        let thread = crate::runtime::read_store(&self.store)
+            .lock()
             .and_then(|store| store.session_capabilities(self.summary.id))
             .unwrap_or_default();
         let bot = self

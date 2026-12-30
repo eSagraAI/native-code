@@ -51,7 +51,9 @@ pub(crate) struct SearchView {
     original_header: Option<f32>,
     /// Floating command panel; otherwise the original full page.
     panel: bool,
-    files: Vec<native_code_core::files::ProjectFile>,
+    files: Arc<Vec<native_code_core::files::ProjectFile>>,
+    /// Files matching the current query, ranked off the interface thread.
+    file_hits: Vec<Hit>,
     scope: Scope,
     query: String,
     hits: Vec<Hit>,
@@ -113,8 +115,11 @@ impl SearchView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(files) = result {
-                    this.files = files;
-                    this.rank(cx);
+                    this.files = Arc::new(files);
+                    this.refresh_files(cx);
+                    if this.query.is_empty() {
+                        this.rank(cx);
+                    }
                 }
             });
         })
@@ -131,7 +136,8 @@ impl SearchView {
             classic: sources.classic,
             original_header: None,
             panel: sources.panel,
-            files: vec![],
+            files: Arc::new(Vec::new()),
+            file_hits: vec![],
             scope: Scope::All,
             query: String::new(),
             hits: vec![],
@@ -246,6 +252,40 @@ impl SearchView {
             });
         }));
     }
+    /// Scores the project's files for the current query on a worker thread.
+    /// Titles, projects and already-known results stay immediate.
+    fn refresh_files(&mut self, cx: &mut Context<Self>) {
+        self.file_hits.clear();
+        if self.query.is_empty() || !self.scope.files() || self.files.is_empty() {
+            return;
+        }
+        let files = self.files.clone();
+        let scored_query = self.query.clone();
+        let query = self.query.clone();
+        let recent = self.recent.clone();
+        let cancel = self.cancel.clone();
+        let check = cancel.clone();
+        let work = cx.background_executor().spawn(async move {
+            if cancel.load(Ordering::Acquire) {
+                return Vec::new();
+            }
+            search::filenames(&files, &scored_query, &recent)
+        });
+        cx.spawn(async move |this, cx| {
+            let hits = work.await;
+            if check.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.query != query {
+                    return;
+                }
+                this.file_hits = hits;
+                this.rank(cx);
+            });
+        })
+        .detach();
+    }
     fn rank(&mut self, cx: &mut Context<Self>) {
         self.hits = if self.query.is_empty() {
             if self.panel {
@@ -259,7 +299,7 @@ impl SearchView {
                     .into_iter()
                     .chain(self.local.clone())
                     .chain(self.remote.clone())
-                    .chain(search::filenames(&self.files, &self.query, &self.recent))
+                    .chain(self.file_hits.iter().cloned())
                     .chain(self.content.clone())
                     .chain(search::projects(&self.projects, &self.query)),
                 self.scope,
@@ -283,6 +323,7 @@ impl SearchView {
         self.truncated = (false, false);
         self.sessions_loading = !self.query.is_empty() && self.scope.sessions();
         self.files_loading = !self.query.is_empty() && self.scope.files();
+        self.refresh_files(cx);
         self.rank(cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         if self.query.is_empty() {

@@ -34,7 +34,7 @@ pub(super) type CommitFiles = HashMap<String, Option<Arc<Vec<CommitFile>>>>;
 fn runs(rows: &[Row]) -> Vec<(String, String, bool)> {
     rows.iter()
         .filter(|row| row.role == "tool")
-        .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
+        .filter_map(|row| super::parse_tool(&row.text))
         .filter_map(|tool| {
             let shown = tool.presentation();
             if shown.action != "Run" && shown.command.is_none() {
@@ -42,6 +42,33 @@ fn runs(rows: &[Row]) -> Vec<(String, String, bool)> {
             }
             let command = shown.command.unwrap_or(shown.target);
             Some((command, tool.output, tool.state == ToolState::Completed))
+        })
+        .collect()
+}
+
+/// The shell commands of a turn's cached tool calls, without parsing rows.
+fn runs_with_facts(
+    facts: &[Option<Arc<super::ToolFacts>>],
+    start: usize,
+    end: usize,
+) -> Vec<(String, String, bool)> {
+    facts
+        .get(start..end.min(facts.len()))
+        .unwrap_or(&[])
+        .iter()
+        .flatten()
+        .filter_map(|facts| {
+            let tool = &facts.call;
+            let shown = tool.presentation();
+            if shown.action != "Run" && shown.command.is_none() {
+                return None;
+            }
+            let command = shown.command.unwrap_or(shown.target);
+            Some((
+                command,
+                tool.output.clone(),
+                tool.state == ToolState::Completed,
+            ))
         })
         .collect()
 }
@@ -133,7 +160,7 @@ impl TranscriptView {
             .map(|row| row.text.as_str())
             .collect();
         let action = GitAction::from_message(&prompt)?;
-        let runs = runs(&self.source[turn..turn_end]);
+        let runs = runs_with_facts(&self.facts, turn, turn_end);
         if self.streaming && turn_end == self.source.len() {
             let step = runs
                 .last()

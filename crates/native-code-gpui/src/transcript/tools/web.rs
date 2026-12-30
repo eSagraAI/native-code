@@ -99,13 +99,13 @@ struct RequestInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WebSearchItem {
     pub at: usize,
-    pub call: ToolCall,
+    pub call: std::sync::Arc<ToolCall>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct WebSearchEntry {
     at: usize,
-    call: ToolCall,
+    call: std::sync::Arc<ToolCall>,
     repeat: usize,
     query: String,
     key: String,
@@ -1063,7 +1063,7 @@ fn pill_button(
 }
 
 pub(crate) struct WebCard {
-    call: ToolCall,
+    call: std::sync::Arc<ToolCall>,
     start: usize,
     started_at: Instant,
     finished_elapsed: Option<Duration>,
@@ -1073,12 +1073,16 @@ pub(crate) struct WebCard {
 }
 
 impl WebCard {
-    pub(crate) fn new(call: ToolCall, start: usize, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        call: std::sync::Arc<ToolCall>,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::with_mode(call, start, false, 1, cx)
     }
 
     pub(crate) fn new_embedded(
-        call: ToolCall,
+        call: std::sync::Arc<ToolCall>,
         start: usize,
         repeat: usize,
         cx: &mut Context<Self>,
@@ -1087,7 +1091,7 @@ impl WebCard {
     }
 
     fn with_mode(
-        call: ToolCall,
+        call: std::sync::Arc<ToolCall>,
         start: usize,
         embedded: bool,
         repeat: usize,
@@ -1115,8 +1119,8 @@ impl WebCard {
         cx.notify();
     }
 
-    pub(crate) fn set_call(&mut self, call: ToolCall, cx: &mut Context<Self>) {
-        if self.call == call {
+    pub(crate) fn set_call(&mut self, call: std::sync::Arc<ToolCall>, cx: &mut Context<Self>) {
+        if std::sync::Arc::ptr_eq(&self.call, &call) || self.call == call {
             return;
         }
         if self.call.id != call.id {
@@ -2757,7 +2761,7 @@ fn group_chip(text: impl Into<SharedString>, selector: String) -> AnyElement {
 impl TranscriptView {
     pub(super) fn web_tool_card(
         &mut self,
-        tool: ToolCall,
+        tool: std::sync::Arc<ToolCall>,
         start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3732,20 +3736,30 @@ mod tests {
         let items = vec![
             WebSearchItem {
                 at: 1,
-                call: search_call_for(
+                call: std::sync::Arc::new(search_call_for(
                     "q1",
                     " rust  async ",
                     ToolState::Completed,
                     &search_output(5),
-                ),
+                )),
             },
             WebSearchItem {
                 at: 2,
-                call: search_call_for("q2", "rust async", ToolState::Completed, &search_output(5)),
+                call: std::sync::Arc::new(search_call_for(
+                    "q2",
+                    "rust async",
+                    ToolState::Completed,
+                    &search_output(5),
+                )),
             },
             WebSearchItem {
                 at: 3,
-                call: search_call_for("q3", "rust gui", ToolState::Completed, &search_output(3)),
+                call: std::sync::Arc::new(search_call_for(
+                    "q3",
+                    "rust gui",
+                    ToolState::Completed,
+                    &search_output(3),
+                )),
             },
         ];
         let summary = WebSearchSummary::from_items(&items);

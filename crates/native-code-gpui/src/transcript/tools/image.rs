@@ -225,7 +225,7 @@ impl Render for GeneratedPhoto {
 }
 
 pub(crate) struct GeneratedImageCard {
-    call: ToolCall,
+    call: std::sync::Arc<ToolCall>,
     start: usize,
     photos: HashMap<String, Entity<GeneratedPhoto>>,
     feedback: Option<(String, bool)>,
@@ -235,7 +235,11 @@ pub(crate) struct GeneratedImageCard {
 }
 
 impl GeneratedImageCard {
-    pub(crate) fn new(call: ToolCall, start: usize, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        call: std::sync::Arc<ToolCall>,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             call,
             start,
@@ -249,8 +253,8 @@ impl GeneratedImageCard {
         this
     }
 
-    pub(crate) fn set_call(&mut self, call: ToolCall, cx: &mut Context<Self>) {
-        if self.call == call {
+    pub(crate) fn set_call(&mut self, call: std::sync::Arc<ToolCall>, cx: &mut Context<Self>) {
+        if std::sync::Arc::ptr_eq(&self.call, &call) || self.call == call {
             return;
         }
         if self.call.id != call.id {
@@ -846,7 +850,7 @@ impl Render for GeneratedImageCard {
 impl TranscriptView {
     pub(super) fn image_tool_card(
         &mut self,
-        tool: ToolCall,
+        tool: std::sync::Arc<ToolCall>,
         start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {

@@ -416,7 +416,7 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                     web_group: other_web_group,
                 },
             ) => {
-                call == other_call
+                (Arc::ptr_eq(call, other_call) || call == other_call)
                     && group == other_group
                     && tail == other_tail
                     && live == other_live

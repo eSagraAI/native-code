@@ -34,7 +34,8 @@ pub(crate) fn install(store: Database, cx: &mut App) {
     if get(cx).is_some() {
         return;
     }
-    let (root, book) = locked(&store)
+    let (root, book) = crate::runtime::read_store(&store)
+        .lock()
         .map(|s| {
             (
                 s.data_dir().map(Path::to_path_buf),

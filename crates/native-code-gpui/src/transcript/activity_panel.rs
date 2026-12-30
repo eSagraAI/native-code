@@ -6,7 +6,7 @@
 use super::TranscriptView;
 use crate::theme::*;
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
-use native_code_core::tool::{ImageStep, ToolCall, ToolState};
+use native_code_core::tool::{ToolCall, ToolState};
 use native_code_core::transcript::Row;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -48,30 +48,10 @@ struct ActivityStats {
     cancelled: usize,
 }
 
-fn newest_running(rows: &[Row]) -> Option<ToolCall> {
-    let start = rows
-        .iter()
-        .rposition(|row| row.first && row.role == "tool")?;
-    let text: String = std::iter::once(&rows[start])
-        .chain(rows[start + 1..].iter().take_while(|row| !row.first))
-        .map(|row| row.text.as_str())
-        .collect();
-    serde_json::from_str::<ToolCall>(&text)
-        .ok()
-        .filter(|call| call.state == ToolState::Running)
-}
-
-/// The connected app the newest tool is waiting on.
-fn running_app(rows: &[Row]) -> Option<String> {
-    let call = newest_running(rows)?;
-    call.connector().map(|connector| connector.app_name)
-}
-
 /// What the newest running tool works on, when that reads as words: the file
 /// it touches or the command's own description, never the raw command.
-fn running_detail(rows: &[Row]) -> Option<String> {
-    let call = newest_running(rows)?;
-    let shown = call.presentation();
+fn running_detail_of(facts: &super::ToolFacts) -> Option<String> {
+    let shown = facts.call.presentation();
     let detail = match shown.action.as_str() {
         "Read" | "Edit" | "Write" => shown.target.rsplit(['/', '\\']).next()?.to_owned(),
         "Run" => shown.description?,
@@ -82,6 +62,66 @@ fn running_detail(rows: &[Row]) -> Option<String> {
 }
 
 impl ActivityStats {
+    /// Stats over a turn's source range, reading cached tool facts instead of
+    /// parsing rows again.
+    fn from_transcript(
+        source: &[Row],
+        facts: &[Option<std::sync::Arc<super::ToolFacts>>],
+        start: usize,
+        end: usize,
+        live: bool,
+    ) -> (Self, ActivityStatus) {
+        let mut stats = Self::default();
+        let end = end.min(source.len());
+        let mut at = start.min(end);
+        while at < end {
+            let mut next = at + 1;
+            while next < end && !source[next].first {
+                next += 1;
+            }
+            let row = &source[at];
+            let card = super::phases::job(row);
+            let active = matches!(row.role.as_str(), "tool" | "reasoning") || card.is_some();
+            let image = row.role == "tool"
+                && facts
+                    .get(at)
+                    .and_then(|facts| facts.as_deref())
+                    .is_some_and(super::ToolFacts::is_image_card);
+            if active && !image {
+                stats.steps += 1;
+                if let Some(card) = card {
+                    match card.as_call().state {
+                        ToolState::Failed => stats.failed += 1,
+                        ToolState::Cancelled => stats.cancelled += 1,
+                        ToolState::Running | ToolState::Completed => stats.completed += 1,
+                    }
+                } else if row.role == "tool" {
+                    match facts.get(at).and_then(|facts| facts.as_deref()) {
+                        Some(facts) => match facts.call.state {
+                            ToolState::Running => stats.running += 1,
+                            ToolState::Completed => stats.completed += 1,
+                            ToolState::Failed => stats.failed += 1,
+                            ToolState::Cancelled => stats.cancelled += 1,
+                        },
+                        None => stats.completed += 1,
+                    }
+                }
+            }
+            at = next;
+        }
+        let status = if stats.running > 0 || live {
+            ActivityStatus::Running
+        } else if stats.failed > 0 {
+            ActivityStatus::Failed
+        } else if stats.cancelled > 0 {
+            ActivityStatus::Cancelled
+        } else {
+            ActivityStatus::Completed
+        };
+        (stats, status)
+    }
+
+    #[cfg(test)]
     fn from_rows(rows: &[Row], live: bool) -> (Self, ActivityStatus) {
         let mut stats = Self::default();
         let mut at = 0;
@@ -101,7 +141,7 @@ impl ActivityStats {
                 }
             } else if rows[at].role == "tool" {
                 let text: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
-                if let Ok(call) = serde_json::from_str::<ToolCall>(&text) {
+                if let Some(call) = super::parse_tool(&text) {
                     match call.state {
                         ToolState::Running => stats.running += 1,
                         ToolState::Completed => stats.completed += 1,
@@ -184,33 +224,56 @@ impl TranscriptView {
         self.show_activity
     }
 
+    /// The end of the source range an activity view reads for `turn`.
+    pub(super) fn activity_end(&self, turn: usize) -> usize {
+        if turn >= self.source.len() {
+            return turn;
+        }
+        if self.bot {
+            self.bot_group_end(turn)
+        } else {
+            (turn..self.source.len())
+                .find(|&at| self.source[at].is_prompt())
+                .unwrap_or(self.source.len())
+        }
+    }
+
+    /// The newest running tool call of `turn` from cached facts.
+    fn newest_running_fact(
+        &self,
+        turn: usize,
+        end: usize,
+    ) -> Option<std::sync::Arc<super::ToolFacts>> {
+        (turn..end.min(self.source.len()))
+            .rev()
+            .find(|&at| self.source[at].first && self.source[at].role == "tool")
+            .and_then(|at| self.facts.get(at).and_then(Clone::clone))
+            .filter(|facts| facts.call.state == ToolState::Running)
+    }
+
     /// The source rows (tool calls, reasoning and background jobs) that make
     /// up `turn`.
     pub(super) fn activity_rows_for(&self, turn: usize) -> Vec<Row> {
         if turn >= self.source.len() {
             return Vec::new();
         }
-        let end = if self.bot {
-            self.bot_group_end(turn)
-        } else {
-            (turn..self.source.len())
-                .find(|&at| self.source[at].is_prompt())
-                .unwrap_or(self.source.len())
-        };
+        let end = self.activity_end(turn);
         self.source[turn..end]
             .iter()
-            .filter(|row| {
+            .enumerate()
+            .filter(|(_, row)| {
                 matches!(row.role.as_str(), "tool" | "reasoning")
                     || super::phases::job(row).is_some()
             })
-            .filter(|row| {
+            .filter(|(offset, row)| {
                 row.role != "tool"
-                    || !serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
-                        .and_then(|call| call.image_step())
-                        .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
+                    || !self
+                        .facts
+                        .get(turn + offset)
+                        .and_then(|facts| facts.as_deref())
+                        .is_some_and(super::ToolFacts::is_image_card)
             })
-            .cloned()
+            .map(|(_, row)| row.clone())
             .collect()
     }
 
@@ -235,9 +298,11 @@ impl TranscriptView {
                     .any(|row| row.role == "visual")
                 {
                     self.source.truncate(rows.len());
+                    self.facts.truncate(rows.len());
                     self.latest_visuals = super::visuals::latest_publications(&self.source);
                 } else {
                     self.source.truncate(rows.len());
+                    self.facts.truncate(rows.len());
                 }
                 self.source_bytes = self
                     .source
@@ -325,15 +390,8 @@ impl TranscriptView {
 
     /// Steps, memory saves/forgets and elapsed time for the turn's meta line.
     pub(super) fn bot_turn_meta(&self, turn: usize, live: bool) -> BotTurnMeta {
-        let rows = self.activity_rows_for(turn);
-        let (stats, _) = ActivityStats::from_rows(&rows, live);
-        let end = if self.bot {
-            self.bot_group_end(turn)
-        } else {
-            (turn..self.source.len())
-                .find(|&at| self.source[at].is_prompt())
-                .unwrap_or(self.source.len())
-        };
+        let end = self.activity_end(turn);
+        let (stats, _) = ActivityStats::from_transcript(&self.source, &self.facts, turn, end, live);
         let mut memory_saved = 0;
         let mut memory_forgotten = 0;
         let mut at = turn;
@@ -342,19 +400,14 @@ impl TranscriptView {
             while next < end && !self.source[next].first {
                 next += 1;
             }
-            if self.source[at].role == "tool" {
-                let text: String = self.source[at..next]
-                    .iter()
-                    .map(|row| row.text.as_str())
-                    .collect();
-                if let Ok(call) = serde_json::from_str::<ToolCall>(&text)
-                    && let Some(saved) = memory_event(&call)
-                {
-                    if saved {
-                        memory_saved += 1;
-                    } else {
-                        memory_forgotten += 1;
-                    }
+            if self.source[at].role == "tool"
+                && let Some(facts) = self.facts.get(at).and_then(|facts| facts.as_deref())
+                && let Some(saved) = memory_event(&facts.call)
+            {
+                if saved {
+                    memory_saved += 1;
+                } else {
+                    memory_forgotten += 1;
                 }
             }
             at = next;
@@ -392,11 +445,18 @@ impl TranscriptView {
         let Some((_, label)) = self.bot_activity().filter(|(group, _)| *group == turn) else {
             return div().into_any_element();
         };
-        let rows = self.activity_rows_for(turn);
+        let end = self.activity_end(turn);
+        let newest = self.newest_running_fact(turn, end);
         // The app's own row, right above, already says what it is doing.
-        let label = running_app(&rows).map_or(label, |app| format!("Waiting for {app}…"));
-        let (stats, _) = ActivityStats::from_rows(&rows, true);
-        let detail = running_detail(&rows).filter(|detail| !label.contains(detail.as_str()));
+        let label = newest
+            .as_ref()
+            .and_then(|facts| facts.connector.as_ref())
+            .map_or(label, |app| format!("Waiting for {}…", app.app_name));
+        let (stats, _) = ActivityStats::from_transcript(&self.source, &self.facts, turn, end, true);
+        let detail = newest
+            .as_deref()
+            .and_then(running_detail_of)
+            .filter(|detail| !label.contains(detail.as_str()));
         let duration = self
             .turn_duration(turn, true)
             .filter(|duration| duration.as_millis() > 0)
@@ -512,7 +572,9 @@ impl TranscriptView {
         } else if view.read(cx).streaming {
             view.update(cx, |view, cx| view.streaming(false, cx));
         }
-        let (stats, status) = ActivityStats::from_rows(&rows, live);
+        let end = self.activity_end(turn);
+        let (stats, status) =
+            ActivityStats::from_transcript(&self.source, &self.facts, turn, end, live);
         let duration = self.turn_duration(turn, live);
         let reduced = cx.reduce_motion();
         let steps_label = stats.steps_label();

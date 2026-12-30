@@ -42,7 +42,34 @@ pub(crate) fn watch(roots: &[PathBuf]) -> Option<(Watch, async_channel::Receiver
     .ok()?;
     let mut watching = false;
     for root in roots {
-        if root.exists() && watcher.watch(root, RecursiveMode::Recursive).is_ok() {
+        if !root.exists() {
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // inotify watches every directory; register only folders whose
+            // events matter so ignored trees never exhaust the watch limit.
+            let mut pending = vec![root.clone()];
+            while let Some(dir) = pending.pop() {
+                if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+                    continue;
+                }
+                watching = true;
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        let child = entry.path();
+                        if relevant(&child) {
+                            pending.push(child);
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
             watching = true;
         }
     }

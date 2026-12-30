@@ -322,6 +322,19 @@ pub fn resolve(
 static GLOBAL: LazyLock<RwLock<GlobalCapabilities>> =
     LazyLock::new(|| RwLock::new(GlobalCapabilities::default()));
 
+/// Bumped whenever a global, thread or Bot capability override changes so
+/// UI caches can reuse resolved capabilities without taking the store lock.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Invalidates in-memory capability snapshots after an override was saved.
+pub fn invalidate() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn global_slot() -> &'static RwLock<GlobalCapabilities> {
     &GLOBAL
 }
@@ -332,6 +345,7 @@ pub fn set_global(capabilities: GlobalCapabilities) {
     if let Ok(mut slot) = global_slot().write() {
         *slot = capabilities;
     }
+    invalidate();
 }
 
 pub fn global() -> GlobalCapabilities {
@@ -378,7 +392,9 @@ impl Store {
     ) -> Result<(), String> {
         let key = format!("session-capabilities:{session}");
         let text = serde_json::to_string(capabilities).map_err(|e| e.to_string())?;
-        self.save_setting(&key, &text)
+        self.save_setting(&key, &text)?;
+        invalidate();
+        Ok(())
     }
 
     /// Effective capabilities for a thread. Bot overrides come from the

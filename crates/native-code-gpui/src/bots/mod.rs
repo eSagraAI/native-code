@@ -114,6 +114,9 @@ pub(crate) struct Bots {
     pub(crate) roster: Roster,
     pub(crate) budget_overview: BudgetOverview,
     pub(crate) budget_error: Option<String>,
+    /// Usage-ledger epoch last read or requested, to refresh budgets after a
+    /// turn records its spend.
+    pub(crate) budget_spend_epoch: u64,
     pub(crate) active: Option<String>,
     chats: HashMap<String, Entity<Conversation>>,
     browser_service: native_code_core::browser::BrowserService,
@@ -491,6 +494,7 @@ impl Bots {
                 db.usage_budget_overview(&budget_bots, now).ok()
             })
             .unwrap_or_default();
+        crate::runtime::publish_budget_overview(&store, &budget_overview);
         let session_filters = locked(&store)
             .ok()
             .and_then(|s| s.setting("bot-session-filters").ok().flatten())
@@ -512,6 +516,7 @@ impl Bots {
             roster,
             budget_overview,
             budget_error: None,
+            budget_spend_epoch: crate::runtime::usage_epoch(),
             active: None,
             chats: HashMap::new(),
             browser_service,
@@ -1172,6 +1177,7 @@ impl Bots {
         cx.notify();
     }
     fn save(&mut self, cx: &mut Context<Self>) {
+        native_code_core::capabilities::invalidate();
         let roster = self.roster.clone();
         let store = self.store.clone();
         let queued = roster

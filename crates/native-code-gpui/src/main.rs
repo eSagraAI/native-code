@@ -573,6 +573,8 @@ fn main() {
     }
     let sidebar_metadata = db.session_sidebar_metadata(&projects);
     let db = Arc::new(Mutex::new(db));
+    // Open the dedicated read connection before any save can hold the writer.
+    let _ = crate::runtime::read_store(&db);
     log::info!(
         target: "native_code_gpui::app_log",
         "Workspace ready with {} saved sessions; log file {}",

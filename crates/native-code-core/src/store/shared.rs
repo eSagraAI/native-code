@@ -22,6 +22,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 pub(super) struct Shared {
@@ -29,7 +30,14 @@ pub(super) struct Shared {
     ids: RefCell<HashMap<i64, String>>,
     extras: RefCell<BTreeMap<String, String>>,
     extras_db: Option<Connection>,
-    snapshots: RefCell<HashMap<i64, HistoryRevision>>,
+    snapshots: Arc<Mutex<HashMap<i64, HistoryRevision>>>,
+    /// Decoded blocks of the last load or write of a session, with the
+    /// connection's `PRAGMA data_version` they were read at. Same-connection
+    /// saves reuse them; another connection's commit invalidates them.
+    blocks_cache: RefCell<HashMap<i64, (Vec<Value>, i64)>>,
+    /// Process-local write generation per session, so prepared writes notice
+    /// same-connection commits made after they were prepared.
+    write_generations: RefCell<HashMap<i64, u64>>,
     /// The first block sequence of each indexed Bot's row numbering.
     windows: RefCell<HashMap<i64, i64>>,
     queues: RefCell<HashMap<i64, String>>,
@@ -116,6 +124,21 @@ impl HistoryRevision {
 /// every overflow page of the conversation; this index answers from its own
 /// small pages instead.
 const METADATA_INDEX: &str = "sessions_metadata_idx";
+
+/// A blob write merged and encoded away from the writer lock.
+#[derive(Debug)]
+pub struct PreparedWrite {
+    id: i64,
+    original: String,
+    ticket: (i64, u64),
+    blocks_json: String,
+    has_user: bool,
+    draft: bool,
+    updated_at: Option<u64>,
+    queued_json: Option<String>,
+    revision: HistoryRevision,
+    next: Vec<Value>,
+}
 
 /// `id` first, so lookups by session can seek; the rest in table order.
 fn metadata_columns(conn: &Connection) -> Result<Vec<String>, String> {
@@ -610,29 +633,30 @@ impl Store {
     /// Open the same sessions, notes and reminders as the desktop app. Only a
     /// brand-new file gets a schema; existing schema/data is not migrated.
     pub fn open_desktop(path: &Path) -> Result<Self, String> {
-        Self::open_shared(path, false, None)
+        Self::open_shared(path, false, None, None)
     }
     pub fn read_desktop(path: &Path) -> Result<Self, String> {
-        Self::open_shared(path, true, None)
+        Self::open_shared(path, true, None, None)
     }
     #[cfg(test)]
     pub(crate) fn read_desktop_with_preferences_for_test(
         path: &Path,
         preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
     ) -> Result<Self, String> {
-        Self::open_shared(path, true, Some(preferences))
+        Self::open_shared(path, true, Some(preferences), None)
     }
     #[cfg(test)]
     pub(crate) fn open_desktop_with_preferences_for_test(
         path: &Path,
         preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
     ) -> Result<Self, String> {
-        Self::open_shared(path, false, Some(preferences))
+        Self::open_shared(path, false, Some(preferences), None)
     }
     fn open_shared(
         path: &Path,
         read_only: bool,
         preferences: Option<std::sync::Arc<crate::desktop_preferences::DesktopPreferences>>,
+        snapshots: Option<Arc<Mutex<HashMap<i64, HistoryRevision>>>>,
     ) -> Result<Self, String> {
         let memory = path == Path::new(":memory:");
         let exists = !memory && path.exists();
@@ -649,6 +673,14 @@ impl Store {
         let conn = sql(Connection::open_with_flags(path, flags))?;
         sql(conn.busy_timeout(std::time::Duration::from_secs(5)))?;
         sql(conn.execute_batch("PRAGMA foreign_keys=ON;"))?;
+        if !read_only {
+            // WAL plus NORMAL is durable across app crashes (a power cut can
+            // lose only the newest commit); a larger page cache keeps the
+            // shared conversation column warm between saves.
+            let _ = conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;",
+            );
+        }
         if !exists && !read_only {
             sql(conn.execute_batch("PRAGMA journal_mode=WAL;"))?;
             let tx = sql(conn.unchecked_transaction())?;
@@ -704,7 +736,9 @@ impl Store {
                 ids: RefCell::new(HashMap::new()),
                 extras: RefCell::new(extras),
                 extras_db,
-                snapshots: RefCell::new(HashMap::new()),
+                snapshots: snapshots.unwrap_or_else(|| Arc::new(Mutex::new(HashMap::new()))),
+                blocks_cache: RefCell::new(HashMap::new()),
+                write_generations: RefCell::new(HashMap::new()),
                 windows: RefCell::new(HashMap::new()),
                 queues: RefCell::new(HashMap::new()),
                 account_source: RefCell::new(None),
@@ -763,9 +797,9 @@ impl Store {
             self.shared
                 .as_ref()
                 .map(|shared| shared.preferences.clone()),
+            self.shared.as_ref().map(|shared| shared.snapshots.clone()),
         )
     }
-
     /// Resolve only a persisted identity; unlike CLI handle parsing this never
     /// treats a stale numeric-looking desktop ID as an existing session.
     pub fn resolve_existing_session_id(&self, id: &str) -> Option<i64> {
@@ -1080,6 +1114,58 @@ impl Store {
             true,
         ))
     }
+    pub(super) fn shared_session_snippets(
+        &self,
+        wanted: &[(i64, u64)],
+    ) -> Result<HashMap<i64, String>, String> {
+        let mut found = HashMap::new();
+        let shared = self.shared.as_ref().unwrap();
+        let extras = shared.extras.borrow();
+        for &(id, updated_at) in wanted {
+            let key = format!("session-snippet:{id}");
+            let Some(raw) = extras.get(&key) else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                if value["updated_at"].as_u64() == Some(updated_at) {
+                    if let Some(text) = value["text"].as_str() {
+                        found.insert(id, text.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+    pub(super) fn shared_session_account_id(&self, id: i64) -> Result<Option<String>, String> {
+        let field = self.shared_field("provider_account_id", "NULL");
+        let account: Option<Option<String>> = sql(self
+            .conn
+            .query_row(
+                &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
+                [self.persisted_session_id(id)?],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional())?;
+        Ok(account.map(|account| account.unwrap_or_else(|| crate::accounts::DEFAULT.into())))
+    }
+    /// Updates one turn receipt in the sidecar settings without decoding or
+    /// rewriting the conversation blocks.
+    pub(super) fn shared_save_turn_info(
+        &self,
+        id: i64,
+        turn: usize,
+        info: &crate::agent::TurnInfo,
+    ) -> Result<(), String> {
+        self.shared_writable()?;
+        let key = format!("agent:{id}");
+        let mut settings: Settings = self
+            .shared_setting(&key)?
+            .map(|raw| parse(&raw))
+            .transpose()?
+            .unwrap_or_default();
+        settings.turns.insert(turn, info.clone());
+        self.shared_save_setting(&key, &encode(&settings)?)
+    }
     pub(super) fn shared_agent(&self, id: i64) -> Result<Option<Settings>, String> {
         let fields = ["harness", "model", "model_settings", "runtime_mode"]
             .into_iter()
@@ -1303,7 +1389,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .is_some_and(|revision| !revision.matches(&blocks))
         {
@@ -1415,7 +1502,8 @@ impl Store {
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(id, HistoryRevision::of(&blocks));
         }
         Ok(())
@@ -1441,6 +1529,11 @@ impl Store {
     }
     /// The blocks whose rows this store numbers: an indexed Bot's window, or
     /// the whole history of one stored as a blob.
+    pub(super) fn shared_data_version(&self) -> Result<i64, String> {
+        sql(self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0)))
+    }
     pub(super) fn shared_blocks(&self, id: i64) -> Result<Vec<Value>, String> {
         let original = self.persisted_session_id(id)?;
         if let Some(from) = self.shared_window(id, &original)? {
@@ -1482,19 +1575,194 @@ impl Store {
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(id, HistoryRevision(digest.finalize().into()));
             return Ok(Transcript { rows });
         }
+        // Read `data_version` before the blocks: if another connection commits
+        // in between, the blocks are newer than the tag, so the next write
+        // misses the cache instead of trusting stale blocks.
+        let version = self.shared_data_version().unwrap_or(-1);
         let blocks = self.shared_blocks(id)?;
         let rows = blocks::project(&blocks)?;
-        self.shared
-            .as_ref()
-            .unwrap()
+        let shared = self.shared.as_ref().unwrap();
+        shared
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&blocks));
+        if self
+            .shared_window(id, &self.persisted_session_id(id)?)?
+            .is_none()
+        {
+            shared
+                .blocks_cache
+                .borrow_mut()
+                .insert(id, (blocks, version));
+        } else {
+            shared.blocks_cache.borrow_mut().remove(&id);
+        }
         Ok(Transcript { rows })
+    }
+    /// A cheap ticket for a blob session's next prepared write: the writer
+    /// connection's `PRAGMA data_version` plus this process's write generation
+    /// for the session. `None` for non-shared and indexed sessions.
+    pub fn write_ticket(&self, id: i64) -> Option<(i64, u64)> {
+        let shared = self.shared.as_ref()?;
+        let original = self.persisted_session_id(id).ok()?;
+        if self.shared_window(id, &original).ok()?.is_some() {
+            return None;
+        }
+        let version = self.shared_data_version().ok()?;
+        let generation = shared
+            .write_generations
+            .borrow()
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        Some((version, generation))
+    }
+    /// Merges and encodes a blob session write away from the writer lock. The
+    /// caller commits the plan with [`Self::commit_prepared_write`]; `None`
+    /// means the session is indexed and must use the regular path.
+    pub fn prepare_shared_write(
+        &self,
+        id: i64,
+        start: usize,
+        rows: &[Row],
+        message_id: Option<&str>,
+        ticket: (i64, u64),
+    ) -> Result<Option<PreparedWrite>, String> {
+        let Some(shared) = &self.shared else {
+            return Ok(None);
+        };
+        let original = self.persisted_session_id(id)?;
+        if self.shared_window(id, &original)?.is_some() {
+            return Ok(None);
+        }
+        let current = self.shared_blocks(id)?;
+        if shared
+            .snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .is_some_and(|revision| !revision.matches(&current))
+        {
+            return Err("This conversation changed in another window. Reopen it before saving; its data was preserved.".into());
+        }
+        let had_user = current.iter().any(|block| block["role"] == "user");
+        let had_draft = current
+            .iter()
+            .any(|block| block["role"] == "user" && block["draft"] == true);
+        let mut next = blocks::merge(current, start, rows)?;
+        if let Some(message) = message_id {
+            if let Some(prompt) = next
+                .iter_mut()
+                .rev()
+                .find(|block| block["role"] == "user" && block["draft"] != true)
+            {
+                prompt["appRequestId"] = json!(message);
+            }
+            next.retain(|block| !(block["draft"] == true && block["id"].as_str() == Some(message)));
+        }
+        let has_user = had_user || next.iter().any(|block| block["role"] == "user");
+        let draft = had_draft
+            || next
+                .iter()
+                .any(|block| block["role"] == "user" && block["draft"] == true);
+        let mut queued_json = None;
+        if let Some(message) = message_id {
+            let field = self.shared_field("queued_messages_json", "'[]'");
+            let raw: String = sql(self.conn.query_row(
+                &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
+                [&original],
+                |row| row.get(0),
+            ))?;
+            let mut queued: Vec<Value> = parse(&raw)?;
+            queued.retain(|item| item["id"].as_str() != Some(message));
+            queued_json = Some(encode(&queued)?);
+        }
+        let blocks_json = encode(&next)?;
+        let revision = HistoryRevision::of(&next);
+        let updated_at = (!rows.is_empty()).then(|| crate::time::now_ms());
+        Ok(Some(PreparedWrite {
+            id,
+            original,
+            ticket,
+            blocks_json,
+            has_user,
+            draft,
+            updated_at,
+            queued_json,
+            revision,
+            next,
+        }))
+    }
+    /// Commits a plan from [`Self::prepare_shared_write`]. Returns `Ok(false)`
+    /// when another commit changed the session since preparation; the caller
+    /// must prepare again instead of overwriting it.
+    pub fn commit_prepared_write(&mut self, plan: PreparedWrite) -> Result<bool, String> {
+        self.shared_writable()?;
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let shared = self.shared.as_ref().unwrap();
+        let current_generation = shared
+            .write_generations
+            .borrow()
+            .get(&plan.id)
+            .copied()
+            .unwrap_or(0);
+        if self.shared_data_version()? != plan.ticket.0 || current_generation != plan.ticket.1 {
+            return Ok(false);
+        }
+        let mut fields = Vec::with_capacity(5);
+        fields.push(("blocks_json", Value::String(plan.blocks_json)));
+        fields.push(("has_user_message", json!(plan.has_user)));
+        fields.push(("is_draft", json!(plan.draft)));
+        if let Some(at) = plan.updated_at {
+            fields.push(("updated_at", json!(at)));
+        }
+        if let Some(queued) = plan.queued_json.clone() {
+            fields.push(("queued_messages_json", Value::String(queued)));
+        }
+        let plan_id = plan.id;
+        let original = plan.original.clone();
+        let revision = plan.revision;
+        let next = plan.next;
+        let queue = plan.queued_json;
+        self.shared_patch(plan_id, &fields)?;
+        sql(tx.commit())?;
+        let shared = self.shared.as_ref().unwrap();
+        shared
+            .snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(plan_id, revision);
+        let version = self.shared_data_version().unwrap_or(-1);
+        if self.shared_window(plan_id, &original)?.is_none() {
+            shared
+                .blocks_cache
+                .borrow_mut()
+                .insert(plan_id, (next, version));
+        }
+        if let Some(queue) = queue {
+            shared.queues.borrow_mut().insert(plan_id, queue);
+        }
+        let generation = shared
+            .write_generations
+            .borrow()
+            .get(&plan_id)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        shared
+            .write_generations
+            .borrow_mut()
+            .insert(plan_id, generation);
+        Ok(true)
     }
     /// Saves the blocks, the flags derived from them and `also` in one
     /// statement: each separate update rewrites the whole conversation.
@@ -1505,6 +1773,9 @@ impl Store {
         also: &[(&str, Value)],
     ) -> Result<(), String> {
         let original = self.persisted_session_id(id)?;
+        if let Some(shared) = &self.shared {
+            shared.blocks_cache.borrow_mut().remove(&id);
+        }
         let mut fields = Vec::with_capacity(also.len() + 3);
         let (has_user, draft) = if let Some(from) = self.shared_window(id, &original)? {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
@@ -1527,7 +1798,20 @@ impl Store {
         fields.push(("has_user_message", json!(has_user)));
         fields.push(("is_draft", json!(draft)));
         fields.extend(also.iter().cloned());
-        self.shared_patch(id, &fields)
+        let result = self.shared_patch(id, &fields);
+        if result.is_ok() {
+            if let Some(shared) = &self.shared {
+                let next = shared
+                    .write_generations
+                    .borrow()
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_add(1);
+                shared.write_generations.borrow_mut().insert(id, next);
+            }
+        }
+        result
     }
     /// Replace the window's blocks, from sequence `from` on. Earlier blocks are
     /// outside every row index this store handed out, so they stay untouched.
@@ -1657,16 +1941,42 @@ impl Store {
         message_id: Option<&str>,
     ) -> Result<(), String> {
         self.shared_writable()?;
-        let tx = sql(self.conn.unchecked_transaction())?;
-        let current = self.shared_blocks(id)?;
-        if self
+        // Immediate transaction: the write lock is held from the start, so no
+        // other connection can commit between the version check and the write.
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let version = self.shared_data_version()?;
+        let cached = self
             .shared
             .as_ref()
             .unwrap()
-            .snapshots
-            .borrow()
-            .get(&id)
-            .is_some_and(|old| !old.matches(&current))
+            .blocks_cache
+            .borrow_mut()
+            .remove(&id)
+            .filter(|(_, cached_version)| *cached_version == version)
+            .map(|(blocks, _)| blocks);
+        let (current, from_cache) = match cached {
+            Some(blocks)
+                if self
+                    .shared_window(id, &self.persisted_session_id(id)?)?
+                    .is_none() =>
+            {
+                (blocks, true)
+            }
+            _ => (self.shared_blocks(id)?, false),
+        };
+        if !from_cache
+            && self
+                .shared
+                .as_ref()
+                .unwrap()
+                .snapshots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id)
+                .is_some_and(|old| !old.matches(&current))
         {
             return Err("This conversation changed in another window. Reopen it before saving; its data was preserved.".into());
         }
@@ -1709,12 +2019,21 @@ impl Store {
                 .borrow_mut()
                 .insert(id, queue);
         }
-        self.shared
-            .as_ref()
-            .unwrap()
+        let shared = self.shared.as_ref().unwrap();
+        shared
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&next));
+        if self
+            .shared_window(id, &self.persisted_session_id(id)?)?
+            .is_none()
+        {
+            // The version read at the start of the transaction still tags the
+            // cache: another connection's later commit bumps data_version and
+            // the next write misses the cache.
+            shared.blocks_cache.borrow_mut().insert(id, (next, version));
+        }
         // The source appRequestId is the durable, transactional receipt.
         Ok(())
     }
@@ -1998,7 +2317,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
         Ok(())
     }
@@ -2213,7 +2533,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .is_some_and(|old| !old.matches(&blocks))
         {
@@ -2244,7 +2565,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&blocks));
         self.shared
             .as_ref()

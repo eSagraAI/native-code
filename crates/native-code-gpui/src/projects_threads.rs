@@ -11,7 +11,7 @@ use crate::{
     popover::AnchorSlot,
     primitives::focus_ring,
     pulse,
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     theme::*,
     tokens::motion,
 };
@@ -494,15 +494,27 @@ impl ProjectsThreads {
         let task_wanted = wanted.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let db = locked(&store).ok()?;
-                let mut found = Vec::new();
-                for (id, _) in &task_wanted {
-                    let Ok(history) = db.load(*id) else {
+                let reader = read_store(&store);
+                let cached = reader
+                    .lock()
+                    .ok()
+                    .and_then(|db| db.session_snippets(&task_wanted).ok())
+                    .unwrap_or_default();
+                let mut found: Vec<(i64, String)> = cached.into_iter().collect();
+                for (id, updated) in &task_wanted {
+                    if found.iter().any(|(cached_id, _)| cached_id == id) {
+                        continue;
+                    }
+                    // Read through the dedicated connection so a long load
+                    // never waits behind a writer save.
+                    let Ok(history) = reader.lock().and_then(|db| db.load(*id)) else {
                         continue;
                     };
                     if let Some(snippet) =
                         crate::preview_text::last_assistant_text(&history.rows, 140)
                     {
+                        let _ = locked(&store)
+                            .and_then(|db| db.save_session_snippet(*id, *updated, &snippet));
                         found.push((*id, snippet));
                     }
                 }

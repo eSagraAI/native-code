@@ -540,7 +540,8 @@ impl Completion {
         let work = cx.background_executor().spawn(async move {
             let notes = store
                 .and_then(|s| {
-                    crate::runtime::locked(&s)
+                    crate::runtime::read_store(&s)
+                        .lock()
                         .ok()
                         .and_then(|s| s.list_notes().ok())
                 })

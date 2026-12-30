@@ -1,6 +1,251 @@
 use super::*;
 
 #[test]
+fn light_account_and_receipt_never_decode_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let mut settings = crate::agent::Settings {
+        revision: 11,
+        model: Some("next-model".into()),
+        ..Default::default()
+    };
+    settings.account.id = "acct-shared".into();
+    store.save_agent_settings(session.id, &settings).unwrap();
+    let expected = store
+        .agent_settings(session.id)
+        .unwrap()
+        .unwrap()
+        .account
+        .id;
+    assert_eq!(expected, "acct-shared");
+    assert_eq!(
+        store.session_account_id(session.id).unwrap().as_deref(),
+        Some("acct-shared")
+    );
+    // Even with undecodable blocks, the light queries answer and update.
+    let original = store.persisted_session_id(session.id).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET blocks_json='broken JSON' WHERE id=?1",
+            [&original],
+        )
+        .unwrap();
+    assert_eq!(
+        store.session_account_id(session.id).unwrap().as_deref(),
+        Some("acct-shared")
+    );
+    let info = crate::agent::TurnInfo {
+        provider: "codex".into(),
+        model: "Turn Model".into(),
+        provider_turn_id: Some("turn-id".into()),
+        duration_ms: 4000,
+        duration_known: true,
+        ..Default::default()
+    };
+    store.save_turn_info(session.id, 2, &info).unwrap();
+    let saved: Settings = parse(
+        &store
+            .shared_setting(&format!("agent:{}", session.id))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 11);
+    assert_eq!(saved.model.as_deref(), Some("next-model"));
+    assert_eq!(saved.account.id, "acct-shared");
+    assert_eq!(saved.turns[&2].provider_turn_id.as_deref(), Some("turn-id"));
+    assert_eq!(saved.turns[&2].duration_ms, 4000);
+    // A readable session's full settings agree with the light receipt.
+    let other = store.create("codex", "/project").unwrap();
+    let mut settings = crate::agent::Settings::default();
+    settings.account.id = "acct-other".into();
+    store.save_agent_settings(other.id, &settings).unwrap();
+    store.save_turn_info(other.id, 1, &info).unwrap();
+    let full = store.agent_settings(other.id).unwrap().unwrap();
+    assert_eq!(full.account.id, "acct-other");
+    assert_eq!(full.turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
+    // Remote receipts follow remote-agent settings first.
+    let mut remote = crate::agent::Settings::default();
+    remote.account.id = "acct-remote".into();
+    store.save_agent_settings(-7, &remote).unwrap();
+    assert_eq!(
+        store.session_account_id(-7).unwrap().as_deref(),
+        Some("acct-remote")
+    );
+    store.save_turn_info(-7, 1, &info).unwrap();
+    let saved = store.agent_settings(-7).unwrap().unwrap();
+    assert_eq!(saved.account.id, "acct-remote");
+    assert_eq!(saved.turns[&1].duration_ms, 4000);
+}
+
+#[test]
+fn prepared_blob_write_rejects_stale_tickets_and_external_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut writer = Store::open_desktop(&path).unwrap();
+    let session = writer.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("first");
+    writer.write_rows(id, 0, &transcript.rows).unwrap();
+    let _ = writer.load(id).unwrap();
+    let reader = writer.open_reader().unwrap();
+    let start = transcript.rows.len();
+    transcript.begin("assistant");
+    transcript.append("second");
+    let ticket = writer.write_ticket(id).unwrap();
+    let plan = reader
+        .prepare_shared_write(id, start, &transcript.rows[start..], None, ticket)
+        .unwrap()
+        .unwrap();
+    // Another same-connection commit after preparation invalidates the ticket.
+    writer
+        .write_rows(id, start, &transcript.rows[start..])
+        .unwrap();
+    assert!(!writer.commit_prepared_write(plan).unwrap());
+    let ticket = writer.write_ticket(id).unwrap();
+    let plan = reader
+        .prepare_shared_write(id, start, &transcript.rows[start..], None, ticket)
+        .unwrap()
+        .unwrap();
+    assert!(writer.commit_prepared_write(plan).unwrap());
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "second"));
+    // An external writer changes the blocks after load: preparation refuses.
+    let original = writer.persisted_session_id(id).unwrap();
+    writer
+        .conn
+        .execute(
+            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+            params![original, r#"[{"id":"u","role":"user","text":"External"}]"#],
+        )
+        .unwrap();
+    let ticket = writer.write_ticket(id).unwrap();
+    let error = reader
+        .prepare_shared_write(id, 0, &transcript.rows[0..1], None, ticket)
+        .unwrap_err();
+    assert!(error.contains("changed in another window"), "{error}");
+}
+
+#[test]
+fn read_connection_sees_later_writes_without_the_writer_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut writer = Store::open_desktop(&path).unwrap();
+    let session = writer.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("first");
+    writer.write_rows(id, 0, &transcript.rows).unwrap();
+    let mut reader = writer.open_reader().unwrap();
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "first"));
+    let start = transcript.rows.len();
+    transcript.begin("assistant");
+    transcript.append("second");
+    writer
+        .write_rows(id, start, &transcript.rows[start..])
+        .unwrap();
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "second"));
+    assert!(reader
+        .write_rows(id, start, &transcript.rows[start..])
+        .is_err());
+}
+
+#[test]
+fn writer_cache_reuses_blocks_until_another_connection_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut store = Store::open_desktop(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("hello");
+    transcript.begin("assistant");
+    store.write_rows(id, 0, &transcript.rows).unwrap();
+    // The second save on the same connection uses the cached blocks.
+    let at = transcript.append("world");
+    store.write_rows(id, at, &transcript.rows[at..]).unwrap();
+    assert!(store
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text.contains("world")));
+    drop(transcript);
+    // Another connection commits: the first store must notice before saving.
+    let mut other = Store::open_desktop(&path).unwrap();
+    let external = store.load(id).unwrap();
+    let len = external.rows.len();
+    let external_row = crate::transcript::Row {
+        role: "assistant".into(),
+        text: "external".into(),
+        first: true,
+        sent_at: None,
+    };
+    other.write_rows(id, len, &[external_row]).unwrap();
+    // `store` has not reloaded since `other` wrote; its cached blocks are
+    // stale by data_version and the snapshot check must reject the overwrite.
+    let stale_row = crate::transcript::Row {
+        role: "assistant".into(),
+        text: "stale".into(),
+        first: true,
+        sent_at: None,
+    };
+    let result = store.write_rows(id, len, &[stale_row]);
+    assert!(result.is_err(), "stale writer must be rejected");
+    let saved = Store::open_desktop(&path).unwrap().load(id).unwrap();
+    assert!(saved.rows.iter().any(|row| row.text == "external"));
+}
+
+#[test]
+fn snippets_are_cached_by_session_and_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..120 {
+        let session = store.create("codex", "/project").unwrap();
+        let updated = 1000 + i as u64;
+        store
+            .save_session_snippet(session.id, updated, &format!("preview {i}"))
+            .unwrap();
+        ids.push((session.id, updated));
+    }
+    let found = store.session_snippets(&ids).unwrap();
+    assert_eq!(found.len(), 120);
+    assert_eq!(found[&ids[10].0], "preview 10");
+    let mut changed = ids.clone();
+    changed[0].1 += 1;
+    let found = store.session_snippets(&changed).unwrap();
+    assert_eq!(found.len(), 119);
+    assert!(!found.contains_key(&ids[0].0));
+    // Persisted in the sidecar across reopen.
+    drop(store);
+    let reopened = Store::open_desktop(&path).unwrap();
+    assert_eq!(reopened.session_snippets(&ids).unwrap().len(), 120);
+}
+
+#[test]
 fn desktop_operator_access_restores_only_from_submitted_user_messages() {
     for (block, enabled) in [
         (
@@ -80,7 +325,7 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
         let mut loaded = store.load(id).unwrap();
         assert_eq!(loaded.rows, blocks::project(&blocks).unwrap());
         assert_eq!(
-            store.shared.as_ref().unwrap().snapshots.borrow()[&id],
+            store.shared.as_ref().unwrap().snapshots.lock().unwrap()[&id],
             HistoryRevision::of(&blocks)
         );
         let from = loaded.begin("user");
@@ -124,7 +369,8 @@ fn indexed_bot(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
         .as_ref()
         .unwrap()
         .snapshots
-        .borrow_mut()
+        .lock()
+        .unwrap()
         .clear();
     (id, original, blocks)
 }
@@ -854,7 +1100,17 @@ fn equivalent_desktop_json_can_be_saved_without_losing_rich_source_fields() {
         store.shared_blocks(id).unwrap()[0]["future"],
         json!({"x":42})
     );
-    assert_eq!(store.shared.as_ref().unwrap().snapshots.borrow().len(), 1);
+    assert_eq!(
+        store
+            .shared
+            .as_ref()
+            .unwrap()
+            .snapshots
+            .lock()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

@@ -204,7 +204,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(next));
         Ok(())
     }
