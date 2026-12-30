@@ -148,7 +148,10 @@ impl Conversation {
         if self.settings.worktree_removed || self.preparing_worktree || !self.loaded {
             return;
         }
-        match locked(&self.store).and_then(|store| store.edit_recovery_reason(self.summary.id)) {
+        match read_store(&self.store)
+            .lock()
+            .and_then(|store| store.edit_recovery_reason(self.summary.id))
+        {
             Ok(Some(reason)) => {
                 self.status = reason;
                 cx.notify();

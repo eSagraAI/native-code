@@ -869,6 +869,9 @@ impl Conversation {
         let interaction_session = summary.id;
         let interaction_poll = cx.spawn(async move |this, cx| {
             loop {
+                let visible = this
+                    .update(cx, |this, cx| this.transcript.read(cx).is_visible())
+                    .unwrap_or(false);
                 let snapshot = cx
                     .background_executor()
                     .spawn(async move { interaction::pending_snapshot(interaction_session) })
@@ -881,8 +884,10 @@ impl Conversation {
                 {
                     break;
                 }
+                // Hidden chats keep catching approvals/questions, just far less
+                // often than the foreground one.
                 cx.background_executor()
-                    .timer(Duration::from_millis(450))
+                    .timer(Duration::from_millis(if visible { 450 } else { 2000 }))
                     .await;
             }
         });
@@ -3791,7 +3796,8 @@ impl Conversation {
     /// Re-reads the thread's effective cloud sandbox capability after a change.
     fn refresh_sandbox_capable(&mut self) {
         use native_code_core::capabilities::{Capability, resolve};
-        let thread = crate::runtime::locked(&self.store)
+        let thread = crate::runtime::read_store(&self.store)
+            .lock()
             .and_then(|store| store.session_capabilities(self.summary.id))
             .unwrap_or_default();
         let bot = self
@@ -3867,7 +3873,8 @@ impl Conversation {
     fn capability_menu_items(&self) -> Vec<MenuItem> {
         use native_code_core::capabilities::{Capability, resolve};
         let global = native_code_core::capabilities::global();
-        let thread = crate::runtime::locked(&self.store)
+        let thread = crate::runtime::read_store(&self.store)
+            .lock()
             .and_then(|store| store.session_capabilities(self.summary.id))
             .unwrap_or_default();
         let bot = self

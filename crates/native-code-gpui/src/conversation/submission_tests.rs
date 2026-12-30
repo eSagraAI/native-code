@@ -411,7 +411,30 @@ fn budget_send_gate_reads_memory_while_the_store_lock_is_held(cx: &mut TestAppCo
     use native_code_core::usage_ledger::{
         BudgetPeriod, BudgetRule, BudgetTarget, Tokens, UsageRecord, local_day,
     };
-    let window = conversation(cx);
+    let dir = std::env::temp_dir().join(format!(
+        "nc-budget-lock-{}-{}",
+        std::process::id(),
+        native_code_core::time::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let mut summary = store.create("codex", "/missing/held-lock").unwrap();
+    summary.provider = "fixture".into();
+    let store = Arc::new(Mutex::new(store));
+    // Prewarm the read connection while the writer is still free.
+    let _ = crate::runtime::read_store(&store);
+    let window = cx.update(|cx| {
+        input::bind(cx);
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut view = Conversation::new(summary, store, cx);
+                view.loaded = true;
+                view
+            })
+        })
+        .unwrap()
+    });
     window
         .update(cx, |view, _, cx| {
             {
@@ -469,6 +492,7 @@ fn budget_send_gate_reads_memory_while_the_store_lock_is_held(cx: &mut TestAppCo
             holder.join().unwrap();
         })
         .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]

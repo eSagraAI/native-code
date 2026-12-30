@@ -969,6 +969,8 @@ pub(crate) struct Shell {
     viewport_width: f32,
     viewport_height: f32,
     observations: Vec<Subscription>,
+    /// Subscriptions owned by each open session, dropped when it closes.
+    session_observations: HashMap<i64, Vec<Subscription>>,
     generation: Arc<AtomicU64>,
     latest_state: Arc<Mutex<String>>,
     /// Pending debounced workspace-state save (window resize/move).
@@ -1545,6 +1547,7 @@ impl Shell {
                 resource_stops,
                 classic_search_subscription,
             ],
+            session_observations: HashMap::new(),
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
             save_state_task: None,
@@ -1847,7 +1850,9 @@ impl Shell {
                 transcript.apply_preferences(&self.workspace.preferences, cx)
             });
         });
-        self.observations
+        self.session_observations
+            .entry(id)
+            .or_default()
             .push(cx.subscribe(&view, move |this, _, _: &SessionChanged, cx| {
                 let Some(view) = this.sessions.get(&id) else {
                     return;
@@ -1875,31 +1880,41 @@ impl Shell {
                 cx.notify();
             }));
         self.watch_environment(&view, id, cx);
-        self.observations
-            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
+        self.session_observations.entry(id).or_default().push(
+            cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
-            }));
-        self.observations.push(cx.subscribe(
-            &view,
-            |this, _, event: &crate::conversation::BudgetBlocked, cx| {
-                this.error = Some(event.0.clone());
-                cx.notify();
-            },
-        ));
-        self.observations
-            .push(cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
+            }),
+        );
+        self.session_observations
+            .entry(id)
+            .or_default()
+            .push(cx.subscribe(
+                &view,
+                |this, _, event: &crate::conversation::BudgetBlocked, cx| {
+                    this.error = Some(event.0.clone());
+                    cx.notify();
+                },
+            ));
+        self.session_observations.entry(id).or_default().push(
+            cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
                 this.branch_created(branch.clone(), cx)
-            }));
-        self.observations.push(cx.subscribe(
-            &view,
-            move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
-                let tab = event.0.clone();
-                // The card's pane takes focus, so its review opens beside it.
-                this.pending_review = Some((id, tab));
-                cx.notify();
-            },
-        ));
-        self.observations
+            }),
+        );
+        self.session_observations
+            .entry(id)
+            .or_default()
+            .push(cx.subscribe(
+                &view,
+                move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
+                    let tab = event.0.clone();
+                    // The card's pane takes focus, so its review opens beside it.
+                    this.pending_review = Some((id, tab));
+                    cx.notify();
+                },
+            ));
+        self.session_observations
+            .entry(id)
+            .or_default()
             .push(cx.observe(&view, move |this, _, cx| {
                 this.settings_stale = true;
                 if this

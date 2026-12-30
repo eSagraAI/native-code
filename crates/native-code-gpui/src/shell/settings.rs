@@ -67,7 +67,11 @@ impl Shell {
             }
         }
         let data_dir = self.settings_data_dir.get().cloned().or_else(|| {
-            let dir = locked(&self.store).ok()?.data_dir()?.to_path_buf();
+            let dir = crate::runtime::read_store(&self.store)
+                .lock()
+                .ok()?
+                .data_dir()?
+                .to_path_buf();
             Some(self.settings_data_dir.get_or_init(|| dir).clone())
         });
         let bots: Vec<BotSetting> = self

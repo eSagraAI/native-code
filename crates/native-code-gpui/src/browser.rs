@@ -432,11 +432,17 @@ impl BrowserView {
                 let visible = this
                     .update(cx, |this, _| this.page_visible)
                     .unwrap_or(false);
-                let delay = if visible { 16 } else { 160 };
+                let delay = if visible { 16 } else { 500 };
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
                     .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                // Hidden pages do not poll the service; set_visible ticks once
+                // immediately when the panel returns.
+                if visible {
+                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                        break;
+                    }
+                } else if this.update(cx, |_, _| {}).is_err() {
                     break;
                 }
             }

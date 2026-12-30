@@ -312,7 +312,8 @@ impl Shell {
             );
         }
         if !self.session_summaries.contains_key(&id) {
-            let summary = locked(&self.store)
+            let summary = crate::runtime::read_store(&self.store)
+                .lock()
                 .ok()
                 .and_then(|db| db.sessions().ok())
                 .and_then(|all| all.into_iter().find(|s| s.id == id));

@@ -11,7 +11,7 @@ use crate::{
     diff_view::{DiffEvent, DiffView},
     input::{self, Input},
     popover::AnchorSlot,
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     theme::*,
 };
 use gpui::{
@@ -168,7 +168,8 @@ impl Inbox {
         if !projects.contains(&cwd) {
             projects.push(cwd.clone());
         }
-        let (mut state, data_dir) = locked(&store)
+        let (mut state, data_dir) = read_store(&store)
+            .lock()
             .map(|db| {
                 (
                     ViewState::load(&db),
@@ -437,7 +438,9 @@ impl Inbox {
         let store = self.store.clone();
         let task = cx.background_executor().spawn(async move {
             let snapshot = service.list(&projects, &state);
-            let sessions = locked(&store)
+            let reader = read_store(&store);
+            let sessions = reader
+                .lock()
                 .and_then(|db| db.sessions())
                 .unwrap_or_default();
             (snapshot, sessions)

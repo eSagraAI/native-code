@@ -202,13 +202,16 @@ impl Shell {
         id: i64,
         cx: &mut Context<Self>,
     ) {
-        self.observations.push(cx.subscribe(
-            view,
-            move |this, _, event: &crate::conversation::ChooseFolder, cx| {
-                this.pending_folder = Some((id, event.0.clone()));
-                cx.notify();
-            },
-        ));
+        self.session_observations
+            .entry(id)
+            .or_default()
+            .push(cx.subscribe(
+                view,
+                move |this, _, event: &crate::conversation::ChooseFolder, cx| {
+                    this.pending_folder = Some((id, event.0.clone()));
+                    cx.notify();
+                },
+            ));
     }
     fn open_folder_picker(
         &mut self,

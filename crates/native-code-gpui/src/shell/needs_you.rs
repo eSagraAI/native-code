@@ -195,7 +195,8 @@ impl Shell {
             let Some(mut origin) = self.needs_you_origin(session, cx).or_else(|| {
                 // A Bot whose chat was never opened has no summary yet.
                 if !self.needs_you.unopened.contains_key(&session) {
-                    let summary = locked(&self.store)
+                    let summary = crate::runtime::read_store(&self.store)
+                        .lock()
                         .ok()
                         .and_then(|store| store.bot_session(session).ok().flatten())?;
                     self.needs_you
@@ -242,7 +243,8 @@ impl Shell {
             for (_, session) in stored {
                 // Hold the store only for one query at a time: decoding every
                 // stored history under one guard starved all other readers.
-                let revision = match locked(&store) {
+                let reader = crate::runtime::read_store(&store);
+                let revision = match reader.lock() {
                     Ok(db) => db.bot_work_revision(session).ok().flatten(),
                     Err(_) => {
                         found.push((session, None, Vec::new()));
@@ -252,7 +254,7 @@ impl Shell {
                 if revision.is_some() && seen.get(&session) == revision.as_ref() {
                     continue;
                 }
-                let rows = match locked(&store) {
+                let rows = match reader.lock() {
                     Ok(db) => db.load(session).map(|transcript| transcript.rows),
                     Err(_) => {
                         // Contention is transient: clear the revision so the

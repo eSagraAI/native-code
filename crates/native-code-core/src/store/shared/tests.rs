@@ -99,15 +99,21 @@ fn read_connection_sees_later_writes_without_the_writer_lock() {
         .rows
         .iter()
         .any(|row| row.text == "first"));
-    let at = transcript.append("second");
-    writer.write_rows(id, at, &transcript.rows[at..]).unwrap();
+    let start = transcript.rows.len();
+    transcript.begin("assistant");
+    transcript.append("second");
+    writer
+        .write_rows(id, start, &transcript.rows[start..])
+        .unwrap();
     assert!(reader
         .load(id)
         .unwrap()
         .rows
         .iter()
         .any(|row| row.text == "second"));
-    assert!(reader.write_rows(id, 99, &transcript.rows[at..]).is_err());
+    assert!(reader
+        .write_rows(id, start, &transcript.rows[start..])
+        .is_err());
 }
 
 #[test]

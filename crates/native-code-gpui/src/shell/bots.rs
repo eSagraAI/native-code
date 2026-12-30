@@ -45,6 +45,7 @@ impl Shell {
     pub(crate) fn bot_forget_session(&mut self, id: i64) {
         self.order.retain(|s| *s != id);
         self.session_summaries.remove(&id);
+        self.session_observations.remove(&id);
         self.sessions.remove(&id);
     }
     #[cfg(test)]

@@ -340,7 +340,9 @@ impl Shell {
         }
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
-            locked(&store).and_then(|store| app_update::consume_installed_update(&store))
+            crate::runtime::read_store(&store)
+                .lock()
+                .and_then(|store| app_update::consume_installed_update(&store))
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(version)) = work.await {
@@ -430,7 +432,8 @@ impl Shell {
 
     #[cfg(target_os = "windows")]
     fn register_notification_icon(&self, cx: &mut Context<Self>) {
-        let Some(directory) = locked(&self.store)
+        let Some(directory) = crate::runtime::read_store(&self.store)
+            .lock()
             .ok()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
         else {

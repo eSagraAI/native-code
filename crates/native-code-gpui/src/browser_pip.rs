@@ -108,11 +108,17 @@ impl BrowserPip {
         pip._poll = cx.spawn(async move |this, cx| {
             loop {
                 let active = this.update(cx, |this, _| this.active).unwrap_or(false);
-                let delay = if active { 16 } else { 220 };
+                let delay = if active { 16 } else { 500 };
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
                     .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                // Hidden PiP does not poll the service; set_active ticks once
+                // immediately when it opens again.
+                if active {
+                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                        break;
+                    }
+                } else if this.update(cx, |_, _| {}).is_err() {
                     break;
                 }
             }
