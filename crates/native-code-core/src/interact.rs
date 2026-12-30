@@ -199,6 +199,18 @@ pub struct AskService {
 
 static ASK_SERVICE: LazyLock<AskService> = LazyLock::new(AskService::default);
 
+/// Wakes conversation cards when an ask or Vault request is added or removed.
+static PENDING_CHANGED: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+    LazyLock::new(|| async_channel::bounded(1));
+
+pub fn watch_pending_changes() -> async_channel::Receiver<()> {
+    PENDING_CHANGED.1.clone()
+}
+
+pub(crate) fn pending_changed() {
+    let _ = PENDING_CHANGED.0.try_send(());
+}
+
 pub fn ask_service() -> &'static AskService {
     &ASK_SERVICE
 }
@@ -233,6 +245,7 @@ impl AskService {
                 deadline: Instant::now() + wait,
             });
         }
+        pending_changed();
         {
             let mut responders = self
                 .responders
@@ -247,6 +260,7 @@ impl AskService {
         if let Ok(mut responders) = self.responders.lock() {
             responders.remove(&id);
         }
+        pending_changed();
         match reply {
             Ok(AskReply::Decision(AskDecision::Answer { answers })) => {
                 Ok(outcome_for(&input, answers))
@@ -293,6 +307,7 @@ impl AskService {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|request| request.view.id != id);
         }
+        pending_changed();
         if let Ok(mut responders) = self.responders.lock() {
             if let Some(sender) = responders.remove(id) {
                 let _ = sender.send(AskReply::Failed(message.to_owned()));
@@ -320,6 +335,7 @@ impl AskService {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|request| request.view.id != id);
         }
+        pending_changed();
         sender
             .send(AskReply::Decision(decision))
             .map_err(|_| "The requesting agent is no longer waiting.".to_owned())

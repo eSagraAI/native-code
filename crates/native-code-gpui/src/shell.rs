@@ -979,6 +979,8 @@ pub(crate) struct Shell {
     /// the target and the global capability generation are unchanged.
     capability_cache: std::cell::RefCell<Option<(CapabilityCacheKey, EffectiveCapabilities)>>,
     pub(crate) render_passes: usize,
+    #[cfg(debug_assertions)]
+    perf_chats_opened: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1553,6 +1555,8 @@ impl Shell {
             save_state_task: None,
             capability_cache: std::cell::RefCell::new(None),
             render_passes: 0,
+            #[cfg(debug_assertions)]
+            perf_chats_opened: false,
         };
         if !cfg!(test) {
             this.scan_external_editors(cx);
@@ -9522,6 +9526,27 @@ impl Render for Shell {
             m.update(cx, |m, _| m.bind_window(window));
         }
         self.render_passes += 1;
+        // Profiling hook: `NATIVE_CODE_PERF_OPEN_CHATS=N` opens the first N
+        // saved chats once so an idle CPU sample exercises loaded chats.
+        #[cfg(debug_assertions)]
+        if !self.perf_chats_opened {
+            if let Ok(count) = std::env::var("NATIVE_CODE_PERF_OPEN_CHATS") {
+                self.perf_chats_opened = true;
+                let count = count.parse::<usize>().unwrap_or(0);
+                let ids: Vec<i64> = self
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|id| self.session_summaries.contains_key(id))
+                    .take(count)
+                    .collect();
+                for id in ids {
+                    if !self.sessions.contains_key(&id) {
+                        self.open(id, window, cx);
+                    }
+                }
+            }
+        }
         if let Some((id, tab)) = self.pending_review.take()
             && self.workspace.tab_of(id).is_some()
         {

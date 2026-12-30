@@ -366,27 +366,42 @@ Not done / not verified:
   inotify watches, were not executed; report them as unverified until run on
   those hosts.
 
-## Remaining checklist: polling, subscriptions and space state (item 16, P2-4..P2-6, partial)
+## Remaining checklist: polling, subscriptions and space state (item 16, P2-4..P2-6)
 
-- P2-4: `BrowserView` and `BrowserPip` now park their polling task on an
+- P2-4 browser: `BrowserView` and `BrowserPip` park their polling task on an
   `async_channel` receiver while hidden; `set_visible`/`set_active` sends one
-  wake and ticks immediately. No 500 ms hidden wake-up remains. Conversation
-  interaction polling still uses the existing 450 ms visible / 2 s hidden
-  cadence; `needs_you` keeps its 2 s / 5 s cached board poll and mobile polling
-  was not changed.
-- P2-5: the codebase already stores per-session subscriptions in
-  `Shell::session_observations` and removes the entry when a session is
-  forgotten (`shell::bots`, `remote_sessions`, `session_groups`). New test
+  wake and ticks immediately. No 500 ms hidden wake-up remains.
+- P2-4 conversations: Ask and Vault requests publish to a bounded global
+  `native_code_core::interact` channel (`watch_pending_changes`), so every
+  conversation wakes on a pending interaction instead of polling at display
+  rate. `wait_for_changes` races that channel with a 2 s visible / 30 s hidden
+  safety timer. `needs_you` keeps its 2 s visible / 5 s hidden cached board
+  poll (`HIDDEN_POLL`) and mobile polling was not changed.
+- P2-4 idle wakes: `machines::list` now notifies only when the paired machine
+  picture actually changed (it previously redrew the Shell every 10 s via
+  `Bots`), and the Bot scheduler tick fingerprint no longer includes the
+  transient `scheduling` flag that made every 10 s tick redraw every Bot view.
+- P2-5 subscriptions: `Shell::session_observations` removes the entry when a
+  session is forgotten. Test
   `shell::classic_surface_tests::session_subscriptions_return_to_zero_after_open_close_cycles`
   opens, closes and forgets one session 200 times and asserts the closed
   session keeps no subscriptions and the total does not grow above the
   post-close baseline.
-- P2-6: workspace state saving already goes through the 250 ms background
-  debounce and `on_app_quit`; no change was needed here.
-- Verification: `cargo check --locked --manifest-path
-  crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` and
-  browser tests. The `< 1 %` idle measurement with 10 open chats and the
-  subscription-count test remain to be run; this item is not claimed complete.
+- P2-6 workspace state: saving already goes through the 250 ms background
+  debounce and `on_app_quit`; no change was needed.
+- Measurement: `native-dev` Windows build, isolated data dir, 10 saved empty
+  chats opened with the debug profiling hook `NATIVE_CODE_PERF_OPEN_CHATS=10`
+  (debug builds only), 12 s warm-up then 30 s CPU sample via
+  `TotalProcessorTime`. Before the conversation/machines/Bot-scheduler changes:
+  0.44 s/30 s = 1.46 % of one core. After: four runs gave 0.38 s (1.25 %),
+  0.41 s (1.35 %), 0.64 s (2.14 %) and 0.20 s/10 s (2.03 %); the idle sample is
+  noisy and still above the `< 1 %` target in this `native-dev` build. A release
+  build measurement was not run. The frame log after the changes shows only
+  occasional account/usage and conversation frames instead of periodic 10 s
+  Shell redraws. Item 16 is not claimed complete.
+- Verification: `cargo fmt --check`, `cargo check --all-targets --profile
+  native-dev`, targeted interaction/Bot/machine/shell tests and the two idle
+  runs above.
 
 ## Remaining checklist: Email and Inbox lists (item 15, P2-2)
 

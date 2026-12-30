@@ -874,6 +874,7 @@ impl Conversation {
         });
         perf_prompt(cx);
         let interaction_session = summary.id;
+        let interaction_changes = native_code_core::interact::watch_pending_changes();
         let interaction_poll = cx.spawn(async move |this, cx| {
             loop {
                 let visible = this
@@ -891,11 +892,14 @@ impl Conversation {
                 {
                     break;
                 }
-                // Hidden chats keep catching approvals/questions, just far less
-                // often than the foreground one.
-                cx.background_executor()
-                    .timer(Duration::from_millis(if visible { 450 } else { 2000 }))
-                    .await;
+                // Ask/Vault requests wake every conversation immediately; the
+                // timer is only the safety net for other pending changes.
+                interaction::wait_for_changes(
+                    &interaction_changes,
+                    Duration::from_millis(if visible { 2_000 } else { 30_000 }),
+                    cx.background_executor(),
+                )
+                .await;
             }
         });
         let plan_store = store.clone();

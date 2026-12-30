@@ -26,6 +26,13 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Fewer idle wakes with loaded chats (P2-4/P2-5):** Ask and Vault requests
+  now wake conversations through a bounded notification channel instead of
+  polling every 450 ms/2 s (2 s visible / 30 s hidden safety timer); machines
+  only invalidate the UI when their paired picture changes; the Bot scheduler
+  tick no longer redraws Bot views for its transient busy flag. Added a
+  regression test asserting session subscriptions return to baseline after
+  200 open/close cycles.
 - **Virtualized Inbox list and list measurements (P2-2):** `Inbox::list_view`
   now renders items through `ListState`/`list` (only visible rows are built),
   matching Email. Probe tests with 200 messages and 1,000 items assert bounded
