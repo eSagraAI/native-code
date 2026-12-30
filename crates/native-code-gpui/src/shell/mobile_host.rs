@@ -525,7 +525,7 @@ impl Shell {
                         let live = manager.open_chat(&bot.id).map(|chat| {
                             let chat = chat.read(cx);
                             let rows = chat.transcript.read(cx).source_rows();
-                            let last = turns::messages(rows).pop();
+                            let last = turns::last_message(rows);
                             json!({
                                 "status": chat.bot_status(),
                                 "busy": chat.busy,
@@ -554,7 +554,8 @@ impl Shell {
         self.mobile.publishing = true;
         let work = cx.background_executor().spawn(async move {
             let saved = {
-                let store = locked(&store)?;
+                let reader = read_store(&store);
+                let store = reader.lock()?;
                 for id in entries.iter().map(|entry| entry.id).chain(bots.iter().filter_map(|(bot, _)| bot.session_id)) {
                     if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(id)
                         && let Ok(value) = store.persisted_session_id(id)
@@ -572,8 +573,7 @@ impl Shell {
                     let Ok(history) = store.load(*id) else {
                         continue;
                     };
-                    let text = turns::messages(&history.rows)
-                        .pop()
+                    let text = turns::last_message(&history.rows)
                         .map(|m| m["text"].clone())
                         .unwrap_or(json!(""));
                     previews.insert(*id, BotPreview { updated_at: updated_at.unwrap_or(0), text });

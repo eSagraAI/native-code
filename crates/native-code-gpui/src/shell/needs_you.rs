@@ -19,8 +19,10 @@ use native_code_core::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// How often the brokers, which send no events, are read.
-const POLL: Duration = Duration::from_millis(500);
+/// How often the brokers, which send no events, are read while the window is
+/// active; hidden windows fall back to a slow safety poll.
+const POLL: Duration = Duration::from_millis(2000);
+const HIDDEN_POLL: Duration = Duration::from_secs(5);
 /// How long the stored rows of a Bot chat that is not in memory stay good.
 const STORED_CARDS_TTL: Duration = Duration::from_secs(60);
 /// How often an open view redraws so its ages stay current.
@@ -58,7 +60,12 @@ impl Shell {
         self.refresh_needs_you(cx);
         self.needs_you.poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL).await;
+                let active = this
+                    .update(cx, |this, _| this.window_active)
+                    .unwrap_or(false);
+                cx.background_executor()
+                    .timer(if active { POLL } else { HIDDEN_POLL })
+                    .await;
                 if this
                     .update(cx, |this, cx| this.refresh_needs_you(cx))
                     .is_err()
