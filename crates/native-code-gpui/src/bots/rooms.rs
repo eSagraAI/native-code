@@ -12,6 +12,7 @@ use native_code_core::{
     transcript::Row,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 pub(super) struct RoomEditor {
@@ -275,27 +276,31 @@ fn live_reply_text(rows: &[Row]) -> Option<String> {
 /// the card rows that changed (or were appended) so they can be written in
 /// order through the session's write queue.
 fn reconcile_room_cards(rows: &mut Vec<Row>, group: &BotGroup) -> Vec<(usize, Row)> {
+    let mut cards: HashMap<String, usize> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.role != "bot-card" {
+            continue;
+        }
+        let id = serde_json::from_str::<Value>(&row.text)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_owned));
+        if let Some(id) = id {
+            cards.entry(id).or_insert(index);
+        }
+    }
     let mut writes = Vec::new();
     for request in &group.requests {
         let card = request.card_value(&group.name);
         let Some(id) = card["id"].as_str().map(str::to_owned) else {
             continue;
         };
-        let existing = rows.iter().position(|row| {
-            row.role == "bot-card"
-                && serde_json::from_str::<Value>(&row.text)
-                    .ok()
-                    .and_then(|value| value["id"].as_str().map(str::to_owned))
-                    .as_deref()
-                    == Some(id.as_str())
-        });
         let row = Row {
             role: "bot-card".into(),
             text: card.to_string(),
             first: true,
             sent_at: card["sentAt"].as_u64(),
         };
-        match existing {
+        match cards.get(&id).copied() {
             Some(index) => {
                 let current: Option<Value> = serde_json::from_str(&rows[index].text).ok();
                 if current.as_ref() != Some(&card) {
@@ -306,6 +311,7 @@ fn reconcile_room_cards(rows: &mut Vec<Row>, group: &BotGroup) -> Vec<(usize, Ro
             None => {
                 let start = rows.len();
                 rows.push(row.clone());
+                cards.insert(id, start);
                 writes.push((start, row));
             }
         }
