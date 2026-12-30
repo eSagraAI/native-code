@@ -6242,3 +6242,73 @@ la ejecución real se usó la variante equivalente `curl ... | sh`.
 | `file` del binario empaquetado | **`ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, stripped`**. |
 | Versión máxima de glibc en símbolos (`aarch64-linux-gnu-objdump -T`) | **`GLIBC_2.30`** — el host arm64 necesita Ubuntu 20.04+, Debian 11+ o RHEL 9+ (el x64 en `almalinux:8` sigue en glibc 2.28). |
 | Ejecución real en hardware arm64 | **No ejecutada** en esta prueba (solo se comprobó arquitectura y símbolos). |
+
+## Notas de empaquetado de macOS v0.9.1 (2026-12-30)
+
+Rama `nc/native-978505763665022-1798593403043` sobre `dev` (`2506c43`). Rust
+1.101.0 y Node 22.24.0 en el MacBook Pro Intel (`x86_64`, macOS 15.8.5, SDK
+15.5); Rust 1.100.1 y Node 24.22.3 en Windows. Los artefactos nuevos se
+compilaron en `/tmp/nc-217` con `CARGO_TARGET_DIR` propio (host `x64`/`arm64` y
+app `x64`); la línea base es el paquete `v0.9.1` (`fc76d66`) ya publicado. No
+se instaló nada ni se dejaron servicios; los datos de la app fueron aislados
+con `NATIVE_CODE_DATA_DIR`.
+
+### WebKit en macOS: uso real y documentado
+
+`bots/html.rs` monta un `WKWebView` en macOS para los documentos HTML generados
+por los Bots (`bots/panels.rs`, `Route::Document` → `document.kind == "html"` →
+`Html::new`): iframe `sandbox="allow-scripts"` sin `allow-same-origin`, CSP sin
+`connect-src`/`frame-src`/`base-uri`/`form-action`, `WKWebsiteDataStore` no
+persistente, sin handlers de mensajes ni URL base, y un `WKNavigationDelegate`
+que solo permite `about:` y abre los enlaces `http(s)` en el navegador del
+sistema. No es la UI. Por eso se conserva `objc2-web-kit`: cada feature
+habilitada gatea una API usada (`setPageZoom` requiere
+`objc2-core-foundation`; el delegado y la superclase `NSView` requieren
+`objc2-app-kit`; `loadHTMLString` requiere `WKNavigation`; etc.) y `otool -L`
+sigue mostrando `WebKit.framework` igual que en `v0.9.1`. La documentación
+(READMEs, `docs/INSTALL.md`, `docs/LIMITATIONS.md`, `docs/ARCHITECTURE.md`)
+ahora lo explica y corrige la afirmación de que macOS usaba el fallback de
+texto; Windows y Linux lo mantienen.
+
+### Entitlements, runtime endurecido y firma
+
+`assets/branding/Entitlements.plist` queda vacío (`<dict/>`; `plutil -lint` OK)
+sin `com.apple.security.cs.allow-jit` ni
+`com.apple.security.cs.allow-unsigned-executable-memory`. El flujo ad-hoc del
+script no cambia (`--sign -` sin `--options runtime`); para ejercitar la ruta
+de Developer ID sin certificado se re-firmó el `.app` con
+`codesign --force --sign - --options runtime --entitlements
+assets/branding/Entitlements.plist` y se comprobó:
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| Firma ad-hoc de los paquetes (`NativeCode_0.9.1_x64.zip`/`.dmg`) | `shasum -a 256 -c` OK en ambos; `codesign --verify --deep --strict` OK; `Identifier=ai.esagra.nativecode`, `flags=0x2(adhoc)`, `TeamIdentifier=not set`; `--version` = `Native Code 0.9.1`; `Info.plist` `LSMinimumSystemVersion = 12.3`. |
+| Firma endurecida ad-hoc con el nuevo `Entitlements.plist` | `codesign --verify --deep --strict` OK; `flags=0x10002(adhoc,runtime)`; `codesign -d --entitlements :-` devuelve `<dict></dict>`; sin claves de JIT ni memoria ejecutable sin firma. |
+| Arranque real de la app release re-firmada con runtime endurecido | `NATIVE_CODE_DATA_DIR` temporal + `--dev-data`: proceso vivo a los 8 s, sin errores en stderr (el renderer Metal compila sus shaders en runtime sin panic) y datos creados en el directorio aislado. |
+| `WKWebView` bajo runtime endurecido | Binario de prueba ObjC firmado igual (`flags=0x10002(adhoc,runtime)`, entitlements vacíos) que carga HTML con script y `WKWebsiteDataStore` no persistente: `OK:WkTest\|js-ok` (título y DOM actualizado por JS). |
+| `otool -L` de la app nueva frente a `v0.9.1` | Idéntico: solo frameworks/librerías del sistema (incluido `WebKit.framework` por los documentos HTML); sin dylibs de Homebrew ni `/usr/local`. |
+| `LC_BUILD_VERSION` (minos/sdk) | App `x64`: `minos 12.3`, `sdk 15.5` (igual que `v0.9.1`). Host `darwin-arm64`: antes `minos 12.0`, ahora `minos 12.3`; host `darwin-x64`: ahora `minos 12.3`; ambos `sdk 15.5`. `shasum -a 256 -c` OK. |
+| `otool -L` del host nuevo | Solo `SystemConfiguration`, `Security`, `CoreFoundation`, `libiconv.2.dylib`, `libSystem.B.dylib`; `codesign --verify --strict` OK; ejecución x64 `--version` = `0.9.1`. |
+
+### Checks
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| Mac, Node (`scripts/*.test.mjs`, 5 archivos) | **OK — 40 pass, 0 fail, 0 skipped** (incluye empaquetado, firma simulada/notarización de macOS, actualización y guarda de dependencias). |
+| Mac, `cargo build --locked --release` (host arm64 4m 42s, host x64 4m 40s, app x64 10m 03s) | **OK**; solo avisos no bloqueantes preexistentes de futuras incompatibilidades (`imap-proto v0.10.2`, `block v0.1.6`). |
+| Windows, `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Windows, `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| Windows, test dirigido `cargo test ... -p native-code-gpui --bin native-code --profile native-dev bots::html -- --test-threads=1` | **OK — 1 passed, 0 failed**: `generated_markup_cannot_escape_the_opaque_iframe`. |
+| Windows, `npm run check:fast` | **OK** — higiene, versión, enlaces, secretos, deriva de bundles/GPUI y 29 tests de scripts pasan, 3 omitidos (macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+| `gh repo view --json description` | Actualizada con Windows, macOS y Linux y «No app webview». |
+| `cargo clippy ... -- -D warnings` | **Falla por un lint preexistente ajeno a este cambio**: `clippy::items_after_test_module` en `crates/native-code-core/src/web/service.rs:297` (introducido en el commit previo; no se toca). |
+
+No se probó la firma con un certificado **Developer ID** real ni la
+notarización (no hay certificado en el Mac); la ruta endurecida se verificó con
+firma ad-hoc `--options runtime` y los mismos entitlements. No se ejecutó la
+suite completa de Rust ni se abrió la app en Apple Silicon; la app `arm64` no se
+recompiló (el script y el mínimo son compartidos y el host `arm64` sí se
+comprobó). El CDHash ad-hoc cambia entre builds (queda documentado en
+`docs/INSTALL.md` y `docs/LIMITATIONS.md`); migrar a Developer ID queda como
+paso operativo pendiente, sin romper el flujo ad-hoc actual.

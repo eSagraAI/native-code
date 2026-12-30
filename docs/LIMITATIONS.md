@@ -178,17 +178,21 @@ Advertencias:
     pero no se sintetizó una pulsación global para dispararlo.
   - **Notificaciones**: el permiso lo pide macOS al arrancar; la entrega real por
     Notification Center no se ejercitó.
-  - Los paneles HTML usan el fallback de texto y el alojamiento de medios
-    necesita soporte de plataforma (igual que Linux).
+  - Los documentos HTML generados por los Bots se renderizan en un `WKWebView`
+    aislado (almacén no persistente, sin puente con la app); es el único uso de
+    `WebKit.framework`. En Windows y Linux usan el fallback de texto; el
+    alojamiento de medios necesita soporte de plataforma (igual que Linux).
   - El icono `Assets.car` Liquid Glass de macOS 26 queda pendiente; el bundle
     usa `icon.icns`.
   - Un vault de Windows (DPAPI) o de Linux (Secret Service) no se abre en
     macOS, ni al revés: se lleva con un export cifrado con passphrase.
-  - Con firma **ad-hoc**, cada compilación tiene una identidad distinta: al
-    abrir con una build nueva un vault del Llavero creado por otra build, macOS
-    pide permiso para acceder a la llave; en la prueba, tras permitirlo la
-    entrada dejó de encontrarse y el vault quedó `Unavailable`. Con Developer
-    ID la identidad es estable; queda pendiente verificarlo con firma real.
+  - Con firma **ad-hoc**, cada compilación tiene un CDHash distinto: macOS
+    vuelve a pedir los permisos de Grabación de pantalla, AppleEvents y Llavero
+    tras actualizar. Al abrir con una build nueva un vault del Llavero creado
+    por otra build, macOS pide permiso para acceder a la llave; en la prueba,
+    tras permitirlo la entrada dejó de encontrarse y el vault quedó
+    `Unavailable`. Con Developer ID la identidad es estable (y los permisos se
+    conservan); queda pendiente verificarlo con un certificado real.
   - No hay paquetes `.pkg` ni repositorio; la distribución es `.dmg`/`.zip` o
     `.app.tar.gz` firmado.
   - Quedan pendientes: accesibilidad, IME, perfilado de scroll, pruebas de fallo

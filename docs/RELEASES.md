@@ -292,7 +292,9 @@ arquitectura:
 
 - **Mac Intel** (`darwin-x64`): `scripts/package-host.sh`; y `darwin-arm64` con
   `scripts/package-host.sh --arch arm64` tras
-  `rustup target add aarch64-apple-darwin`.
+  `rustup target add aarch64-apple-darwin`. Ambos se compilan con
+  `MACOSX_DEPLOYMENT_TARGET=12.3`, el mismo mínimo que la app
+  (`LSMinimumSystemVersion`).
 - **Linux x64** (`linux-x64`): `scripts/package-host.sh` dentro de un contenedor
   con glibc 2.28 (p. ej. `almalinux:8`) para que el paquete arranque en
   cualquier distribución.
@@ -374,7 +376,9 @@ Linux. La release:
 Para que exista `.app.tar.gz` hace falta `APPLE_SIGNING_IDENTITY` con una
 identidad **Developer ID Application** y credenciales de notarización
 (`APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`); sin ellas el
-script firma ad-hoc y genera `.dmg` y `.zip`. Igual que con Linux, la release
+script firma ad-hoc y genera `.dmg` y `.zip`. La firma con endurecimiento de
+runtime usa `assets/branding/Entitlements.plist` vacío (sin JIT ni memoria
+ejecutable sin firma). Igual que con Linux, la release
 firma cada paquete con la clave del feed; el updater de macOS verifica además la
 firma del `.app` descargado con `codesign` y `spctl` antes de sustituirlo.
 
