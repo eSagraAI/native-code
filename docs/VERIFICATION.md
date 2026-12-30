@@ -16,6 +16,98 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-30**.
 
+## Malibu device-start referral field (2026-12-30)
+
+Branch `fix/malibu-device-ref` on `dev` (`268cdcd`). No live Malibu network
+request was made; the running app and `native-dev` were not touched.
+
+**Change.** `crates/native-code-core/src/malibu.rs` sends `ref: "nativecode"`
+in the `POST /v1/auth/device/start` JSON body (the documented optional field:
+Malibu syntax-checks it and appends it to the returned
+`verification_uri_complete`). `referral_url()` remains as a client-side
+fallback that keeps `ref=nativecode` if a reply omits it.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core Malibu tests (`... -p native-code-core --lib malibu:: -- --test-threads=1`) | **OK — 16 passed, 0 failed**. The mock device-start handler asserts the request body carries `client_name` and `ref=nativecode`; the fixture's `verification_uri_complete` already includes `ref=nativecode` and the opened URL still ends in `&ref=nativecode`. |
+| `node scripts/check-repo.mjs` | **OK — 6 checks**. |
+
+## Malibu referral links and active free-tier fallback (2026-12-30)
+
+Branch `feat/malibu-referral` on `dev` (`0ca29d8`). Runs used an isolated
+`CARGO_TARGET_DIR` under `%TEMP%`; the user's open app, `dev`/`main`,
+`native-dev` and GitHub Actions were not touched. No live Malibu network
+request was made.
+
+**Changes.** `crates/native-code-core/src/malibu.rs` adds `REFERRAL_REF`
+(`nativecode`) and `referral_url()`, which appends `ref=nativecode` while keeping
+existing query parameters and any fragment and replacing an older `ref`;
+`DeviceAuth::open_url()` returns that attributed URL and `console_url()` does
+the same for `CONSOLE_URL`. The GPUI card reuses `referral_url()` for both the
+device sign-in browser URL (including "Open browser again") and the
+**Malibu Console ↗** upgrade link. `PREFERRED_FREE_MODEL` now points to
+`gpt-6-luna-free` (the active Test Drive route with a verified account;
+`glm-5.3-flash-free` is retired), so new/unknown-tier signups pick it from the
+live catalog and the offline default; Entry Paid and higher keep preferring
+`deepseek-v4.1-flash-1214-free` when available.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core Malibu tests (`... -p native-code-core --lib malibu:: -- --test-threads=1`) | **OK — 16 passed, 0 failed**. New: referral URL keeps `code`, appends `ref=nativecode`, replaces an existing `ref`, preserves fragments and is idempotent; `open_url()` falls back to `verification_uri` with the referral; the full mock device flow (start → `Auth` event → poll → approved) opens `verification_uri_complete?code=…&ref=nativecode` and still connects; tier defaults now pick `gpt-6-luna-free` for Test Drive/unknown, `deepseek-v4.1-flash-1214-free` for Entry Paid/Pro+, and prefer `gpt-6-luna-free` over the retired route when both are advertised. |
+| GPUI targeted tests (`... -p native-code-gpui --profile native-dev malibu -- --test-threads=1`) | **OK — 2 passed**: onboarding and Settings → Providers Malibu cards select the new `malibu/gpt-6-luna-free` default and reject locked routes. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 pass, 3 skipped** (macOS-only scripts). |
+| Clippy `-D warnings` | **Not clean on the baseline**: `needless_lifetimes` on untouched `error_code` in `malibu.rs`, `redundant_closure` in `store/shared.rs` and `items_after_test_module` in `web/service.rs`; none are in the changed lines. |
+| Platforms | Windows x64 only. The changed code is portable Rust/GPUI with no OS-specific branches; Linux and macOS were **not built**. |
+
+Not executed: real browser sign-in against Malibu (network intentionally left
+untouched), a live `/v1/models` fetch, and a real model turn.
+
+## Background job cards and duplicate search/thread cards (2026-12-30)
+
+Branch `nc/native-1685696468181698-1798628835218` on `dev` (`9109d7a`). Every
+run used its own `CARGO_TARGET_DIR` under `%TEMP%` and isolated data and user
+folders; the user's open app, its target, `native-dev`, `dev`/`main` and GitHub
+Actions were not touched.
+
+**Causes.** (1) Launch cards were deduplicated only inside one turn. A steer adds
+a prompt and therefore a turn, so the `sessions.send` that follows drew a second
+card for the same session; the phone had the same rule, and
+`Bot::apply_thread_work` kept one `Launch` per thread that had used the session.
+(2) Searches were grouped by work phase. Job results, connectors, panels and
+prose that the settled turn folds away (or a Bot hides) close a phase without
+leaving anything on screen, so the cards ended up touching each other; the dedupe
+key also ignored `offset`, which hid page 2 of a query. (3) A job report without
+a command was not recognized when its output had a parenthesis, and carried no
+duration, title or code.
+
+**Changes.** `TranscriptView::rebuild_rows` keeps each launch card at its first
+place and updates it there; `mobile/transcript.rs` and `bot/work.rs` follow the
+same rule. `web_search_groups` separates searches only by what the reader sees.
+`transcript/job_card.rs` draws running and settled jobs with one shape, using
+`JobLaunch`, `readable_command` and `NoticeCard::outcome` from the core.
+
+| Check | Observed result |
+| --- | --- |
+| Regression tests on the code before the change (same new `dedupe_tests.rs`) | **6 of 8 fail, as expected**: steered thread (2 cards instead of 1), job between searches, folded prose, a Bot's hidden prose, a repeated query and a second page of results. The two that pass are controls: simultaneous searches in one phase and two different threads. |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core tests (`transcript::`, `bot::`, `tool::`, `store::bots`, `--test-threads=1`) | **OK — 174 passed, 0 failed**, including one launch per session with its learned times, `JobLaunch`, `readable_command`, `outcome` and a report whose output has parentheses. |
+| GPUI `transcript::` without `follow_tests` | **174 passed, 1 failed**. The failure, `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, is the one already recorded on `dev`; it fails the same way before this change. Covers `dedupe_tests` (8), the running/completed/failed card shape, borrowed title, code and duration, and keyboard use. |
+| GPUI `follow_tests` | **OK — 58 passed**. |
+| GPUI `mobile::`, `background_tasks`, `activity::`, `status::`, `bots::cards`, `cli::` | **OK — 56 passed**, including a followed-up session staying on the card of the run that started it. |
+| All `bots::`, `conversation::`, `shell::` and `mobile::` GPUI tests (656, in five parallel processes, each with `--test-threads=1`) | **652 passed, 4 failed**: `the_environment_menu_binds_a_sandbox_to_the_thread`, `operator_budgets_api_lists_sets_gates_sends_and_resumes`, `focused_new_button_starts_a_blank_thread_in_the_current_project` and `opening_a_session_card_uses_the_shared_sidebar_state`. Run by themselves three times on this branch and on the code before it, all four also fail on the old code (the last one passed once here, so it is intermittent). |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 pass, 3 skipped** (macOS-only scripts). |
+| Real captures, before and after | **OK — 20 + 20 PNG** in `docs/screenshots/job-cards/` (not versioned): `{before,after}-{dark,light}-{1600,860}-{results,results-open,running,steered,searches}.png`, from `native-code --dev-data --jobs-fixture` with `NATIVE_CODE_JOBS_TOUR=<folder>`. Before: "started a thread" drawn twice after a steer, separate "Searched the web" cards under a "Ran a tool" line, and an evaluated script shown as "Background job / sent an update". After: one thread card, one `3 web searches · 7 results` group and the new job cards. A sample across both themes and both widths was looked at, with no overlap or overflow. |
+| Platforms | Windows x64 only. The change is portable Rust/GPUI without OS-specific code; Linux and macOS were **not built**. |
+
+Not executed: a live provider turn with real background jobs or a real steer (the
+states come from fixtures and tests), hover and focus captures, and the phone app
+itself (its JSON is covered by tests).
+
 ## Malibu free preset in onboarding and Providers (2026-12-30)
 
 Branch `nc/native-3434565391375477-1798599295473` on `dev` (`bcb7860`).
@@ -6468,3 +6560,50 @@ recompiló (el script y el mínimo son compartidos y el host `arm64` sí se
 comprobó). El CDHash ad-hoc cambia entre builds (queda documentado en
 `docs/INSTALL.md` y `docs/LIMITATIONS.md`); migrar a Developer ID queda como
 paso operativo pendiente, sin romper el flujo ad-hoc actual.
+
+## Dictado de voz con TinyASR (2026-12-30)
+
+Rama de trabajo `nc/native-8710041317507405-1798640903699` desde `dev`/base
+`04c796f` (v0.9.1 + Malibu). Windows 10.0.26300 x64, Rust 1.100.1, Node
+24.22.3, Docker 29.10.2. TinyASR integrado desde crates.io `0.1.0`
+(Apache-2.0, API/modelo v9, sin dependencias): modelo INT4 Zipformer, streaming
+y pase completo, Silero VAD v5/v6, `tinylid` y `tinypar`. Captura con cpal
+0.18.2 (WASAPI/CoreAudio/ALSA). Packs y ficheros compartidos fijados al commit
+`0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` de `TelegramMessenger/TinyASR`;
+los SHA-256 de `.gz` coinciden con los LFS oids de Hugging Face y los del pack
+por defecto + compartidos se calcularon sobre los ficheros descomprimidos.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente de `imap-proto`). |
+| `cargo test -p native-code-core --profile native-dev stt:: -- --test-threads=1` | **OK — 12 passed, 0 failed, 2 ignored**: resampler 48k/44,1k (tono, antialias, passthrough), WAV estéreo + downmix + resample, unión de palabras/puntuación, variantes de idioma, descarga HTTP local (checksum OK, checksum erróneo sin instalar ni temporales, reintento tras 500, cancelación), estado/borrado, modelos ausentes. |
+| Pruebas reales opcionales (`--ignored` con `NATIVE_CODE_STT_TEST_DATA`/`_WAV`) | **OK — 2 passed**. WAV TTS inglés de 5,18 s (22,05 kHz/16 bits): texto exacto «Hello, this is a test of native speech recognition inside the application.» en **441–573 ms** (pase completo, incluye carga de modelos, `tinylid` y transcripción) y **12 parciales + `Eou`** en **1,61 s** (streaming con el mismo `push_chunk` del worker). |
+| `cargo test ... -p native-code-gpui --bin native-code --profile native-dev dictation -- --test-threads=1` | **OK — 5 passed**: estados del botón/indicador (grabando/parcial/transcribiendo/descarga/error), inserción del texto final en el cursor sin enviar, aviso sin habla, cancelación con `Esc`, página Ajustes → Voice con modelos y atajo. |
+| `cargo test ... composer_motion_tests -- --test-threads=1` | **OK — 5 passed**: no se rompió el layout del composer ni el primer envío. |
+| `cargo test ... settings::model -- --test-threads=1` | **OK — 7 passed**. |
+| `cargo test ... keybindings_page_lists_the_live_shortcut_table -- --test-threads=1` | **OK — 1 passed**. |
+| `npm run check:fast` | **OK** — higiene + 32 tests de scripts (29 pass, 3 skipped de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 515 enlaces en 62 `.md`, 258 `include`). |
+| `cargo clippy ... --all-targets --profile native-dev` | **0 avisos en los archivos nuevos**. Con `-D warnings` sigue fallando por lints preexistentes ajenos: `native-code-core/src/malibu.rs:409`, `store/shared.rs:1688`, `web/service.rs:297`; `native-code-gpui/src/runtime.rs` (37, 71/72, 219, 359), `transcript/user_links.rs:30`, `transcript/activity_tests.rs:618`, `shell/onboarding.rs:920`. |
+| Linux x64: Docker `ubuntu:20.04` + Rust 1.100.1, `libasound2-dev`, `cargo check --locked -p native-code-core --all-targets --profile native-dev` | **OK** (`Finished`, 1m42s de compilación). Compila cpal/ALSA y TinyASR en Linux x64. No se compiló la app GPUI completa de Linux en este hilo. |
+| macOS | **No compilado ni probado**. Se actualizaron `scripts/bundle-native-macos.sh` (`NSMicrophoneUsageDescription`), `assets/branding/Entitlements.plist` (`com.apple.security.device.audio-input`) y las listas de licencias; falta validar CoreAudio/permiso en un Mac real. |
+| Micrófono físico / permisos interactivos | **No probado**: no hay dispositivo/permiso interactivo en el entorno. La captura compila en Windows y Linux x64; el pipeline se verificó con WAV real. |
+
+### Medidas
+
+| Medida | Valor observado |
+| --- | --- |
+| Descarga inicial (pack `en-es-it-pt` + Silero + tinylid + tinypar) | **38.731.524 bytes** (36,9 MiB) comprimidos; **44.379.806 bytes** (42,3 MiB) en disco tras descomprimir. |
+| Tamaño de modelos descomprimidos | `en-es-it-pt.tzf` 36.923.569 B; `silero_vad.onnx` 2.204.103 B; `tinylid.bin` 4.443.098 B; `tinypar.tpar` 809.036 B. |
+| Transcripción de 5,18 s de voz (WAV 22,05 kHz → 16 kHz) | **441–573 ms** con `transcribe_wav` (carga de modelos + detección + pase completo, ~9–12× tiempo real). |
+| Streaming en vivo (mismos 5,18 s, bloques de 100 ms) | **1,61 s** de CPU hasta `finish`, 12 `Partial`, `Eou=true` (~3,2× tiempo real). |
+| RAM pico del test en vivo (idioma explícito, sin tinylid) | **98,5 MiB** (`PeakWorkingSet64`); `tinylid` añade ~31 MiB. |
+| Tamaño del binario release de Windows | Base `04c796f` 135.002.624 B → nueva build local 138.655.232 B (**+3.652.608 B ≈ 3,5 MiB**). |
+
+No se probó la app abierta con micrófono real ni la emisión de permisos de
+macOS; el atajo `Ctrl+Alt+V`/`⌘⌥V` y el rebinding se cubren por los tests de
+Keybindings y de la página Voice. Queda pendiente validar en cada escritorio
+real (Windows/macOS/Linux) el permiso de micrófono y la captura con hardware.

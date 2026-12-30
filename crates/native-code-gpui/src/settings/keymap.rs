@@ -103,6 +103,7 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::ZoomOut" | "image_lightbox::ZoomOut" => "View: Zoom Out",
         "workspace::ResetZoom" | "image_lightbox::ResetZoom" => "View: Reset Zoom",
         "workspace::Reload" => "View: Reload",
+        "workspace::ToggleDictation" => "Chat: Toggle Dictation",
         _ => return None,
     })
 }

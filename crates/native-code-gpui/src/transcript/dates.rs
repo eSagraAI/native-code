@@ -11,6 +11,12 @@ pub(super) fn full_stamp(at: u64) -> String {
         .unwrap_or_default()
 }
 
+/// The time of day something happened, for a detail that has its date nearby.
+pub(super) fn time_of_day(at: u64) -> Option<String> {
+    DateTime::from_timestamp_millis(i64::try_from(at).ok()?)
+        .map(|date| date.with_timezone(&Local).format("%H:%M:%S").to_string())
+}
+
 fn local_day(at: u64) -> Option<NaiveDate> {
     DateTime::from_timestamp_millis(i64::try_from(at).ok()?)
         .map(|date| date.with_timezone(&Local).date_naive())

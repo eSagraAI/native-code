@@ -30,6 +30,7 @@ mod conversation;
 mod desktop_view;
 #[cfg(debug_assertions)]
 mod dev_reload;
+mod dictation;
 mod diff_view;
 mod editor_analysis;
 mod editor_scrollbar;
@@ -281,6 +282,7 @@ fn main() {
         artifact_fixture,
         todo_fixture,
         web_fixture,
+        jobs_fixture,
         use_desktop,
         desktop_db,
         check_data,
@@ -490,6 +492,9 @@ fn main() {
             db.title(s.id, title).unwrap();
             db.write_rows(s.id, 0, &transcript.rows).unwrap();
         }
+    }
+    if jobs_fixture {
+        fixtures::jobs(&mut db, &cwd);
     }
     #[cfg(debug_assertions)]
     if dock_fixture && !sessions.iter().any(|s| s.title.starts_with("Dock ")) {

@@ -426,7 +426,12 @@
   `sessions.start` (CLI `native-code app`, shell o herramienta MCP
   `native_code_app`) y `sessions.send` se reconocen con
   `bot::work::app_session_receipts`; `transcript::run_launches` deduplica
-  sesión lanzada por turno y sustituye el recibo por una tarjeta
+  la sesión dentro del turno y `rebuild_rows` dentro de la conversación: cada
+  hilo tiene **una sola** tarjeta, en el turno que lo inició, y un steer o un
+  `sessions.send` posterior la actualiza en su sitio en vez de añadir otra (el
+  móvil sigue la misma regla en `mobile/transcript.rs::bot_turn` y
+  `Bot::apply_thread_work` guarda un único `Launch` por sesión aunque la hayan
+  usado varios hilos). El recibo se sustituye por una tarjeta
   `Body::Launch` (`cards::launch`) con cabecera «<Bot> started a thread»,
   título, proyecto, modelo/harness, estado y tiempo. Mientras la sesión está
   `working` pinta punto pulsante/spinner (estático con reduced-motion) y
@@ -799,9 +804,13 @@
    loading/error/cancelled/ok, chips de proveedor y recuento, resultados
    clicables que abren la URL en el navegador del sistema, vista previa de la
    página con `next_offset`, y sin plegarse con el trabajo del turno. Las
-   búsquedas consecutivas de una misma fase se agrupan en una tarjeta plegada
-   (`N web searches · M results`) con chips de consultas, dedupe de consultas
-   iguales y estados running/failed/cancelled; al expandir conserva cada
+   búsquedas de un turno sin nada legible entre ellas se agrupan en una tarjeta
+   plegada (`N web searches · M results`) con chips de consultas, dedupe de
+   consultas iguales y estados running/failed/cancelled
+   (`TranscriptView::web_search_groups`). Solo separa lo que se ve: prosa
+   visible, una lectura de página, una imagen o un visual; jobs, razonamiento,
+   otras herramientas y prosa plegada u oculta no. Repetir la misma consulta y
+   página en el turno suma `×N` en la tarjeta que ya la tiene; al expandir conserva cada
    tarjeta con sus resultados y **Show N more results**. Detalle completo,
    proveedores, seguridad, CLI y pruebas en [`SEARCH.md`](SEARCH.md).
 
@@ -999,8 +1008,9 @@
 - **Malibu free preset (first free option).** `crates/native-code-core/src/
   malibu.rs` owns the RFC 8628 device flow (`/auth/device/start` and `/poll`),
   the `/v1/models` parser with `free_access` metadata, tier-aware default
-  selection (`glm-5.3-flash-free`, `deepseek-v4.1-flash-1214-free` when
-  unlocked), Vault-only key storage (`Malibu API key`) and the idempotent Pi
+  selection (`gpt-6-luna-free`, `deepseek-v4.1-flash-1214-free` when
+  unlocked; sign-in and console links add `ref=nativecode`), Vault-only key
+  storage (`Malibu API key`) and the idempotent Pi
   `~/.pi/agent/models.json` merge (backup, other providers preserved,
   `apiKey` interpolating `$MALIBU_API_KEY`). `crates/native-code-gpui/src/malibu_ui.rs`
   renders the shared card in onboarding (first item of the free/provider
@@ -1247,13 +1257,19 @@ que el proveedor entrante no llegó a aceptar).
   la actividad: marca, frase, estado y detalle plegable con teclado, foco y
   reduced-motion. `Seat` decide si se apoya en una superficie (las vecinas
   comparten una sola) o en el rail de una fase, un turno desplegado o el panel
-  de un Bot. La usan `connectors.rs` y `notices.rs`.
-- `crates/native-code-gpui/src/transcript/notices.rs` cuenta cada background job
-  como una de esas líneas, con comando y salida (últimas 80 líneas, altura
-  acotada) detrás. Los jobs rutinarios son un paso más de su fase y se pliegan
-  con ella; uno que falla se queda fuera y dice por qué. Si un aviso posterior
-  del mismo job lo reemplaza (`Phases::superseded`), el anterior deja de alarmar.
-  Las notas escritas por alguien (advisor, recordatorios) siguen legibles.
+  de un Bot. La usa `connectors.rs`.
+- `crates/native-code-gpui/src/transcript/job_card.rs` dibuja cada background job
+  como una tarjeta con la misma forma mientras corre y al terminar: icono del
+  tipo de trabajo con su estado, título, resultado o comando legible
+  (`readable_command`, `NoticeCard::outcome`), tiempo y estado; un fallo muestra
+  su primer error y el código de salida. Al abrirla enseña inicio, duración,
+  comando o código y salida (últimas 80 líneas, altura acotada). El aviso de un
+  job solo trae su nombre, así que `JobLaunch` lee la llamada que lo mandó a
+  segundo plano (`[backgrounded as …]`) para el título, el código y la hora de
+  inicio; la duración va del lanzamiento al aviso y, si falta una de las dos
+  horas, no se muestra. Si un aviso posterior del mismo job lo reemplaza
+  (`Phases::superseded`), el anterior deja de alarmar. `notices.rs` pone los
+  textos y dibuja las notas escritas por alguien (advisor, recordatorios).
 - Las fases en marcha también son una línea hasta que se abren; el ajuste **Show
   steps while working** (`show_live_steps`) las abre mientras trabajan. El
   recibo de un turno plegado dice cuántos pasos fallaron.
@@ -1754,7 +1770,8 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   falta. Sin permiso, Ask the screen no captura y lo explica.
 - **Rutas**: datos en `~/Library/Application Support`; el bundle
   `Native Code.app` declara `LSMinimumSystemVersion` 12.3, `CFBundleIconFile`
-  `icon.icns` y `NSAppleEventsUsageDescription`.
+  `icon.icns`, `NSAppleEventsUsageDescription` y
+  `NSMicrophoneUsageDescription`.
 - **Documentos HTML**: `bots/html.rs` aloja un `WKWebView` sin puente con la
   app, con almacén no persistente, CSP sin `connect-src`/`frame-src` y
   navegación externa abierta en el navegador del sistema; de ahí viene el
@@ -1763,7 +1780,8 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   macos` (`.dmg` y `.zip` ad-hoc, o `.app.tar.gz` firmado y notarizado con
   Developer ID); ver [`RELEASES.md`](RELEASES.md#app-de-macos). La firma con
   Developer ID usa endurecimiento de runtime con
-  `assets/branding/Entitlements.plist` vacío (sin JIT ni memoria ejecutable sin
+  `assets/branding/Entitlements.plist` limitado a
+  `com.apple.security.device.audio-input` (sin JIT ni memoria ejecutable sin
   firma).
 
 ## Ask the screen (Windows, Linux X11 y macOS)
@@ -1906,6 +1924,21 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
   (`automations/{editor,trigger_menu}.rs`) añade el trigger «App event» con
   selector de app/tipo/cuenta desde el catálogo cacheado, config/filtro, estado
   de suscripción, «Test», «Retry» y últimas entregas.
+
+## Dictado de voz (STT)
+
+- **Núcleo** (`crates/native-code-core/src/stt/`): TinyASR 0.1.0 (Apache-2.0,
+  Zipformer INT4, streaming + segunda pasada, Silero VAD, end-of-turn),
+  catálogo de packs fijados en `catalog.rs` con revisión de Hugging Face y
+  SHA-256, descarga/progreso/reintento/borrado en `<datos>/stt/models`,
+  captura multiplataforma con cpal (WASAPI/CoreAudio/ALSA), resampler a
+  16 kHz mono (sinc con ventana Blackman) y decodificador WAV. Sin GPUI.
+- **UI** (`dictation.rs`, `conversation.rs`, `settings/pages/voice.rs`):
+  botón de micro en el composer con estados (grabando/transcribiendo/parcial/
+  descarga/error), parada por clic o VAD, cancelación con Esc, inserción del
+  texto en el cursor sin enviar, atajo reasignable (`Chat: Toggle Dictation`,
+  por defecto Ctrl/⌘+Alt+V) y Ajustes → Voice con idioma, pack, descarga,
+  tamaño en disco y borrado. Detalle en [`VOICE.md`](VOICE.md).
 
 ## Deuda técnica conocida (ver ROADMAP)
 

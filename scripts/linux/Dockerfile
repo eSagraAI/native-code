@@ -7,7 +7,7 @@ FROM ubuntu:20.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
   build-essential ca-certificates clang cmake curl dbus desktop-file-utils dpkg-dev file git libclang-dev \
-  libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
+  libasound2-dev libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
   libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
   ninja-build openssh-client perl pkg-config python3 rsync squashfs-tools xz-utils zsh
 RUN set -eu; \

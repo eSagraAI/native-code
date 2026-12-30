@@ -54,6 +54,8 @@ mailparse = "0.19"
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
 md-5 = "0.10"
+tinyasr = "0.1.0"
+cpal = "0.18.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }

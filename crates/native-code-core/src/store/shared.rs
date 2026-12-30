@@ -402,6 +402,17 @@ fn migrate_sessions_to_row_blocks(conn: &Connection, path: &Path) -> Result<(), 
                 ],
             ))?;
         }
+        let stored: i64 = sql(tx.query_row(
+            "SELECT count(*) FROM bot_blocks WHERE session_id=?1",
+            [&session],
+            |row| row.get(0),
+        ))?;
+        if stored != blocks.len() as i64 {
+            return Err(format!(
+                "Row-block migration wrote {stored} rows for {session}, expected {}; legacy history preserved",
+                blocks.len()
+            ));
+        }
         sql(tx.execute(
             "UPDATE sessions SET blocks_json='[]' WHERE id=?1",
             [&session],

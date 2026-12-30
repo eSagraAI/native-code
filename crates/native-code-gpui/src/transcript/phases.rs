@@ -50,6 +50,37 @@ impl Phases {
         let ix = self.groups.partition_point(|group| group.end < end);
         self.groups.get(ix).filter(|group| group.end == end)
     }
+    /// Takes a step out of its phase once a card outside the phase shows it,
+    /// so the phase only counts what it still holds.
+    pub fn absorb(&mut self, message: usize, call: &str) {
+        let Some(group) = self.messages.remove(&message) else {
+            return;
+        };
+        let rest = self
+            .messages
+            .iter()
+            .filter_map(|(&at, &other)| (other == group).then_some(at));
+        let (first, last) = rest.fold((None, None), |(first, last), at| {
+            (
+                Some(first.map_or(at, |first: usize| first.min(at))),
+                last.max(Some(at)),
+            )
+        });
+        let group = &mut self.groups[group];
+        group.steps -= 1;
+        if let Some(index) = group.calls.iter().position(|other| other.id == call) {
+            group.calls.remove(index);
+            let mut summary = crate::activity::SummaryState::default();
+            for call in &group.calls {
+                summary.add(&crate::activity::SummaryItem::from_call(call));
+            }
+            group.summary = summary;
+        }
+        if let (Some(first), Some(last)) = (first, last) {
+            group.start = first;
+            group.last = last;
+        }
+    }
 }
 
 /// Consecutive calls to one connected app, shown as a single row.
@@ -471,6 +502,15 @@ struct TailUndo {
     open: Option<usize>,
 }
 
+/// Web-card tools are drawn outside their work phase, so take them out of the
+/// phase once the card shows them.
+fn absorb_web_cards(result: &mut Phases, facts: &[Option<Arc<super::ToolFacts>>], from: usize) {
+    for (at, facts) in facts.iter().enumerate().skip(from) {
+        if let Some(facts) = facts.as_deref().filter(|facts| facts.is_web_card()) {
+            result.absorb(at, &facts.call.id);
+        }
+    }
+}
 /// Phase state for the whole source, updated incrementally when a patch only
 /// touches the tail so a burst of tool rows does not rescan the whole turn.
 pub(crate) struct Activity {
@@ -523,12 +563,14 @@ impl Activity {
                     activity.result.groups[group].end = rows.len();
                 }
                 activity.shown = ShownRuns::new(activity.result.runs.clone());
+                absorb_web_cards(&mut activity.result, facts, 0);
                 return activity;
             }
         }
         // Unsupported tail (pinned panel, connector, job, leading thoughts):
         // fall back to the full collector without incremental tail state.
-        let result = collect_with_live(rows, facts, 0, live_turn);
+        let mut result = collect_with_live(rows, facts, 0, live_turn);
+        absorb_web_cards(&mut result, facts, 0);
         let leading = leading_after(rows, facts);
         let open = result
             .groups
@@ -606,6 +648,7 @@ impl Activity {
         if let Some(group) = self.open {
             self.result.groups[group].end = rows.len();
         }
+        absorb_web_cards(&mut self.result, facts, first_changed);
         true
     }
 

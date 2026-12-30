@@ -54,8 +54,8 @@ impl RowWriteQueue {
     ) {
         if let Ok(mut state) = self.state.lock() {
             state.pending.push_back(Arc::new(job));
-            // A new change retries a previously failed head job.
-            state.attempts = 0;
+            // The retry counter belongs to the head job; drive() resets it when
+            // it restarts a stopped queue, never an enqueue during a retry wait.
         }
     }
 

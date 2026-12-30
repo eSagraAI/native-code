@@ -378,6 +378,7 @@ impl Bots {
         let cwd = cwd.to_string_lossy().into_owned();
         let name = group.name.clone();
         let store = self.store.clone();
+        let cleanup_store = self.store.clone();
         self.room_creating = Some(room_id.to_owned());
         let created = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
@@ -388,6 +389,7 @@ impl Bots {
         let room = room_id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = created.await;
+            let mut orphan = None;
             let _ = this.update(cx, |this, cx| {
                 if this.room_creating.as_deref() == Some(room.as_str()) {
                     this.room_creating = None;
@@ -395,14 +397,12 @@ impl Bots {
                 match result {
                     Ok(session) => {
                         if this.roster.group(&room).is_none() {
-                            let store = this.store.clone();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    if let Ok(mut db) = locked(&store) {
-                                        let _ = db.delete(session);
-                                    }
-                                })
-                                .detach();
+                            orphan = Some(session);
+                            if this.active_room.as_deref() == Some(room.as_str()) {
+                                this.active_room = None;
+                                this.room_rows = None;
+                                this.room_loading = None;
+                            }
                             return;
                         }
                         if let Some(slot) = this.roster.group_mut(&room) {
@@ -426,6 +426,25 @@ impl Bots {
                     }
                 }
             });
+            if let Some(session) = orphan {
+                let deleted = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut db = locked(&cleanup_store)?;
+                        db.delete(session)
+                    })
+                    .await;
+                if let Err(error) = deleted {
+                    let message = format!("Could not clean up room session: {error}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.error = Some(message.clone());
+                        if this.active_room.as_deref() == Some(room.as_str()) {
+                            this.room_error = Some(message);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
         })
         .detach();
         None

@@ -75,6 +75,10 @@ sessions: it sells no tokens and needs no keys of its own.
   wake automations with events from your apps.
 - **Control layer** — your own MCP servers, skills and instructions,
   injected per turn into every harness without touching any CLI's config.
+- **Local voice dictation** — a microphone in the composer transcribes with
+  TinyASR on this PC (no cloud), with automatic language detection,
+  SHA-256-verified downloadable packs and a rebindable shortcut.
+  ([docs](docs/VOICE.md))
 - **Computer Use and browser** — native Windows control and a built-in
   browser, with per-thread and per-Bot capabilities and a floating PiP.
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
@@ -110,6 +114,7 @@ npm run check   # full local CI: fmt, clippy, tests
 [Bot desktops](docs/BOT_DESKTOPS.md) ·
 [Inbox](docs/INBOX.md) ·
 [Email](docs/EMAIL.md) ·
+[Voice dictation](docs/VOICE.md) ·
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·
 [Limitations](docs/LIMITATIONS.md) ·
@@ -117,6 +122,10 @@ npm run check   # full local CI: fmt, clippy, tests
 [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) ·
 [Changelog](CHANGELOG.md)
+
+## Partners
+
+- **[Malibu](https://malibu.tech/?ref=nativecode)** — Native Code's first free provider: start free with DeepSeek V4.1 Flash, sign in from your browser, no API key to paste and no card.
 
 ## License
 

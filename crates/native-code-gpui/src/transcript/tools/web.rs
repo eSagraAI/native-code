@@ -94,25 +94,71 @@ struct RequestInfo {
     offset: usize,
 }
 
-/// One web search call in a consecutive run, kept with its source row so its
-/// card selectors and timings stay stable across rebuilds.
+/// What a search asked and how much it found, read once from its call.
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WebSearchFacts {
+    query: String,
+    key: String,
+    results: usize,
+}
+
+impl WebSearchFacts {
+    pub(crate) fn read(call: &ToolCall) -> Self {
+        let info = request_info(call);
+        let query = normalized_query(&info.query);
+        let key = if query.is_empty() {
+            format!("id:{}", call.id)
+        } else {
+            format!("{}:{query}", info.offset)
+        };
+        let query = match (query.is_empty(), info.offset) {
+            (true, _) => "Untitled search".to_owned(),
+            (false, 0) => query,
+            (false, offset) => format!("{query} \u{00b7} from {}", offset + 1),
+        };
+        Self {
+            query,
+            key,
+            results: search_result_count(call, &info),
+        }
+    }
+}
+
+/// One web search call in a group, kept with its source row so its card
+/// selectors and timings stay stable across rebuilds.
+#[derive(Clone, Debug)]
 pub(crate) struct WebSearchItem {
     pub at: usize,
     pub call: std::sync::Arc<ToolCall>,
+    pub facts: std::sync::Arc<WebSearchFacts>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl WebSearchItem {
+    /// The query and page asked for, equal when a call repeats another.
+    pub(crate) fn page(&self) -> &str {
+        &self.facts.key
+    }
+}
+
+#[derive(Clone, Debug)]
 struct WebSearchEntry {
     at: usize,
     call: std::sync::Arc<ToolCall>,
     repeat: usize,
-    query: String,
-    key: String,
+    facts: std::sync::Arc<WebSearchFacts>,
 }
 
-/// Presentation summary for a consecutive run of web searches: deduplicated
-/// by normalized query, with aggregated result and state counts.
+impl PartialEq for WebSearchEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at
+            && self.repeat == other.repeat
+            && self.facts == other.facts
+            && (Arc::ptr_eq(&self.call, &other.call) || self.call == other.call)
+    }
+}
+
+/// Presentation summary for the web searches one card stands for:
+/// deduplicated by query and page, with aggregated result and state counts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WebSearchSummary {
     pub total: usize,
@@ -842,28 +888,18 @@ fn normalized_query(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn search_query_key(call: &ToolCall) -> String {
-    let query = normalized_query(&request_info(call).query);
-    if query.is_empty() {
-        format!("id:{}", call.id)
-    } else {
-        query
-    }
-}
-
-fn search_result_count(call: &ToolCall) -> usize {
+fn search_result_count(call: &ToolCall, info: &RequestInfo) -> usize {
     if call.state != ToolState::Completed || call.output.trim().is_empty() {
         return 0;
     }
-    let info = request_info(call);
-    analyze_output(&call.output, WebStep::Search, &info)
+    analyze_output(&call.output, WebStep::Search, info)
         .search
         .map_or(0, |view| view.results.len())
 }
 
-fn representative_rank(call: &ToolCall) -> (u8, usize) {
+fn representative_rank(call: &ToolCall, facts: &WebSearchFacts) -> (u8, usize) {
     match call.state {
-        ToolState::Completed => (3, search_result_count(call)),
+        ToolState::Completed => (3, facts.results),
         ToolState::Running => (2, 0),
         ToolState::Failed => (1, 0),
         ToolState::Cancelled => (0, 0),
@@ -877,42 +913,39 @@ impl WebSearchSummary {
             ..Default::default()
         };
         for item in items {
-            match item.call.state {
-                ToolState::Running => summary.running += 1,
-                ToolState::Completed => {}
-                ToolState::Failed => summary.failed += 1,
-                ToolState::Cancelled => summary.cancelled += 1,
+            if item.call.state == ToolState::Running {
+                summary.running += 1;
             }
-            let query = normalized_query(&request_info(&item.call).query);
-            let display = if query.is_empty() {
-                "Untitled search".to_owned()
-            } else {
-                query
-            };
-            let key = search_query_key(&item.call);
-            if let Some(entry) = summary.entries.iter_mut().find(|entry| entry.key == key) {
+            if let Some(entry) = summary
+                .entries
+                .iter_mut()
+                .find(|entry| entry.facts.key == item.facts.key)
+            {
                 entry.repeat += 1;
-                if representative_rank(&item.call) >= representative_rank(&entry.call) {
+                if representative_rank(&item.call, &item.facts)
+                    >= representative_rank(&entry.call, &entry.facts)
+                {
                     entry.call = item.call.clone();
-                    if display != "Untitled search" {
-                        entry.query = display;
-                    }
+                    entry.facts = item.facts.clone();
                 }
             } else {
                 summary.entries.push(WebSearchEntry {
                     at: item.at,
                     call: item.call.clone(),
                     repeat: 1,
-                    query: display,
-                    key,
+                    facts: item.facts.clone(),
                 });
             }
         }
-        summary.results = summary
-            .entries
-            .iter()
-            .map(|entry| search_result_count(&entry.call))
-            .sum();
+        // A search that worked on a second try is not a failure.
+        for entry in &summary.entries {
+            match entry.call.state {
+                ToolState::Failed => summary.failed += 1,
+                ToolState::Cancelled => summary.cancelled += 1,
+                ToolState::Running | ToolState::Completed => {}
+            }
+            summary.results += entry.facts.results;
+        }
         summary
     }
 
@@ -2866,7 +2899,7 @@ impl TranscriptView {
 
         let mut chips: Vec<AnyElement> = Vec::new();
         for (index, entry) in summary.entries.iter().enumerate().take(3) {
-            let mut text = truncate_message(&entry.query, 56);
+            let mut text = truncate_message(&entry.facts.query, 56);
             if entry.repeat > 1 {
                 text.push_str(&format!(" \u{00d7}{}", entry.repeat));
             }
@@ -3731,43 +3764,41 @@ mod tests {
         assert!(result.size.width <= card.size.width);
     }
 
+    fn search_item(at: usize, call: ToolCall) -> WebSearchItem {
+        WebSearchItem {
+            at,
+            facts: std::sync::Arc::new(WebSearchFacts::read(&call)),
+            call: std::sync::Arc::new(call),
+        }
+    }
+
     #[test]
     fn summaries_dedupe_queries_and_count_unique_results() {
         let items = vec![
-            WebSearchItem {
-                at: 1,
-                call: std::sync::Arc::new(search_call_for(
+            search_item(
+                1,
+                search_call_for(
                     "q1",
                     " rust  async ",
                     ToolState::Completed,
                     &search_output(5),
-                )),
-            },
-            WebSearchItem {
-                at: 2,
-                call: std::sync::Arc::new(search_call_for(
-                    "q2",
-                    "rust async",
-                    ToolState::Completed,
-                    &search_output(5),
-                )),
-            },
-            WebSearchItem {
-                at: 3,
-                call: std::sync::Arc::new(search_call_for(
-                    "q3",
-                    "rust gui",
-                    ToolState::Completed,
-                    &search_output(3),
-                )),
-            },
+                ),
+            ),
+            search_item(
+                2,
+                search_call_for("q2", "rust async", ToolState::Completed, &search_output(5)),
+            ),
+            search_item(
+                3,
+                search_call_for("q3", "rust gui", ToolState::Completed, &search_output(3)),
+            ),
         ];
         let summary = WebSearchSummary::from_items(&items);
         assert_eq!(summary.total, 3);
         assert_eq!(summary.entries.len(), 2);
         assert_eq!(summary.entries[0].at, 1);
         assert_eq!(summary.entries[0].repeat, 2);
-        assert_eq!(summary.entries[0].query, "rust async");
+        assert_eq!(summary.entries[0].facts.query, "rust async");
         assert_eq!(summary.results, 8);
         assert_eq!(summary.title(), "3 web searches \u{00b7} 8 results");
         assert_eq!(summary.state(), ToolState::Completed);
@@ -3883,7 +3914,7 @@ mod tests {
     #[gpui::test]
     fn prose_and_page_reads_split_search_groups(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (window, _transcript) = open_card(
+        let (window, transcript) = open_card(
             cx,
             vec![
                 row("user", "Search the web"),
@@ -3902,6 +3933,16 @@ mod tests {
                 row("assistant", "Done."),
             ],
         );
+        {
+            // The answer folds the prose away, but never the page read.
+            let visual = &mut render_card(window, cx);
+            assert!(visual.debug_bounds("web-group-1").is_some());
+            assert!(visual.debug_bounds("web-card-5").is_some());
+        }
+        transcript.update(cx, |view, cx| {
+            view.work_folds.insert(1, true);
+            view.rebuild(0, cx);
+        });
         let visual = &mut render_card(window, cx);
         assert!(visual.debug_bounds("web-group-1").is_none());
         assert!(visual.debug_bounds("web-group-3").is_none());

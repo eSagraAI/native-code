@@ -9,14 +9,38 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **On-device speech-to-text dictation (TinyASR).** A microphone button in the
+  chat composer dictates into the focused composer without sending the message:
+  live partials, stop by click or end-of-turn/Silero VAD, Esc cancels without
+  touching the draft, and errors explain missing microphones or denied
+  permissions. Text is inserted at the cursor and stays editable.
+- **Speech models on demand.** Pinned TinyASR Zipformer INT4 packs
+  (`en-es-it-pt` by default, plus every other pack) and shared Silero VAD,
+  tinylid and tinypar files download on demand from the pinned Hugging Face
+  revision into `<data>/stt/models`, verify the compressed (and measured
+  uncompressed) SHA-256 before installing, retry transient failures, work
+  offline afterwards, show progress and disk usage, and can be deleted per pack
+  or all at once. Automatic language detection uses tinylid. Licensing and
+  attribution: TinyASR (Apache-2.0), Silero VAD (MIT), YODAS v3 (CC BY 3.0).
+- **Settings → Voice and a rebindable dictation shortcut.** Toggle dictation,
+  choose automatic or explicit language, manage speech packs and storage, and
+  rebind or disable `Chat: Toggle Dictation` (Ctrl/⌘+Alt+V by default) from
+  Voice or Keybindings. Dictation can also be disabled entirely.
+- **Native microphone capture across desktops.** cpal uses WASAPI on Windows,
+  CoreAudio on macOS (with `NSMicrophoneUsageDescription` and the audio-input
+  entitlement) and ALSA on Linux (`libasound2-dev` at build time); audio is
+  downmixed and resampled to 16 kHz mono off the UI thread.
 - **Malibu is the first free preset in onboarding and Settings → Providers.**
   **Start free with Malibu** signs in with RFC 8628 browser device auth
   (`POST /v1/auth/device/start` / `poll`), stores the scoped `mp_...` key only
   in the encrypted Vault, reads the live `GET /v1/models` catalog including
-  `free_access` tiers, picks a tier-aware free default (`glm-5.3-flash-free`
+  `free_access` tiers, picks a tier-aware free default (`gpt-6-luna-free`
   for Test Drive signups, `deepseek-v4.1-flash-1214-free` when available),
   shows available and locked free routes with the tier reason, and offers
-  refresh, reconnect and disconnect. Tool-calling threads and Bots run through
+  refresh, reconnect and disconnect. Device sign-in sends `ref=nativecode` in
+  the start request; sign-in links and the **Malibu Console**
+  upgrade link carry the Native Code referral parameter (`ref=nativecode`)
+  while preserving the device-flow query parameters. Tool-calling threads and Bots run through
   the managed Pi harness: Native Code merges a `malibu` provider into
   `~/.pi/agent/models.json` idempotently (with a one-time backup, other
   providers untouched and an `apiKey` that interpolates `$MALIBU_API_KEY`) and injects
@@ -83,6 +107,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   changed message and refresh the phase header and rail tail in place; reveal
   frames reuse the same tail path. The replay CLI accepts `REPLAY_TOOLS` and
   `REPLAY_TOOL_KB` to generate 16 KB tool bursts for profiling.
+- **Background job cards redesigned.** A running job and its result now share one
+  card: an icon for the kind of work (shell, build, checks, tests, search, Git,
+  JavaScript, process, agent) with its live state on the corner, a title, one
+  readable line (the test counts, Cargo's `Finished` line, the last thing it
+  printed or the command without its `cd`/`export` setup), how long it took and
+  its state. A failed job shows its first error and exit code without opening it.
+  Opening a card, also with the keyboard and also while the job runs, shows when
+  it started, its duration, the whole command or script and its output. Durations
+  go from launch to result and are left out when a time is missing. A script sent
+  to the background keeps its own title and code instead of reading "Eval js".
+  Launched thread cards use the same surface, state badge and progress line, and
+  nothing moves under reduced motion.
 - **Performance audit follow-up (P0-1, P0-2, P0-3, P1-1, P1-2, P1-4, P1-5, P1-6, P1-8, P2-2, P2-4, P2-5, P2-6, P3-2, P3-3):**
   the transcript caches parsed tool facts (`ToolFacts`, `Arc<ToolCall>`) and reuses them
   across rebuilds, phases, web groups, activity panels, launch cards and git turns;
@@ -122,6 +158,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Fixed
 
+- **One card per started thread.** Steering a thread, or an agent following it up
+  in a later turn, updates the card it already has instead of adding another
+  "started a thread" card, on the desktop and on the phone. A session that two
+  threads of a Bot worked with is kept as one launch, with the times and result
+  the app had learned about it.
+- **Web searches no longer pile up.** Searches in a turn share one card unless
+  something you can read stands between them: a background job, reasoning,
+  another tool or commentary folded away with the work no longer splits them.
+  Asking the same query again in the turn counts on the card that has it, a
+  search that worked on a second try is not reported as failed, and another page
+  of the same query keeps its own results instead of being hidden as a repeat.
+  The empty "Ran a tool" line above a search card is gone.
+- **Job reports without a command are recognized when their output has
+  parentheses;** they used to read "Background job sent an update".
 - **Consecutive web searches no longer pile up as repeated cards.** The
   transcript now groups consecutive `web_search` calls into one compact,
   collapsed-by-default group (`N web searches · M results`) with query chips,

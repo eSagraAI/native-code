@@ -786,12 +786,17 @@ fn bot_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
         // LaunchedSessionCard: the sessions the run started, under its
         // reply once it settles, as the desktop's chat shows them.
         if !run_live {
-            let sessions: Vec<Value> = desk::run_launches(rows, run.prompt, run.end, |id| {
-                source.launches.contains_key(&id)
-            })
-            .into_iter()
-            .filter_map(|id| source.launches.get(&id).cloned())
-            .collect();
+            let known = |id| source.launches.contains_key(&id);
+            let mut launched = desk::run_launches(rows, run.prompt, run.end, known);
+            if !launched.is_empty() {
+                // A thread keeps the card of the run that started it.
+                let earlier = desk::run_launches(rows, 0, run.prompt, known);
+                launched.retain(|id| !earlier.contains(id));
+            }
+            let sessions: Vec<Value> = launched
+                .iter()
+                .filter_map(|id| source.launches.get(id).cloned())
+                .collect();
             if !sessions.is_empty() {
                 items.push(json!({
                     "type": "sessions",
@@ -1317,6 +1322,42 @@ mod tests {
         live.bot = Some("Ada");
         let turn = &all(&live)[0];
         assert_eq!(types(turn), ["user", "text", "header"]);
+    }
+
+    #[test]
+    fn a_followed_up_session_stays_on_the_card_of_the_run_that_started_it() {
+        let app = |action: &str| {
+            let mut call: ToolCall = serde_json::from_str(
+                &tool(
+                    "Bash",
+                    json!({"command": format!("native-code app {action} --json {{}}")}),
+                    ToolState::Completed,
+                )
+                .text,
+            )
+            .unwrap();
+            call.output = r#"{"ok":true,"result":{"sessionId":7,"accepted":true}}"#.into();
+            row("tool", &serde_json::to_string(&call).unwrap())
+        };
+        let rows = [
+            sent("user", "Fix the composer", 1_000),
+            app("sessions.start"),
+            row("assistant", "Started a session on it."),
+            sent("user", "Tell it to keep the shortcuts", 2_000),
+            app("sessions.send"),
+            row("assistant", "Told it."),
+        ];
+        let infos = HashMap::new();
+        let launches = HashMap::from([(7, json!({"id": "s-7", "state": "working"}))]);
+        let mut bot = source(&rows, &infos, false);
+        bot.bot = Some("Ada");
+        bot.launches = &launches;
+        let cards: usize = all(&bot)
+            .iter()
+            .flat_map(types)
+            .filter(|kind| *kind == "sessions")
+            .count();
+        assert_eq!(cards, 1);
     }
 
     #[test]
