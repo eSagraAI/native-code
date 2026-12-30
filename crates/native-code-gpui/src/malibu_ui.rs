@@ -95,12 +95,13 @@ impl LoginUi {
             transient: None,
         }
     }
-    fn open_url(&self) -> &str {
-        if self.verification_uri_complete.trim().is_empty() {
+    fn open_url(&self) -> String {
+        let base = if self.verification_uri_complete.trim().is_empty() {
             &self.verification_uri
         } else {
             &self.verification_uri_complete
-        }
+        };
+        malibu::referral_url(base)
     }
 }
 
@@ -327,7 +328,7 @@ pub(crate) fn start_login<T: MalibuHost>(this: &mut T, cx: &mut Context<T>) {
                     }
                     match message {
                         LoginMessage::Auth(auth) => {
-                            let url = auth.open_url().to_owned();
+                            let url = auth.open_url();
                             state.login = Some(LoginUi::from_auth(auth));
                             cx.open_url(&url);
                             cx.notify();
@@ -695,7 +696,7 @@ fn button(
     }
 }
 
-fn link_button(id: &'static str, label: &'static str, url: &'static str) -> Stateful<Div> {
+fn link_button(id: &'static str, label: &'static str, url: String) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -713,7 +714,7 @@ fn link_button(id: &'static str, label: &'static str, url: &'static str) -> Stat
         .text_color(accent_color())
         .hover(|style| style.bg(accent_color().opacity(0.1)))
         .child(label)
-        .on_click(move |_, _, cx| cx.open_url(url))
+        .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
 fn error_row(selector: &'static str, text: String, tint: Hsla) -> AnyElement {
@@ -973,7 +974,7 @@ pub(crate) fn render_card<T: MalibuHost>(
     }
 
     if let Some(login) = &login {
-        let open_url = login.open_url().to_owned();
+        let open_url = login.open_url();
         let minutes = (login.expires_in / 60).max(1);
         let mut panel = div()
             .debug_selector(|| "malibu-login-panel".into())
@@ -1120,7 +1121,7 @@ pub(crate) fn render_card<T: MalibuHost>(
                 .child(link_button(
                     "malibu-console",
                     "Malibu Console ↗",
-                    malibu::CONSOLE_URL,
+                    malibu::console_url(),
                 )),
         );
 
@@ -1518,13 +1519,6 @@ pub(crate) fn test_catalog() -> Catalog {
             "object": "list",
             "data": [
                 {
-                    "id": "glm-5.3-flash-free",
-                    "modality": "chat",
-                    "capabilities": {"tools": true, "reasoning": true, "vision": false, "context_length": 131072, "max_output_tokens": 16384},
-                    "max_context_tokens": 131072,
-                    "free_access": {"min_tier": "test_drive", "requires": "verified_account", "paid_alternative": "glm-5.3-flash"}
-                },
-                {
                     "id": "deepseek-v4.1-flash-1214-free",
                     "modality": "chat",
                     "capabilities": {"tools": true, "reasoning": true, "vision": true, "context_length": 1048576, "max_output_tokens": 131072},
@@ -1541,7 +1535,8 @@ pub(crate) fn test_catalog() -> Catalog {
                     "id": "gpt-6-luna-free",
                     "modality": "chat",
                     "capabilities": {"tools": true, "reasoning": true, "vision": false, "context_length": 131072, "max_output_tokens": 32768},
-                    "free_access": {"min_tier": "pro_plus", "requires": "pro_max_or_unlimited_subscription", "paid_alternative": "gpt-6-luna"}
+                    "max_context_tokens": 131072,
+                    "free_access": {"min_tier": "test_drive", "requires": "verified_account", "paid_alternative": "gpt-6-luna"}
                 },
                 {
                     "id": "deepseek-v4.1-flash-1214",
