@@ -26,6 +26,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Performance audit follow-up (P0-1, P0-2, P1-1, P1-2, P1-6, P1-8, P3-2, P3-3):**
+  the transcript caches parsed tool facts (`ToolFacts`, `Arc<ToolCall>`) and reuses them
+  across rebuilds, phases, web groups, activity panels, launch cards and git turns;
+  streaming updates coalesce into one patch per frame without crossing finish,
+  approval, question, delivery, config or worktree boundaries. Bots read spending
+  budgets from the in-memory overview, refresh after usage is recorded, notify only
+  when a tick changes state and re-check budgets in the background before launching
+  a scheduled run. Projects & threads releases the store between snippet loads,
+  turn receipts update only the settings sidecar (`session_account_id` /
+  `save_turn_info`), and the command palette ranks file matches with a top-40 heap
+  on a background worker. Diagnostics now log silent busy seconds, the last UI
+  operation on stalls, slow store holders/waiters and tool-row parse counts; host
+  CPU/memory pressure works on Windows and Linux, Linux file watches skip ignored
+  trees, hover/health caches are bounded to 256 entries, and SQLite writers use WAL
+  with `synchronous=NORMAL` and a 64 MiB page cache.
 - **macOS packaging metadata and entitlements:** `assets/branding/Entitlements.plist`
   no longer requests `com.apple.security.cs.allow-jit` or
   `com.apple.security.cs.allow-unsigned-executable-memory`; hardened-runtime

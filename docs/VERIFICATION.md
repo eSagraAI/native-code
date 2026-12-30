@@ -58,6 +58,65 @@ model is selected; Settings exposes a search entry for the preset.
 
 Not executed: full core/GPUI suites, macOS/Linux builds, a real Malibu
 device approval, or a live Pi chat turn against Malibu.
+## Arreglos de rendimiento de la auditoría: transcripción, presupuestos y persistencia (2026-12-30)
+
+Rama `nc/native-3600006428066497-1798600252098` sobre `dev` (`bcb7860`),
+Windows 11 x64, Rust 1.100.1. Datos y binarios aislados en el directorio de
+trabajo temporal del worktree; no se tocó la app abierta del usuario, `dev` ni
+`main`. La lista completa de cambios y lo pendiente está en
+[`docs/PERFORMANCE.md`](PERFORMANCE.md).
+
+**Implementado.** P0-1 (pasos 1-2 y 6): caché `ToolFacts`/`Arc<ToolCall>` en la
+transcripción, fases, grupos web, paneles de actividad, tarjetas y turnos Git;
+agrupación de actualizaciones de streaming en un parche por frame (sin cruzar
+`finished`, aprobaciones, preguntas, entrega, configuración, worktree,
+background ni título). P0-2: presupuestos de Bots desde `budget_overview` en
+memoria, tick sin candado, refresco tras registrar gasto y recomprobación en
+segundo plano antes de lanzar. P1-1: un candado por hilo al leer extractos en
+Projects & threads. P1-2: `Store::session_account_id` y
+`Store::save_turn_info` ligeros, con paridad nativa/compartida/remota. P1-6:
+`fuzzy_score` y montículo top-40 en core; nombres de fichero puntuados en
+segundo plano en la paleta. P1-8: segundos sin frames con hilo principal >50 %,
+última operación de interfaz en el watchdog, retenedores/esperas lentas del
+almacén, contador `transcript:tool_parse` y resumen de arranque en `info`.
+P3-2/P3-3 y P0-3 paso 4 parcial: CPU/memoria en Windows/Linux, vigilantes Linux
+sin directorios ignorados, cachés acotadas a 256 y pragmas SQLite
+(`WAL`, `synchronous=NORMAL`, `cache_size=-65536`).
+
+**Medido (replay de `scripts/perf/fake-claude-stream.py`, 8 s tras 3 s de
+calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
+
+| Escenario | Antes (informe de auditoría) | Después (esta rama) |
+| --- | --- | --- |
+| 300 herramientas de 16 KB + texto | Principal 70-85 %; 1 fps | 36 fps de media (mín. 26), principal 18,1 % de media (máx. 28,1 %), `transcript:tool_parse=0` en régimen |
+| 800 herramientas de 16 KB + texto | 0 fps desde el segundo 6; congelada | 34,9 fps de media (mín. 25), principal 16,1 % de media (máx. 21,7 %), ningún segundo sin frames, `transcript:tool_parse=0` |
+
+**Comprobaciones ejecutadas.**
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | OK |
+| `cargo check --locked --all-targets --profile native-dev` | OK |
+| `npm run check:fast` | OK — 29 pasan, 0 fallan, 3 omitidas (32) |
+| Core: `usage_ledger::budget` (incluye `overview_blocks_from_memory_like_the_store_query`) | OK — 4 pasan |
+| Core: `search::tests` (incluye paridad del montículo top-40) + `store::tests::session_account_id_and_turn_info_match_full_agent_settings` | OK — 9 pasan |
+| Core: `store::shared::tests::light_account_and_receipt_never_decode_blocks` | OK — 1 pasa |
+| Core: `resources::tests` (incluye `host_usage_reports_memory_pressure_and_cpu`) | OK — 2 pasan |
+| Core: `mcp_registry::tests::health_cache_stays_bounded_after_a_thousand_servers` | OK — 1 pasa |
+| GPUI: `bots::tests::scheduler_tick_returns_while_the_store_lock_is_held` | OK — termina en <5 ms con el candado retenido en otro hilo |
+| GPUI: `search::tests::app_search_debounce_scope_keyboard_and_stale_results` | OK — 1 pasa |
+| GPUI: `runtime::stream_coalesce_tests` | OK — 2 pasan |
+| GPUI: `transcript::` | 220 pasan, 1 falla: `a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, fallo preexistente en `dev` ya documentado arriba |
+| GPUI: `transcript::user_links::tests::hover_card_caches_stay_bounded_after_a_thousand_links` | OK — 1 pasa |
+
+**No ejecutado / pendiente.** No se compiló para Linux ni macOS en esta rama
+(solo Windows; los cambios nuevos de plataforma están bajo `cfg(windows)` y
+`cfg(target_os = "linux")`). No se repitieron los bancos de contención de
+almacén ni las mediciones de paleta/Projects; los tiempos de `write_rows` con
+15 MB no cambian hasta la migración a bloques por fila (P1-14), que no se hizo.
+El resto de partidas de la lista de la auditoría (P0-1 pasos 3-5, P0-3 pasos
+1-3, P1-3/P1-4/P1-5/P1-7, P2-1 a P2-6, P3-1) quedan pendientes y se detallan
+en `docs/PERFORMANCE.md`.
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
