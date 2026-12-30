@@ -297,13 +297,14 @@ failure already documented on `dev`).
 
 ## Remaining checklist: incremental Bot chats (item 13, P1-7)
 
-- Bot transcripts (`TranscriptView::bot_mode`) reuse the tail path from item 4.
-  `patch_view_inner` no longer excludes `self.bot`; when a patch appends a new
-  source message, `rebuild_rows_inner` rewinds by one message to the previous
-  source row's display start so the previous row's transient `Actions`/`Activity`
-  rows are replaced rather than kept (this also fixes the same duplication in
-  regular chats). The Bot group prompt rewind is skipped when the tail path is
-  active.
+- Bot transcripts (`TranscriptView::bot_mode`) reuse the tail path from item 4 for
+  hidden tool rows only; Bot prose and attachment manifests rebuild the group
+  because they can reorder follow-ups or refresh a prompt's attachments. When a
+  patch appends a new source message, `rebuild_rows_inner` rewinds by one message
+  to the previous source row's display start so the previous row's transient
+  `Actions`/`Activity` rows are replaced rather than kept (this also fixes the
+  same duplication in regular chats). The Bot group prompt rewind is skipped when
+  the tail path is active.
 - Bot tool rows still produce no display rows, but the turn snapshot, activity
   cache and per-row work stay constant per update; `bot_tool_burst_takes_the_tail_path_without_growing_rows`
   checks 40 tool rows with `tail_rebuilds` counts, `Actions` count <= 1 and
@@ -341,3 +342,26 @@ Checks: `cargo build ... --profile native-dev --bin native-code`; transcript
 tests (`transcript::incremental_tail_tests`, `transcript::phases`,
 `transcript::history`) — 19 passed, 1 pre-existing failure
 (`phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`).
+
+## Remaining checklist: profile, platforms and caches (item 19, P3)
+
+Verified on Windows x64 in this branch:
+
+- P3-3 caches are bounded: `transcript::user_links::{ITEMS, DETAILS}` use
+  `CACHE_LIMIT = 256` with oldest-entry eviction, and
+  `native_code_core::mcp_registry::HEALTH_CACHE` uses
+  `HEALTH_CACHE_LIMIT = 256`; tests assert the user-links bound and the
+  registry cache path is exercised by the core test suite.
+- P3-2 Windows memory pressure uses `GlobalMemoryStatusEx` and Linux uses
+  `/proc/meminfo`; the Linux `fs_watch` path registers only relevant folders.
+  These platform branches were not run on macOS or Linux in this worktree.
+
+Not done / not verified:
+
+- P3-1 release LTO was left unchanged. The audit measured thin LTO with one code
+  unit at 127.4 MB vs 134.9 MB and no startup improvement (438 ms vs 408 ms
+  median, within noise), so it was not enabled without a size-driven request;
+  no release build or size comparison was rerun here.
+- macOS and Linux builds/tests, including platform resource pressure and
+  inotify watches, were not executed; report them as unverified until run on
+  those hosts.

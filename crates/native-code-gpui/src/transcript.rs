@@ -4735,9 +4735,6 @@ impl TranscriptView {
         #[cfg(test)]
         {
             self.rebuild_passes += 1;
-            if tail_ok {
-                self.tail_rebuilds += 1;
-            }
         }
         // A live step card outside the rebuilt suffix would outlive its turn.
         let start = self
@@ -4801,6 +4798,13 @@ impl TranscriptView {
             && !force_full
             && !self.document
             && !layout_changed
+            // Bot prose and manifests can reorder follow-ups or refresh a
+            // prompt's attachments; only hidden tool rows take the tail path.
+            && (!self.bot
+                || self
+                    .source
+                    .get(start)
+                    .is_some_and(|row| row.role == "tool"))
             && self
                 .facts
                 .get(scan_from.min(self.facts.len())..)
@@ -4810,6 +4814,10 @@ impl TranscriptView {
                         .flatten()
                         .all(|facts| facts.web_step.is_none() && facts.image_step.is_none())
                 });
+        #[cfg(test)]
+        if tail_ok {
+            self.tail_rebuilds += 1;
+        }
         let activity_arc = self.ensure_activity();
         let activity = activity_arc.phases();
         let live_runs = activity_arc.shown_runs();
@@ -10918,9 +10926,10 @@ mod incremental_tail_tests {
                     "Bot tools stay in the activity trail"
                 );
             }
+            let tail_after_tools = view.tail_rebuilds;
             view.patch(source_len, vec![row("assistant", "All checks pass.")], cx);
             source_len += 1;
-            assert_eq!(view.tail_rebuilds, tail_before + 40 * 2 + 1);
+            assert_eq!(view.tail_rebuilds, tail_after_tools);
             assert!(view.rows.len() <= 8);
             assert!(
                 view.rows
@@ -10929,12 +10938,14 @@ mod incremental_tail_tests {
                     .count()
                     <= 1
             );
+            // Bot prose rebuilds the group (follow-ups and hidden prose can
+            // move), unlike the tool burst.
             view.patch(
                 source_len - 1,
                 vec![row("assistant", "All checks pass. Done.")],
                 cx,
             );
-            assert_eq!(view.tail_rebuilds, tail_before + 40 * 2 + 2);
+            assert_eq!(view.tail_rebuilds, tail_after_tools);
             assert_eq!(view.messages.len(), source_len);
         });
     }

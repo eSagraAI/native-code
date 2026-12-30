@@ -30,7 +30,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   rebuild path for streaming tool bursts and continuation prose. A tail update
   rebuilds the previous source message together with the new one, replacing
   transient actions/activity rows instead of duplicating them, and Bot tool rows
-  stay in the activity trail with bounded display rows. `NATIVE_CODE_PERF_BOT`
+  stay in the activity trail with bounded display rows; Bot prose and attachment
+  manifests keep the full group rebuild. `NATIVE_CODE_PERF_BOT`
   opens a Bot chat at launch for replay profiling; `NATIVE_CODE_PERF_BOT_FULL`
   forces the previous full-turn rebuild as the comparison baseline in debug
   builds.
