@@ -74,6 +74,8 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "NSEvent", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSScreen", "NSPanel", "NSGraphics", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage"] }
 raw-window-handle = "0.6"
+# Sandboxed WKWebView for generated Bot HTML documents, not the app UI; every
+# listed feature gates an API used by bots/html.rs.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSData", "NSNotification", "NSOperation", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle"] }
 objc2-user-notifications = "0.3"

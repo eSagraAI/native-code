@@ -7,6 +7,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Changed
+
+- **macOS packaging metadata and entitlements:** `assets/branding/Entitlements.plist`
+  no longer requests `com.apple.security.cs.allow-jit` or
+  `com.apple.security.cs.allow-unsigned-executable-memory`; hardened-runtime
+  builds need no extra entitlements (QuickJS is interpreter-only, Metal shaders
+  compile through the system service, and WebKit runs content out of process).
+  `scripts/package-host.sh` now targets macOS 12.3 for both host architectures,
+  matching the app's `LSMinimumSystemVersion`.
+- **Docs describe the macOS WebKit usage accurately:** the app UI has no
+  webview, while generated Bot HTML documents render in an opaque,
+  non-persistent `WKWebView` on macOS (the only `WebKit.framework` linkage);
+  Windows and Linux keep the text fallback. `objc2-web-kit` carries a comment
+  mapping every enabled feature to `bots/html.rs`.
+
 ### Fixed
 
 - **Consecutive web searches no longer pile up as repeated cards.** The

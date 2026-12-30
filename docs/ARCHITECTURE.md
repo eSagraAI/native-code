@@ -9,7 +9,9 @@
 ## Principios
 
 1. **Nativo primero**: la interfaz se dibuja con GPUI (GPU) y el motor es Rust.
-   No hay webview, React, Tauri ni Node en tiempo de ejecución.
+   No hay webview de aplicación, React, Tauri ni Node en tiempo de ejecución.
+   El único uso de `WebKit.framework` en macOS es el `WKWebView` aislado que
+   muestra los documentos HTML generados por los Bots.
 2. **Rendimiento percibido**: la E/S de proveedores, el parseo, el acceso a
    archivos y la persistencia se ejecutan fuera del hilo de UI.
 3. **Procesamiento integrado**: el editor, los diagramas Mermaid, los visuales
@@ -1738,9 +1740,16 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
 - **Rutas**: datos en `~/Library/Application Support`; el bundle
   `Native Code.app` declara `LSMinimumSystemVersion` 12.3, `CFBundleIconFile`
   `icon.icns` y `NSAppleEventsUsageDescription`.
+- **Documentos HTML**: `bots/html.rs` aloja un `WKWebView` sin puente con la
+  app, con almacén no persistente, CSP sin `connect-src`/`frame-src` y
+  navegación externa abierta en el navegador del sistema; de ahí viene el
+  enlace de `WebKit.framework`. La interfaz y Windows/Linux no usan webview.
 - La app se empaqueta con `scripts/package-macos.sh` y `scripts/package-native.mjs
   macos` (`.dmg` y `.zip` ad-hoc, o `.app.tar.gz` firmado y notarizado con
-  Developer ID); ver [`RELEASES.md`](RELEASES.md#app-de-macos).
+  Developer ID); ver [`RELEASES.md`](RELEASES.md#app-de-macos). La firma con
+  Developer ID usa endurecimiento de runtime con
+  `assets/branding/Entitlements.plist` vacío (sin JIT ni memoria ejecutable sin
+  firma).
 
 ## Ask the screen (Windows, Linux X11 y macOS)
 
