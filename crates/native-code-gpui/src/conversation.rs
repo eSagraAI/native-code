@@ -888,11 +888,19 @@ impl Conversation {
         });
         let plan_store = store.clone();
         let plan_session = summary.id;
-        let plan_changes = locked(&store)
-            .ok()
-            .map(|guard| guard.subscribe_todo_changes());
         let plan_watch = cx.spawn(async move |this, cx| {
-            let Some(changes) = plan_changes else {
+            // Register off the interface thread so a save in progress cannot
+            // hold up opening a thread.
+            let store = plan_store.clone();
+            let changes = cx
+                .background_executor()
+                .spawn(async move {
+                    locked(&store)
+                        .ok()
+                        .map(|guard| guard.subscribe_todo_changes())
+                })
+                .await;
+            let Some(changes) = changes else {
                 return;
             };
             loop {
@@ -1099,46 +1107,63 @@ impl Conversation {
             .as_ref()
             .map(|context| context.bot.capabilities);
         let work = cx.background_executor().spawn(async move {
-            let settings = locked(&store).and_then(|s| s.agent_settings(id));
-            (
-                locked(&store)
-                    .and_then(|s| {
-                        let history = s.load(id)?;
-                        let edits = if bot {
-                            Vec::new()
-                        } else {
-                            git_actions::restored_session_edits(&s, id, &history.rows)?
-                        };
-                        Ok((history, edits))
-                    })
-                    .map(|(history, edits)| {
-                        (
-                            crate::transcript::PreparedHistory::new(history.rows, bot),
-                            edits,
-                        )
-                    }),
-                settings,
-                locked(&store).and_then(|s| s.context_usage(id)),
-                locked(&store).and_then(|s| s.follow_ups(id)),
-                locked(&store).and_then(|s| s.history_before(id)),
-                native_code_core::sandbox::global()
-                    .map(|service| service.providers().iter().any(|provider| provider.has_key))
-                    .unwrap_or(false),
-                {
-                    use native_code_core::capabilities::{Capability, resolve};
-                    let thread = locked(&store)
-                        .and_then(|s| s.session_capabilities(id))
-                        .unwrap_or_default();
-                    resolve(native_code_core::capabilities::global(), thread, bot_caps)
-                        .get(Capability::Sandbox)
-                },
-                locked(&store)
-                    .and_then(|s| s.session_backdrop(id))
-                    .unwrap_or_default(),
-                locked(&store)
-                    .and_then(|s| s.chat_meta(id))
-                    .unwrap_or_default(),
-            )
+            let sandbox_offer = native_code_core::sandbox::global()
+                .map(|service| service.providers().iter().any(|provider| provider.has_key))
+                .unwrap_or(false);
+            match locked(&store) {
+                Ok(store) => {
+                    let settings = store.agent_settings(id);
+                    let result = store
+                        .load(id)
+                        .and_then(|history| {
+                            let edits = if bot {
+                                Vec::new()
+                            } else {
+                                git_actions::restored_session_edits(&store, id, &history.rows)?
+                            };
+                            Ok((history, edits))
+                        })
+                        .map(|(history, edits)| {
+                            (
+                                crate::transcript::PreparedHistory::new(history.rows, bot),
+                                edits,
+                            )
+                        });
+                    let context = store.context_usage(id);
+                    let follow_ups = store.follow_ups(id);
+                    let before = store.history_before(id);
+                    let sandbox_capable = {
+                        use native_code_core::capabilities::{Capability, resolve};
+                        let thread = store.session_capabilities(id).unwrap_or_default();
+                        resolve(native_code_core::capabilities::global(), thread, bot_caps)
+                            .get(Capability::Sandbox)
+                    };
+                    let backdrop = store.session_backdrop(id).unwrap_or_default();
+                    let meta = store.chat_meta(id).unwrap_or_default();
+                    (
+                        result,
+                        settings,
+                        context,
+                        follow_ups,
+                        before,
+                        sandbox_offer,
+                        sandbox_capable,
+                        backdrop,
+                        meta,
+                    )
+                }
+                Err(error) => (
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error.clone()),
+                    Err(error),
+                    sandbox_offer,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                ),
+            }
         });
         cx.spawn(async move |this, cx| {
             let (
