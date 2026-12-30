@@ -16,6 +16,38 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-30**.
 
+## Malibu referral links and active free-tier fallback (2026-12-30)
+
+Branch `feat/malibu-referral` on `dev` (`0ca29d8`). Runs used an isolated
+`CARGO_TARGET_DIR` under `%TEMP%`; the user's open app, `dev`/`main`,
+`native-dev` and GitHub Actions were not touched. No live Malibu network
+request was made.
+
+**Changes.** `crates/native-code-core/src/malibu.rs` adds `REFERRAL_REF`
+(`nativecode`) and `referral_url()`, which appends `ref=nativecode` while keeping
+existing query parameters and any fragment and replacing an older `ref`;
+`DeviceAuth::open_url()` returns that attributed URL and `console_url()` does
+the same for `CONSOLE_URL`. The GPUI card reuses `referral_url()` for both the
+device sign-in browser URL (including "Open browser again") and the
+**Malibu Console ↗** upgrade link. `PREFERRED_FREE_MODEL` now points to
+`gpt-6-luna-free` (the active Test Drive route with a verified account;
+`glm-5.3-flash-free` is retired), so new/unknown-tier signups pick it from the
+live catalog and the offline default; Entry Paid and higher keep preferring
+`deepseek-v4.1-flash-1214-free` when available.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core Malibu tests (`... -p native-code-core --lib malibu:: -- --test-threads=1`) | **OK — 16 passed, 0 failed**. New: referral URL keeps `code`, appends `ref=nativecode`, replaces an existing `ref`, preserves fragments and is idempotent; `open_url()` falls back to `verification_uri` with the referral; the full mock device flow (start → `Auth` event → poll → approved) opens `verification_uri_complete?code=…&ref=nativecode` and still connects; tier defaults now pick `gpt-6-luna-free` for Test Drive/unknown, `deepseek-v4.1-flash-1214-free` for Entry Paid/Pro+, and prefer `gpt-6-luna-free` over the retired route when both are advertised. |
+| GPUI targeted tests (`... -p native-code-gpui --profile native-dev malibu -- --test-threads=1`) | **OK — 2 passed**: onboarding and Settings → Providers Malibu cards select the new `malibu/gpt-6-luna-free` default and reject locked routes. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 pass, 3 skipped** (macOS-only scripts). |
+| Clippy `-D warnings` | **Not clean on the baseline**: `needless_lifetimes` on untouched `error_code` in `malibu.rs`, `redundant_closure` in `store/shared.rs` and `items_after_test_module` in `web/service.rs`; none are in the changed lines. |
+| Platforms | Windows x64 only. The changed code is portable Rust/GPUI with no OS-specific branches; Linux and macOS were **not built**. |
+
+Not executed: real browser sign-in against Malibu (network intentionally left
+untouched), a live `/v1/models` fetch, and a real model turn.
+
 ## Background job cards and duplicate search/thread cards (2026-12-30)
 
 Branch `nc/native-1685696468181698-1798628835218` on `dev` (`9109d7a`). Every

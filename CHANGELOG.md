@@ -13,10 +13,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   **Start free with Malibu** signs in with RFC 8628 browser device auth
   (`POST /v1/auth/device/start` / `poll`), stores the scoped `mp_...` key only
   in the encrypted Vault, reads the live `GET /v1/models` catalog including
-  `free_access` tiers, picks a tier-aware free default (`glm-5.3-flash-free`
+  `free_access` tiers, picks a tier-aware free default (`gpt-6-luna-free`
   for Test Drive signups, `deepseek-v4.1-flash-1214-free` when available),
   shows available and locked free routes with the tier reason, and offers
-  refresh, reconnect and disconnect. Tool-calling threads and Bots run through
+  refresh, reconnect and disconnect. Sign-in links and the **Malibu Console**
+  upgrade link carry the Native Code referral parameter (`ref=nativecode`)
+  while preserving the device-flow query parameters. Tool-calling threads and Bots run through
   the managed Pi harness: Native Code merges a `malibu` provider into
   `~/.pi/agent/models.json` idempotently (with a one-time backup, other
   providers untouched and an `apiKey` that interpolates `$MALIBU_API_KEY`) and injects

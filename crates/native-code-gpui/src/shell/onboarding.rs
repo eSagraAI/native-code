@@ -800,7 +800,7 @@ mod tests {
         );
         assert!(
             visual
-                .debug_bounds("malibu-model-glm-5.3-flash-free")
+                .debug_bounds("malibu-model-gpt-6-luna-free")
                 .is_some()
         );
         assert!(
@@ -814,17 +814,19 @@ mod tests {
                 .is_some(),
             "the paid-only free route shows the tier reason"
         );
-        assert!(visual.debug_bounds("malibu-lock-gpt-6-luna-free").is_some());
+        assert!(
+            visual
+                .debug_bounds("malibu-lock-deepseek-v4.1-flash-1214-uncensored-free")
+                .is_some()
+        );
         assert!(visual.debug_bounds("malibu-refresh").is_some());
         assert!(visual.debug_bounds("malibu-reconnect").is_some());
         assert!(visual.debug_bounds("malibu-disconnect").is_some());
         assert!(visual.debug_bounds("malibu-harness").is_some());
 
         // Selecting the free default wires Pi + malibu/<model> as defaults.
-        let glm = visual
-            .debug_bounds("malibu-model-glm-5.3-flash-free")
-            .unwrap();
-        visual.simulate_click(glm.center(), Default::default());
+        let luna = visual.debug_bounds("malibu-model-gpt-6-luna-free").unwrap();
+        visual.simulate_click(luna.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
@@ -839,19 +841,21 @@ mod tests {
                         .default_models
                         .get("pi")
                         .map(String::as_str),
-                    Some("malibu/glm-5.3-flash-free")
+                    Some("malibu/gpt-6-luna-free")
                 );
             })
             .unwrap();
         assert!(
             visual
-                .debug_bounds("onboarding-model-malibu/glm-5.3-flash-free")
+                .debug_bounds("onboarding-model-malibu/gpt-6-luna-free")
                 .is_some(),
             "the selected Malibu model appears as the default model"
         );
 
         // Clicking a locked route does not change the selection.
-        let locked = visual.debug_bounds("malibu-model-gpt-6-luna-free").unwrap();
+        let locked = visual
+            .debug_bounds("malibu-model-deepseek-v4.1-flash-1214-free")
+            .unwrap();
         visual.simulate_click(locked.center(), Default::default());
         visual.run_until_parked();
         window
@@ -863,7 +867,7 @@ mod tests {
                         .default_models
                         .get("pi")
                         .map(String::as_str),
-                    Some("malibu/glm-5.3-flash-free")
+                    Some("malibu/gpt-6-luna-free")
                 );
             })
             .unwrap();
