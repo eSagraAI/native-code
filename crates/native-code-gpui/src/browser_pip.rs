@@ -44,6 +44,7 @@ pub(crate) struct BrowserPip {
     focus: FocusHandle,
     gesture: Option<PipGesture>,
     _poll: Task<()>,
+    poll_wake: async_channel::Sender<()>,
 }
 
 impl EventEmitter<BrowserPipEvent> for BrowserPip {}
@@ -93,6 +94,7 @@ pub(crate) fn browser_subtitle(url: &str) -> String {
 
 impl BrowserPip {
     pub(crate) fn new(service: BrowserService, cx: &mut Context<Self>) -> Self {
+        let (wake_tx, wake_rx) = async_channel::bounded(1);
         let mut pip = Self {
             service,
             active: false,
@@ -103,22 +105,23 @@ impl BrowserPip {
             focus: cx.focus_handle(),
             gesture: None,
             _poll: cx.spawn(async move |_this, _cx| {}),
+            poll_wake: wake_tx,
         };
         pip.ui = pip.service.ui_snapshot();
         pip._poll = cx.spawn(async move |this, cx| {
             loop {
                 let active = this.update(cx, |this, _| this.active).unwrap_or(false);
-                let delay = if active { 16 } else { 500 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-                // Hidden PiP does not poll the service; set_active ticks once
-                // immediately when it opens again.
-                if active {
-                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                if !active {
+                    // Hidden PiP stops polling; set_active wakes this task.
+                    if wake_rx.recv().await.is_err() {
                         break;
                     }
-                } else if this.update(cx, |_, _| {}).is_err() {
+                    continue;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                if active && this.update(cx, |this, cx| this.tick(cx)).is_err() {
                     break;
                 }
             }
@@ -136,6 +139,7 @@ impl BrowserPip {
         }
         self.service.set_viewer_visible(BrowserViewer::Pip, active);
         if active {
+            let _ = self.poll_wake.try_send(());
             if !self.service_started || !self.ui.running {
                 self.start_service(cx);
             } else {

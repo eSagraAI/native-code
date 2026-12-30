@@ -494,11 +494,36 @@ impl Conversation {
             first: true,
             sent_at: self.transcript.read(cx).source_rows()[index].sent_at,
         };
-        locked(&self.store)?.write_rows(self.summary.id, index, std::slice::from_ref(&row))?;
+        self.queue_card_write(index, vec![row.clone()], cx);
         self.transcript
             .update(cx, |t, cx| t.patch(index, vec![row], cx));
         cx.notify();
         Ok(())
+    }
+    /// Applies a card row in memory and commits it off the UI thread, in order
+    /// with the conversation's other queued row writes.
+    fn queue_card_write(
+        &mut self,
+        start: usize,
+        rows: Vec<native_code_core::transcript::Row>,
+        cx: &mut Context<Self>,
+    ) {
+        self.card_writes.write_rows(self.summary.id, start, rows);
+        self.card_writes
+            .drive(cx, |this, result, _, cx| match result {
+                Ok(()) => {
+                    if this.card_save_error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+                Err(error) => {
+                    let message = format!("Could not save the conversation: {error}");
+                    if this.card_save_error.as_deref() != Some(message.as_str()) {
+                        this.card_save_error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
     }
     pub(crate) fn bot_status(&self) -> &str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
@@ -666,7 +691,7 @@ impl Conversation {
             posted.append(&text);
         }
         let at = self.transcript.read(cx).source_rows().len();
-        locked(&self.store)?.write_rows(self.summary.id, at, &posted.rows)?;
+        self.queue_card_write(at, posted.rows.clone(), cx);
         self.transcript
             .update(cx, |t, cx| t.patch(at, posted.rows, cx));
         self.summary.has_messages = true;
@@ -1954,7 +1979,7 @@ mod tests {
             history.append("Earlier reply");
             store.write_rows(session.id, 0, &history.rows).unwrap();
             let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
-            chat.update(cx, |chat, cx| {
+            let (card_index, card, rows) = chat.update(cx, |chat, cx| {
                 chat.loaded = true;
                 chat.transcript
                     .update(cx, |view, cx| view.patch(0, history.rows.clone(), cx));
@@ -1996,22 +2021,27 @@ mod tests {
                     card,
                 );
                 assert_eq!(rows.last().unwrap().text, "Another report");
-                let mut reloaded = locked(&chat.store)
-                    .unwrap()
-                    .load(chat.summary.id)
-                    .unwrap()
-                    .rows;
-                assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(&reloaded[card_index].text).unwrap(),
-                    card,
-                );
-                // Restoring the card id can change JSON object field order.
-                reloaded[card_index].text = rows[card_index].text.clone();
-                assert_eq!(
-                    reloaded, rows,
-                    "reloading keeps the displayed rows and their message boundaries",
-                );
+                (card_index, card, rows.to_vec())
             });
+            // Card rows are written on the session's queue; wait for the
+            // background commits before comparing the stored copy.
+            cx.run_until_parked();
+            let (session_id, store) = cx.update(|cx| {
+                let chat = chat.read(cx);
+                assert!(chat.card_save_error.is_none());
+                (chat.summary.id, chat.store.clone())
+            });
+            let mut reloaded = locked(&store).unwrap().load(session_id).unwrap().rows;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&reloaded[card_index].text).unwrap(),
+                card,
+            );
+            // Restoring the card id can change JSON object field order.
+            reloaded[card_index].text = rows[card_index].text.clone();
+            assert_eq!(
+                reloaded, rows,
+                "reloading keeps the displayed rows and their message boundaries",
+            );
         }
     }
 

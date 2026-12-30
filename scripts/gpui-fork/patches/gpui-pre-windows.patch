@@ -1165,3 +1165,207 @@ diff --git a/src/window.rs b/src/window.rs
              })
              .detach();
      }
+
+diff --git a/src/platform.rs b/src/platform.rs
+index be0897a..bd41b82 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -427,6 +427,7 @@ impl WindowsPlatform {
+             // Not joined: the thread can be sending this thread a message. It exits after its
+             // next vsync, and drops its reference to the devices then.
+             stop.store(true, Ordering::Release);
++            crate::vsync::request_frame();
+         }
+         if let Some(text_system) = &self.direct_write_text_system {
+             text_system.release_gpu();
+@@ -455,6 +456,9 @@ impl WindowsPlatform {
+             .spawn(move || {
+                 let vsync_provider = VSyncProvider::new();
+                 loop {
++                    if !crate::vsync::wait_for_frame(&stop) {
++                        break;
++                    }
+                     let signal_source = vsync_provider.wait_for_vsync();
+                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                     if stop.load(Ordering::Acquire) {
+@@ -478,24 +482,25 @@ impl WindowsPlatform {
+                     };
+                     for hwnd in all_windows.read().iter() {
+                         unsafe {
+-                            if let Some(signal_at) = signal_at {
+-                                if IsWindowVisible(hwnd.as_raw()).as_bool()
+-                                    && !IsIconic(hwnd.as_raw()).as_bool()
+-                                {
++                            if IsWindowVisible(hwnd.as_raw()).as_bool()
++                                && !IsIconic(hwnd.as_raw()).as_bool()
++                            {
++                                if let Some(signal_at) = signal_at {
+                                     hwnd.frame_signal.record(signal_at, signal_source);
+-                                } else {
+-                                    // Hidden windows may not consume WM_PAINT until shown again.
+-                                    hwnd.frame_signal.take();
+                                 }
++                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
++                                    .ok()
++                                    .log_err();
++                            } else {
++                                // Hidden windows may not consume WM_PAINT until shown again.
++                                hwnd.frame_signal.take();
+                             }
+-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+-                                .ok()
+-                                .log_err();
+                         }
+                     }
+                 }
+             })
+             .unwrap();
++        crate::vsync::request_frame();
+     }
+ }
+
+@@ -1039,7 +1044,7 @@ impl Platform for WindowsPlatform {
+                 password.len()
+             )));
+         }
+-        let password = password.to_vec();
++        let blob = password.to_vec();
+         let mut username = username.encode_utf16().chain(Some(0)).collect_vec();
+         let mut target_name = windows_credentials_target_name(url)
+             .encode_utf16()
+@@ -1051,8 +1056,8 @@ impl Platform for WindowsPlatform {
+                 Flags: CRED_FLAGS(0),
+                 Type: CRED_TYPE_GENERIC,
+                 TargetName: PWSTR::from_raw(target_name.as_mut_ptr()),
+-                CredentialBlobSize: password.len() as u32,
+-                CredentialBlob: password.as_ptr() as *mut _,
++                CredentialBlobSize: blob.len() as u32,
++                CredentialBlob: blob.as_ptr() as *mut _,
+                 Persist: CRED_PERSIST_LOCAL_MACHINE,
+                 UserName: PWSTR::from_raw(username.as_mut_ptr()),
+                 ..CREDENTIALW::default()
+@@ -1872,21 +1877,21 @@ unsafe extern "system" fn window_procedure(
+ /// A non-null `UserName` must point to a NUL-terminated wide string and a
+ /// non-null `CredentialBlob` must be readable for `CredentialBlobSize` bytes,
+ /// as is the case for credentials returned by `CredReadW`.
+-unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec<u8>)> {
+-    let username = if credential.UserName.is_null() {
++unsafe fn username_and_password(entry: &CREDENTIALW) -> Result<(String, Vec<u8>)> {
++    let username = if entry.UserName.is_null() {
+         String::new()
+     } else {
+         // SAFETY: guaranteed by the caller.
+-        unsafe { credential.UserName.to_string()? }
++        unsafe { entry.UserName.to_string()? }
+     };
+-    let password = if credential.CredentialBlob.is_null() {
++    let password = if entry.CredentialBlob.is_null() {
+         Vec::new()
+     } else {
+         // SAFETY: guaranteed by the caller.
+         unsafe {
+             std::slice::from_raw_parts(
+-                credential.CredentialBlob,
+-                credential.CredentialBlobSize as usize,
++                entry.CredentialBlob,
++                entry.CredentialBlobSize as usize,
+             )
+         }
+         .to_vec()
+@@ -2044,7 +2049,7 @@ mod tests {
+             .map(|username| username.encode_utf16().chain(Some(0)).collect())
+             .unwrap_or_default();
+         let mut secret = secret.to_vec();
+-        let credential = CREDENTIALW {
++        let entry = CREDENTIALW {
+             Type: CRED_TYPE_GENERIC,
+             TargetName: PWSTR::from_raw(target_name.as_mut_ptr()),
+             CredentialBlobSize: secret.len() as u32,
+@@ -2058,7 +2063,7 @@ mod tests {
+             ..CREDENTIALW::default()
+         };
+         let target_name = PCWSTR::from_raw(target_name.as_ptr());
+-        unsafe { CredWriteW(&credential, 0) }.unwrap();
++        unsafe { CredWriteW(&entry, 0) }.unwrap();
+
+         let mut credentials: *mut CREDENTIALW = std::ptr::null_mut();
+         unsafe { CredReadW(target_name, CRED_TYPE_GENERIC, None, &mut credentials) }.unwrap();
+diff --git a/src/vsync.rs b/src/vsync.rs
+index 5121c41..1104737 100644
+--- a/src/vsync.rs
++++ b/src/vsync.rs
+@@ -1,5 +1,8 @@
+ use std::{
+-    sync::LazyLock,
++    sync::{
++        Condvar, LazyLock, Mutex, OnceLock,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, Instant},
+ };
+
+@@ -27,6 +30,45 @@ pub(crate) struct VSyncProvider {
+     interval: Duration,
+     f: Box<dyn Fn() -> bool>,
+ }
++struct FrameWake {
++    pending: Mutex<bool>,
++    ready: Condvar,
++}
++fn frame_wake() -> &'static FrameWake {
++    static WAKE: OnceLock<FrameWake> = OnceLock::new();
++    WAKE.get_or_init(|| FrameWake {
++        pending: Mutex::new(false),
++        ready: Condvar::new(),
++    })
++}
++/// Marks a frame as requested and wakes the vsync thread if it is parked.
++pub(crate) fn request_frame() {
++    let wake = frame_wake();
++    let mut pending = wake.pending.lock().unwrap_or_else(|e| e.into_inner());
++    if !*pending {
++        *pending = true;
++        wake.ready.notify_all();
++    }
++}
++/// Parks until a frame is requested; returns false when `stop` is set.
++pub(crate) fn wait_for_frame(stop: &AtomicBool) -> bool {
++    let wake = frame_wake();
++    let mut pending = wake.pending.lock().unwrap_or_else(|e| e.into_inner());
++    loop {
++        if stop.load(Ordering::Acquire) {
++            return false;
++        }
++        if *pending {
++            *pending = false;
++            return true;
++        }
++        let (guard, _) = wake
++            .ready
++            .wait_timeout(pending, Duration::from_millis(100))
++            .unwrap_or_else(|e| e.into_inner());
++        pending = guard;
++    }
++}
+
+ impl VSyncProvider {
+     pub(crate) fn new() -> Self {
+diff --git a/src/window.rs b/src/window.rs
+index 83f2205..5df83eb 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -991,6 +991,14 @@ impl PlatformWindow for WindowsWindow {
+         self.state.is_fullscreen()
+     }
+
++    fn schedule_frame(&self) {
++        crate::vsync::request_frame();
++    }
++
++    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
++        Some(Rc::new(crate::vsync::request_frame))
++    }
++
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+         self.state.callbacks.request_frame.set(Some(callback));
+     }

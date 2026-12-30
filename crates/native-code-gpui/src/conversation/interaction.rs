@@ -15,6 +15,30 @@ use native_code_core::interact::{AskDecision, AskItem, AskKind, AskOption, Pendi
 use native_code_core::vault::{EntryView, PendingRequestView, RequestDecision, VaultService};
 use std::sync::Arc;
 
+/// Waits for an ask/Vault change notification or the safety timeout.
+pub(crate) async fn wait_for_changes(
+    changes: &async_channel::Receiver<()>,
+    timeout: Duration,
+    executor: &gpui::BackgroundExecutor,
+) {
+    use std::{
+        future::{Future, poll_fn},
+        pin::pin,
+        task::Poll,
+    };
+    let timer = executor.timer(timeout);
+    let received = changes.recv();
+    let mut timer = pin!(timer);
+    let mut received = pin!(received);
+    poll_fn(|cx| {
+        if received.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        timer.as_mut().poll(cx).map(|_| ())
+    })
+    .await;
+}
+
 /// The oldest pending interaction for `session`, plus the total queue length.
 /// Runs on the background executor: polling never blocks the UI thread.
 pub(crate) fn pending_snapshot(session: i64) -> Option<(Request, usize)> {

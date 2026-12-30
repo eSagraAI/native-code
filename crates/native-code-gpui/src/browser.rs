@@ -198,6 +198,7 @@ pub(crate) struct BrowserView {
     dialog_prompt: Entity<Input>,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
+    poll_wake: async_channel::Sender<()>,
     service_started: bool,
     page_visible: bool,
     surface_bounds: Rc<Cell<Option<Bounds<gpui::Pixels>>>>,
@@ -386,6 +387,7 @@ impl BrowserView {
             window,
             |this, _, _: &input::Submitted, _, cx| this.search_next(true, cx),
         ));
+        let (wake_tx, wake_rx) = async_channel::bounded(1);
         let mut view = Self {
             service,
             root_focus: cx.focus_handle(),
@@ -396,6 +398,7 @@ impl BrowserView {
             dialog_prompt,
             _subscriptions: subscriptions,
             _poll: cx.spawn(async move |_this, _cx| {}),
+            poll_wake: wake_tx,
             service_started: false,
             page_visible: false,
             surface_bounds: Rc::new(Cell::new(None)),
@@ -432,17 +435,17 @@ impl BrowserView {
                 let visible = this
                     .update(cx, |this, _| this.page_visible)
                     .unwrap_or(false);
-                let delay = if visible { 16 } else { 500 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-                // Hidden pages do not poll the service; set_visible ticks once
-                // immediately when the panel returns.
-                if visible {
-                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                if !visible {
+                    // Hidden pages stop polling; set_visible wakes this task.
+                    if wake_rx.recv().await.is_err() {
                         break;
                     }
-                } else if this.update(cx, |_, _| {}).is_err() {
+                    continue;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                if visible && this.update(cx, |this, cx| this.tick(cx)).is_err() {
                     break;
                 }
             }
@@ -464,6 +467,7 @@ impl BrowserView {
         self.service
             .set_viewer_visible(BrowserViewer::Sidebar, visible);
         if visible {
+            let _ = self.poll_wake.try_send(());
             if !self.service_started {
                 self.start_service(cx);
             } else {

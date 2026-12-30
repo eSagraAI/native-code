@@ -350,7 +350,132 @@ impl Inbox {
         )
     }
 
-    fn list_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn item_row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        self.item_rows_built
+            .set(self.item_rows_built.get().saturating_add(1));
+        let key = item.key();
+        let active = self.selected.as_ref() == Some(&key);
+        let unread = self.state.seen.unseen(item);
+        let sessions = self.related_sessions(item).len();
+        let tracker = model::is_tracker(&item.provider);
+        let kind = if item.kind == "pr" {
+            if item.provider == "gitlab" {
+                "Merge request"
+            } else {
+                "Pull request"
+            }
+        } else {
+            "Issue"
+        };
+        let source = if tracker && !item.team_name.is_empty() {
+            item.team_name.clone()
+        } else if !item.repo.is_empty() {
+            item.repo.clone()
+        } else {
+            self.project_label(&item.project_path)
+        };
+        let attention = attention_label(&item.attention_reason);
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("inbox-item-{key}")))
+                    .role(Role::Button)
+                    .aria_label(item.title.clone())
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(content(0.))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(content(0.1)))
+                    .when(!active, |d| d.hover(|s| s.bg(content(0.05))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(11.))
+                            .text_color(content(0.5))
+                            .child(provider_mark(&item.provider))
+                            .child(icon(status_icon(item), 12.).text_color(status_color(item)))
+                            .child(div().min_w_0().flex_1().truncate().child(format!(
+                                "{kind} · {}{}",
+                                item.reference(),
+                                if attention.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · {attention}")
+                                }
+                            )))
+                            .when(sessions > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .text_color(accent_color())
+                                        .child(
+                                            icon("message-multiple", 12.)
+                                                .text_color(accent_color()),
+                                        )
+                                        .child(sessions.to_string()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_color(content(0.45))
+                                    .child(relative_time(&item.updated_at)),
+                            )
+                            .when(unread, |d| {
+                                d.child(div().size(px(6.)).rounded_full().bg(accent_color()))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(1.))
+                            .child(item.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_size(px(11.))
+                                    .text_color(content(0.45))
+                                    .when(!tracker && !item.project_path.is_empty(), |d| {
+                                        d.child(self.project_mark(&item.project_path, 12.))
+                                    })
+                                    .child(div().min_w_0().truncate().child(source)),
+                            )
+                            .children(
+                                item.labels
+                                    .iter()
+                                    .take(2)
+                                    .map(|label| label_badge(label, true)),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx))),
+            )
+            .into_any_element()
+    }
+
+    fn list_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let connected = model::PROVIDERS
             .into_iter()
             .filter(|provider| {
@@ -475,7 +600,7 @@ impl Inbox {
                                 this.state.seen.mark(item);
                             }
                         }
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     },
                 )),
@@ -506,124 +631,26 @@ impl Inbox {
         } else {
             "No matching issues or pull requests".into()
         };
-        let rows = items
-            .into_iter()
-            .map(|item| {
-                let key = item.key();
-                let active = self.selected.as_ref() == Some(&key);
-                let unread = self.state.seen.unseen(&item);
-                let sessions = self.related_sessions(&item).len();
-                let tracker = model::is_tracker(&item.provider);
-                let kind = if item.kind == "pr" {
-                    if item.provider == "gitlab" {
-                        "Merge request"
-                    } else {
-                        "Pull request"
-                    }
-                } else {
-                    "Issue"
-                };
-                let source = if tracker && !item.team_name.is_empty() {
-                    item.team_name.clone()
-                } else if !item.repo.is_empty() {
-                    item.repo.clone()
-                } else {
-                    self.project_label(&item.project_path)
-                };
-                let attention = attention_label(&item.attention_reason);
-                div()
-                    .id(SharedString::from(format!("inbox-item-{key}")))
-                    .role(Role::Button)
-                    .aria_label(item.title.clone())
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(content(0.))
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(content(0.1)))
-                    .when(!active, |d| d.hover(|s| s.bg(content(0.05))))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .text_color(content(0.5))
-                            .child(provider_mark(&item.provider))
-                            .child(icon(status_icon(&item), 12.).text_color(status_color(&item)))
-                            .child(div().min_w_0().flex_1().truncate().child(format!(
-                                "{kind} · {}{}",
-                                item.reference(),
-                                if attention.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · {attention}")
-                                }
-                            )))
-                            .when(sessions > 0, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(2.))
-                                        .text_color(accent_color())
-                                        .child(
-                                            icon("message-multiple", 12.)
-                                                .text_color(accent_color()),
-                                        )
-                                        .child(sessions.to_string()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_color(content(0.45))
-                                    .child(relative_time(&item.updated_at)),
-                            )
-                            .when(unread, |d| {
-                                d.child(div().size(px(6.)).rounded_full().bg(accent_color()))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(content(1.))
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(11.))
-                                    .text_color(content(0.45))
-                                    .when(!tracker && !item.project_path.is_empty(), |d| {
-                                        d.child(self.project_mark(&item.project_path, 12.))
-                                    })
-                                    .child(div().min_w_0().truncate().child(source)),
-                            )
-                            .children(
-                                item.labels
-                                    .iter()
-                                    .take(2)
-                                    .map(|label| label_badge(label, true)),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
-            })
-            .collect::<Vec<_>>();
+        let items: std::rc::Rc<Vec<Item>> = std::rc::Rc::new(items);
+        if self.listed_items != items.len() {
+            self.item_list.reset(items.len());
+            self.listed_items = items.len();
+        }
+        let listed = items.clone();
+        let list_body = (!items.is_empty()).then(|| {
+            list(
+                self.item_list.clone(),
+                cx.processor(move |this, ix: usize, _, cx| {
+                    listed
+                        .get(ix)
+                        .map(|item| this.item_row(item, cx))
+                        .unwrap_or_else(|| div().into_any_element())
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+        });
         div()
             .relative()
             .w(px(self.state.list_width.clamp(240., 420.)))
@@ -642,13 +669,10 @@ impl Inbox {
                     .aria_label("Inbox items")
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .p(px(6.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .when(rows.is_empty(), |d| d.child(message(empty)))
-                    .children(rows),
+                    .when(items.is_empty(), |d| d.p(px(6.)).child(message(empty)))
+                    .when_some(list_body, |d, list| d.child(list)),
             )
             .child(
                 div()
@@ -2099,7 +2123,7 @@ impl Inbox {
             || (self.state.source == "jira" && !self.state.hidden_jira_projects.is_empty())
     }
     fn filters_changed(&mut self, refetch: bool, cx: &mut Context<Self>) {
-        self.save();
+        self.save(cx);
         if let Some(item) = self.visible_items(cx).first() {
             self.select(item.key(), cx);
         } else {
@@ -2868,7 +2892,7 @@ impl gpui::Render for Inbox {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.resize_start.take().is_some() {
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     }
                 }),
@@ -2877,7 +2901,7 @@ impl gpui::Render for Inbox {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.resize_start.take().is_some() {
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     }
                 }),
@@ -3281,6 +3305,80 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn inbox_list_virtualizes_a_thousand_items(cx: &mut TestAppContext) {
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1100.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let store = Arc::new(Mutex::new(
+                            native_code_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        ));
+                        let mut view = Inbox::new_inner(
+                            store,
+                            vec![PathBuf::from("/work/atlas")],
+                            PathBuf::from("/work/atlas"),
+                            false,
+                            cx,
+                        );
+                        view.snapshot.items = (0..1000)
+                            .map(|ix| Item {
+                                provider: "github".into(),
+                                kind: "pr".into(),
+                                state: "open".into(),
+                                repo: "org/repo".into(),
+                                number: ix as i64 + 1,
+                                title: format!("Item {ix}"),
+                                project_path: "/work/atlas".into(),
+                                updated_at: "2026-12-01T10:00:00Z".into(),
+                                ..Default::default()
+                            })
+                            .collect();
+                        view.item_list.reset(1000);
+                        view.listed_items = 1000;
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |view: &mut Inbox, _, _| view.item_rows_built.set(0))
+            .unwrap();
+        let mut total = 0.0f64;
+        let mut worst = 0.0f64;
+        for _ in 0..5 {
+            let frame = std::time::Instant::now();
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            visual.refresh().unwrap();
+            cx.run_until_parked();
+            let ms = frame.elapsed().as_secs_f64() * 1000.;
+            total += ms;
+            worst = worst.max(ms);
+        }
+        let built = window
+            .update(cx, |view, _, _| view.item_rows_built.get())
+            .unwrap();
+        println!(
+            "PROBE inbox::list(1000 items) refresh: worst {worst:.2} ms/frame, average {:.2} ms, rows built: {built}",
+            total / 5.
+        );
+        assert!(built > 0, "visible rows render");
+        assert!(built < 100, "only visible rows materialize, built {built}");
     }
 
     #[test]

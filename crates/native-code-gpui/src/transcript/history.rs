@@ -237,6 +237,7 @@ impl TranscriptView {
         self.source = source;
         facts.append(&mut self.facts);
         self.facts = facts;
+        self.invalidate_analysis();
         self.latest_visuals = visuals::latest_publications(&self.source);
         for (turn, info) in page.turns {
             self.turns.entry(turn).or_insert(info);
@@ -430,6 +431,7 @@ impl TranscriptView {
         });
         self.source = Vec::new();
         self.facts.clear();
+        self.invalidate_analysis();
         self.latest_visuals.clear();
         self.source_bytes = 0;
         self.history_start = 0;
@@ -487,6 +489,7 @@ impl TranscriptView {
         // Reopening also handles a source that became empty in another window.
         self.source = Vec::new();
         self.facts.clear();
+        self.invalidate_analysis();
         self.latest_visuals.clear();
         self.source_bytes = 0;
         self.messages = Vec::new();

@@ -1690,13 +1690,32 @@ impl Bots {
                         super::rooms::purge_room_outbox(&mut self.roster, &group.id);
                         if let Some(session) = group.session_id {
                             self.roster.hidden_sessions.retain(|id| *id != session);
-                            if let Ok(mut db) = locked(&self.store) {
-                                let _ = db.delete(session);
-                            }
+                            let store = self.store.clone();
+                            cx.spawn(async move |this, cx| {
+                                let deleted = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let mut db = locked(&store)?;
+                                        db.delete(session)
+                                    })
+                                    .await;
+                                if let Err(error) = deleted {
+                                    let message = format!("Could not delete room session: {error}");
+                                    let _ = this.update(cx, |this, cx| {
+                                        if !this.roster.hidden_sessions.contains(&session) {
+                                            this.roster.hidden_sessions.push(session);
+                                        }
+                                        this.error = Some(message);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
                         }
                         if self.active_room.as_deref() == Some(group.id.as_str()) {
                             self.active_room = None;
                             self.room_rows = None;
+                            self.room_loading = None;
                             self.room_editor = None;
                             self.room_delete = None;
                         }

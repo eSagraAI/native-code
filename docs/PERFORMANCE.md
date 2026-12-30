@@ -174,3 +174,298 @@ queda con debounce sin medir el redimensionado de 5 s con el candado ocupado.
 P1-5 ya migró lecturas enumeradas, pero quedan escrituras síncronas (To-dos,
 Inbox, salas, capacidades/backdrop de conversación) y el aviso de desarrollo
 para detectar futuras llamadas en el hilo principal.
+
+## Remaining checklist: transcript tail caches (item 4, P0-1 steps 3-5)
+
+- `transcript/phases.rs`: `Activity` caches the phase scan for the whole
+  source. A patch confined to the last message restores the committed prefix
+  and re-processes only the tail; supported tail rows (plain tool calls,
+  reasoning, prose and passing rows) update the open phase incrementally.
+  Pinned panels, connector runs, compactions, background jobs and
+  leading-thought hiding fall back to the full collector. `Phases::Group`
+  keeps its source members and an incremental `SummaryState`, so a phase
+  header no longer re-summarises every tool call.
+- `transcript.rs`: `TurnCache` keeps each turn's assistant rows, work rows,
+  failed plain rows, connector rows and launch candidates; `turn_snapshot`
+  derives the final/awaiting answer, fold target, cached connector runs,
+  cached git card and failed-step count without rescanning the turn. Tail
+  patches refresh only the affected message's cache entries; prose-only
+  streamed updates do not invalidate the derived runs/git card.
+- Tail-only patches (a supported `Activity::sync` outside the fold transition
+  and without web/image card tools) rebuild only the changed message instead
+  of rewinding to the first tool of the group or the turn. The phase header
+  (title, counts, active state), the previous member's rail tail and the
+  windowed-phase set are refreshed in place. `animate_frame` takes the same
+  tail path when only the live assistant message reveals words.
+- `ToolFacts` stores a precomputed `SummaryItem`; `activity::summary` remains
+  as a thin wrapper over `SummaryState` for other callers.
+- `scripts/perf/fake-claude-stream.py` supports `REPLAY_TOOLS` and
+  `REPLAY_TOOL_KB` (tool calls with 10 ms spacing followed by the streamed
+  reply), as used by the measurements below.
+
+### Measurements
+
+Windows x64, `native-dev` profile from this branch, isolated `NATIVE_CODE_DATA_DIR`,
+replay run with `REPLAY_SECONDS=40`, `REPLAY_TOOLS={300,800}`,
+`REPLAY_TOOL_KB=16` (`REPLAY_MARK` is created when tool emission ends and the
+text delta stream starts). `main` is the frame log's per-second main-thread
+CPU. "Burst" covers the tool-emission seconds (3 s for 300 tools, 8 s for 800
+tools after the first app frame); "text" covers the seconds after
+`REPLAY_MARK`.
+
+| Scenario | Before (base `9109d7a`, same replay) | After (this branch) |
+| --- | --- | --- |
+| 300 tools of 16 KB, burst | up to 70–85 % in the audit profile; 24.8–35.5 % in the captured burst seconds (`fps=1` stalls) | 10.9–33.8 % (mean 23.2 %), no stall second |
+| 300 tools of 16 KB, text after tools | 24.8–45.1 % (mean 28.5 %) | 7.8–18.7 % (mean 14.0 %) |
+| 800 tools of 16 KB, burst | 43.3–93.9 %, three seconds above 50 % | 23.4–48.4 % (mean 30.9 %), no second above 50 % |
+| 800 tools of 16 KB, text after tools | 17.0–27.8 % | 15.6–24.7 % |
+
+`transcript:tool_parse` stays at one parse per modified tool row (two per tool
+call: Running and Completed) and zero during the text stream. The summary
+pass only runs when a rendered phase header exists; folded phases skip it.
+
+Checks after the last edit: `cargo fmt --manifest-path
+crates/native-code-gpui/Cargo.toml --all -- --check`; `cargo check --locked
+--manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile
+native-dev`; `cargo test ... transcript::` — 224 passed, 1 failed (the
+pre-existing `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`
+failure already documented on `dev`).
+
+## Remaining checklist: room/card write queues and UI-thread store access (items 10 and 12)
+
+### Item 10 — serialized room and card writes (P1-3)
+
+- `runtime/row_queue.rs` adds `RowWriteQueue` and `RowWriters`: one serial
+  queue per session. A job takes the store on the background executor, runs in
+  enqueue order, and stays at the head after a failure; up to three automatic
+  attempts are spaced by one second and every attempt is reported to the owner
+  so the failure can be shown. The UI applies room rows and Bot cards in memory
+  first; the queued job only commits them.
+- Rooms (`bots/rooms.rs`): `open_room`/`save_room_editor` create the hidden
+  session off the UI thread; `load_room_rows` loads through the session queue
+  (so it observes earlier queued writes) and reconciles cards in memory when it
+  finishes; `append_room_row` appends to `room_rows` without touching the store;
+  `sync_room_cards` patches in memory for the active room and runs
+  load+reconcile on the session queue for background rooms. Room write errors
+  appear in `room_error` (cleared once a retry/write succeeds).
+- Bot cards (`conversation/bot.rs`): `bot_patch_card`, `bot_post` and
+  `bot_append_card` queue their row writes on the conversation's queue. A
+  failure sets `card_save_error` (shown as `card-save-error`), cleared when a
+  write succeeds. The transcript remains authoritative in memory.
+- Test: `bots::tests::room_writes_stay_off_the_interface_thread_and_commit_in_order`
+  holds the store lock for two seconds while sending a room message, asserts the
+  submit returns quickly and the in-memory row is visible, then asserts the
+  stored rows equal the on-screen rows in order. `runtime::row_queue::tests`
+  cover retry reporting, failure-at-head ordering and recovery on a new change.
+
+### Item 12 — remaining UI-thread store access (P1-5)
+
+- To-dos (`todos.rs`): edits, quick add, complete, status, priority, drag move,
+  patch and delete run through one chained background writer per board; close
+  and navigation proceed immediately with the local draft, failures keep the
+  draft dirty for a retry and show the error.
+- Inbox (`inbox.rs`): view-state saves are chained on the background executor
+  with the latest state winning; errors land in `error`.
+- Rooms: session deletion spawned off the UI thread in the room editor, external
+  API and host API paths; a session created for a room deleted meanwhile is
+  removed again in the background.
+- Conversation: thread capability overrides are loaded with the session and
+  cached (`thread_capabilities`), so `capability_menu_items` and
+  `refresh_sandbox_capable` no longer read the store; capability toggles and
+  backdrop changes write in the background, with optimistic backdrop state and
+  rollback on error.
+- Development warning: `main.rs` marks the UI thread. In debug builds
+  `locked()` logs one `native_code_gpui::main_thread_db` warning per call site
+  when invoked on that thread outside `MAIN_THREAD_DB_EXCEPTIONS` in
+  `runtime.rs`. The allowlist holds startup construction (`Shell`, `Bots`,
+  onboarding, first read connection), the initial capability cache miss and
+  pre-existing UI paths outside this pass.
+
+### Verification
+
+- `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml --profile native-dev --bin native-code`
+  then launching with an isolated `NATIVE_CODE_DATA_DIR` and `--dev-data`:
+  startup produces zero `main_thread_db` warnings after the allowlist (before it,
+  the 11 startup sites were reported).
+- Targeted tests (`--test-threads=1`): `conversation::menu_tests::thread_tool*`,
+  `conversation::bot::tests`, `todos::tests`, `inbox::ui::tests`,
+  `bots::tests::room*`, `runtime::row_queue::tests` — all passed (27 tests in the
+  combined run, plus the 3 row-queue tests).
+- Not verified here: a full click-through of every remaining view with the
+  warning enabled; the allowlist covers the statically identified remaining
+  sites, and the UI flows listed above are covered by their unit tests.
+
+## Remaining checklist: incremental Bot chats (item 13, P1-7)
+
+- Bot transcripts (`TranscriptView::bot_mode`) reuse the tail path from item 4 for
+  hidden tool rows only; Bot prose and attachment manifests rebuild the group
+  because they can reorder follow-ups or refresh a prompt's attachments. When a
+  patch appends a new source message, `rebuild_rows_inner` rewinds by one message
+  to the previous source row's display start so the previous row's transient
+  `Actions`/`Activity` rows are replaced rather than kept (this also fixes the
+  same duplication in regular chats). The Bot group prompt rewind is skipped when
+  the tail path is active.
+- Bot tool rows still produce no display rows, but the turn snapshot, activity
+  cache and per-row work stay constant per update; `bot_tool_burst_takes_the_tail_path_without_growing_rows`
+  checks 40 tool rows with `tail_rebuilds` counts, `Actions` count <= 1 and
+  bounded row count, and checks streaming prose updates.
+- Profiling hooks: `NATIVE_CODE_PERF_BOT=1` opens a Bot chat at startup (debug
+  builds); `NATIVE_CODE_PERF_BOT_FULL=1` forces Bot full-turn rebuilds for an A/B
+  comparison on the same binary.
+
+### Measurements
+
+Windows x64, `native-dev`, isolated `NATIVE_CODE_DATA_DIR`, fake Claude replay
+with `REPLAY_TOOLS=300`/`800`, `REPLAY_TOOL_KB=16`, `REPLAY_SECONDS=40`,
+`NATIVE_CODE_PERF_BOT=1` and `NATIVE_CODE_PERF_PROMPT=stream`. `main` is the
+frame log's per-second main-thread CPU during the tool-emission seconds (3 s for
+300 tools, 8 s for 800 tools).
+
+| Scenario | Bot full-turn baseline (`NATIVE_CODE_PERF_BOT_FULL=1`) | Bot tail path |
+| --- | --- | --- |
+| 300 tools burst, run 1 | 13.9 / 18.7 / 18.5 % | 12.4 / 24.9 / 7.7 % |
+| 300 tools burst, run 2 | 10.9 / 17.0 / 15.6 % | 12.4 / 21.8 / 26.3 % |
+| 300 tools total process CPU (14 s) | 4.5 s | 4.6 s |
+| 800 tools burst | 16.9-26.3 % | 9.3-32.7 %, mostly < 25 % |
+
+Honest result: the Bot tail path does not lower per-second main CPU versus the
+full-turn baseline on this synthetic replay because after item 4 the Bot's
+hidden tool rows are a small fraction of the frame cost (frame throughput was
+identical, ~70 fps during the burst). The 300-tool Bot target (< 25 % main
+CPU) is met on average (15.0 % and 20.2 % in the two runs) but one sampled second
+reached 26.3 %; the full baseline also occasionally spends 18.7 %. The tail path
+removes the O(turn) row rescan per update and keeps display rows bounded, and is
+covered by the incremental parity tests; no claim of a CPU reduction at this
+scale is made.
+
+Checks: `cargo build ... --profile native-dev --bin native-code`; transcript
+tests (`transcript::incremental_tail_tests`, `transcript::phases`,
+`transcript::history`) — 19 passed, 1 pre-existing failure
+(`phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`).
+
+## Remaining checklist: profile, platforms and caches (item 19, P3)
+
+Verified on Windows x64 in this branch:
+
+- P3-3 caches are bounded: `transcript::user_links::{ITEMS, DETAILS}` use
+  `CACHE_LIMIT = 256` with oldest-entry eviction, and
+  `native_code_core::mcp_registry::HEALTH_CACHE` uses
+  `HEALTH_CACHE_LIMIT = 256`; tests assert the user-links bound and the
+  registry cache path is exercised by the core test suite.
+- P3-2 Windows memory pressure uses `GlobalMemoryStatusEx` and Linux uses
+  `/proc/meminfo`; the Linux `fs_watch` path registers only relevant folders.
+  These platform branches were not run on macOS or Linux in this worktree.
+
+Not done / not verified:
+
+- P3-1 release LTO was left unchanged. The audit measured thin LTO with one code
+  unit at 127.4 MB vs 134.9 MB and no startup improvement (438 ms vs 408 ms
+  median, within noise), so it was not enabled without a size-driven request;
+  no release build or size comparison was rerun here.
+- macOS and Linux builds/tests, including platform resource pressure and
+  inotify watches, were not executed; report them as unverified until run on
+  those hosts.
+
+## Remaining checklist: polling, subscriptions and space state (item 16, P2-4..P2-6)
+
+- P2-4 browser: `BrowserView` and `BrowserPip` park their polling task on an
+  `async_channel` receiver while hidden; `set_visible`/`set_active` sends one
+  wake and ticks immediately. No 500 ms hidden wake-up remains.
+- P2-4 conversations: Ask and Vault requests publish to a bounded global
+  `native_code_core::interact` channel (`watch_pending_changes`), so every
+  conversation wakes on a pending interaction instead of polling at display
+  rate. `wait_for_changes` races that channel with a 2 s visible / 30 s hidden
+  safety timer. `needs_you` keeps its 2 s visible / 5 s hidden cached board
+  poll (`HIDDEN_POLL`) and mobile polling was not changed.
+- P2-4 idle wakes: `machines::list` now notifies only when the paired machine
+  picture actually changed (it previously redrew the Shell every 10 s via
+  `Bots`), and the Bot scheduler tick fingerprint no longer includes the
+  transient `scheduling` flag that made every 10 s tick redraw every Bot view.
+- GPUI Windows fork: the `VSyncProvider` thread used to call `DwmFlush` and
+  `RedrawWindow` for every visible window at display refresh forever, burning
+  ~1.5–2 % CPU while idle. It now parks on a condition variable until GPUI asks
+  for a frame (`PlatformWindow::schedule_frame` / `frame_waker`), then waits one
+  vsync and redraws; frame-triggered animations and input stay responsive.
+  Empty-profile release idle dropped from 2.19 % to **0.08 %** and 10-chat idle
+  from 1.56–2.06 % to **0.16 %** (`TotalProcessorTime`, 20 s sample).
+- P2-5 subscriptions: `Shell::session_observations` removes the entry when a
+  session is forgotten. Test
+  `shell::classic_surface_tests::session_subscriptions_return_to_zero_after_open_close_cycles`
+  opens, closes and forgets one session 200 times and asserts the closed
+  session keeps no subscriptions and the total does not grow above the
+  post-close baseline.
+- P2-6 workspace state: saving already goes through the 250 ms background
+  debounce and `on_app_quit`; no change was needed.
+- Measurement: `native-dev` and `release` Windows builds, isolated data dir,
+  10 saved empty chats opened with the profiling hook
+  `NATIVE_CODE_PERF_OPEN_CHATS=10` (available in debug and release), 20 s
+  warm-up then 20 s CPU sample via `TotalProcessorTime`. Before the GPUI
+  on-demand vsync fix, release idle was 1.56–2.06 % with 10 chats and 2.19 %
+  empty; after it, **0.16 % with 10 chats** and **0.08 % empty** (release).
+  `native-dev` earlier measured 1.25–2.14 % before the GPUI fix. The frame log
+  shows no idle frames in the sample window, and the item 16 `< 1 %` idle
+  target is met in release; the process still wakes occasionally for
+  conversation/account/usage timers. Item 16 is claimed complete for the
+  Windows release idle target; macOS/Linux frame scheduling was not measured.
+- Verification: `cargo fmt --check`, `cargo check --all-targets --profile
+  native-dev`, targeted interaction/Bot/machine/shell tests and the two idle
+  runs above.
+
+## Row-block storage (item 14, P0-3 step 3 / P1-14)
+
+- Existing shared blob transcripts migrate once at open to `bot_transcripts`
+  (`window=0`) + `bot_blocks` rows after a `VACUUM INTO` backup
+  (`<db>.pre-row-blocks.bak`, skipped when already present). The migration is
+  idempotent: sessions with a row marker are skipped, and a non-empty
+  `blocks_json` written by an older reader makes that session fall back to the
+  blob path until opened again. New sessions are marked `window=0` and write
+  rows directly; legacy Bot sessions keep `window=1` paging.
+- `bot_blocks` gained `content_hash` and a covering metadata index; triggers
+  maintain a per-session revision in `bot_transcripts` so revision guards catch
+  direct edits without re-hashing the transcript. `shared_write_rows` caches
+  the decoded blocks and per-block row counts, fast-paths tail updates, and
+  writes only changed suffix rows.
+- Measured `store::perf_probes::probe_streaming_saves_of_a_long_thread`
+  (`native-dev`, WAL, 6 saves after warmup): 1 MB median 0.3 ms; 5 MB 0.3 ms;
+  **15 MB median 0.3 ms, max 0.4 ms** under the writer lock. The old blob path
+  was 175.8 ms in the release baseline; the item 11/14 `< 5 ms` target is met.
+- Loads remain whole-history reads (15 MB load 100.6 ms in the probe); the
+  follow-up optimization is reading only the newest rows for display.
+- Tests: `store::shared::tests::row_block_migration_is_repeatable_and_keeps_one_backup`,
+  the existing shared store suite (42 passed), and the updated index/legacy
+  tests. Backup rollback is the `.pre-row-blocks.bak` file.
+
+## Remaining checklist: Email and Inbox lists (item 15, P2-2)
+
+- `Inbox::list_view` now uses `ListState`/`list` with a lazily built row
+  (`item_row`); only the visible rows are constructed. `item_list` is reset
+  when `visible_items` changes and the old all-rows `.children(rows)` path is
+  gone. Email already used `list`.
+- Tests:
+  - `email::ui::tests::email_list_virtualizes_two_hundred_messages` (200
+    messages): 48 rows built, worst 1.89 ms/frame, average 1.68 ms.
+  - `inbox::ui::tests::inbox_list_virtualizes_a_thousand_items` (1,000 items):
+    54 rows built, worst 2.75 ms/frame, average 2.65 ms.
+- Measured in the `native-dev` GPUI test window (1100x700), five refreshes per
+  run; the target `< 8 ms` worst frame is met by both. These are test-window
+  numbers, not a release-build desktop profile.
+
+## Remaining checklist: shell split and startup CPU (items 17 and 18)
+
+- Item 17 (shell separated from chat) was not implemented. The session
+  observers do not notify Shell on every chat frame; the GPUI dispatch tree
+  marks ancestor views dirty when a child view paints, so `render:shell` still
+  counts each streaming frame. Splitting chrome/sidebar/right panel into cached
+  sibling views (or a root wrapper that hosts chat outside Shell) and verifying
+  accessibility remains open. No accessibility verification was run.
+- Item 18 (startup CPU): release Windows build, isolated profile, 6 s sample
+  before the GPUI vsync change: 4.39 s total CPU (first 2 s: 4.27 s); warm
+  second run 4.00 s, 87–93 threads. After the on-demand vsync fix: **2.25–2.31 s**
+  (first second 1.69 s, second 0.44 s, then ~0.02 s/s); top threads 0.52/0.31/
+  0.14 s rather than one 1.5–1.6 s thread. The first frame is presented at
+  621–718 ms; Shell construction is 45–79 ms. The VSyncProvider thread was a
+  large part of the old startup drain (~2 s removed), but the `< 1.5 s` target
+  is still not met; remaining CPU is spread across several short-lived/worker
+  threads not identified in this pass. Threads could not be named through
+  `GetThreadDescription` (Rust thread names are not exposed on this Windows
+  build).

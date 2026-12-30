@@ -1613,7 +1613,6 @@ impl Bots {
                 .hash(&mut hasher);
         }
         (
-            self.scheduling,
             self.inflight.len(),
             self.completion_work.len(),
             self.active_run,

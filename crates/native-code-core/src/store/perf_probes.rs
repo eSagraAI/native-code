@@ -233,7 +233,7 @@ fn seed_long_thread(path: &Path, megabytes: usize) -> (Store, i64) {
 /// Lo que retiene el candado del almacén cada guardado de un turno en vivo.
 #[test]
 fn probe_streaming_saves_of_a_long_thread() {
-    for megabytes in [1, 5] {
+    for megabytes in [1, 5, 15] {
         let dir = std::env::temp_dir().join(format!("native-probe-{}", crate::bot::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (mut store, id) = seed_long_thread(&dir.join("native-code.db"), megabytes);
@@ -284,11 +284,22 @@ fn probe_prepared_write_of_a_long_thread() {
         store
             .write_rows(id, prompt, &transcript.rows[prompt..])
             .unwrap();
+        let Some(ticket) = store.write_ticket(id) else {
+            println!("PROBE long::prepared({megabytes} MB): skipped, row-indexed session");
+            drop(store);
+            drop(reader);
+            std::fs::remove_dir_all(dir).unwrap();
+            continue;
+        };
         let mut prepare_ms = Vec::new();
         let mut commit_ms = Vec::new();
         for step in 0..6 {
             let at = transcript.append(&format!("streamed delta {step} "));
-            let ticket = store.write_ticket(id).unwrap();
+            let ticket = if step == 0 {
+                ticket
+            } else {
+                store.write_ticket(id).unwrap()
+            };
             let started = Instant::now();
             let plan = reader
                 .prepare_shared_write(id, at, &transcript.rows[at..], None, ticket)
