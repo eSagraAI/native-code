@@ -7,6 +7,23 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Malibu is the first free preset in onboarding and Settings → Providers.**
+  **Start free with Malibu** signs in with RFC 8628 browser device auth
+  (`POST /v1/auth/device/start` / `poll`), stores the scoped `mp_...` key only
+  in the encrypted Vault, reads the live `GET /v1/models` catalog including
+  `free_access` tiers, picks a tier-aware free default (`glm-5.3-flash-free`
+  for Test Drive signups, `deepseek-v4.1-flash-1214-free` when available),
+  shows available and locked free routes with the tier reason, and offers
+  refresh, reconnect and disconnect. Tool-calling threads and Bots run through
+  the managed Pi harness: Native Code merges a `malibu` provider into
+  `~/.pi/agent/models.json` idempotently (with a one-time backup, other
+  providers untouched and an `apiKey` that interpolates `$MALIBU_API_KEY`) and injects
+  `MALIBU_API_KEY` from the Vault when spawning Pi/omp. Offline, denied,
+  expired, invalid-grant, quota-exhausted and locked-model states are reported
+  with recoverable messages.
+
 ### Changed
 
 - **macOS packaging metadata and entitlements:** `assets/branding/Entitlements.plist`

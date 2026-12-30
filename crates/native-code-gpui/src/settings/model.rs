@@ -819,6 +819,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "backup restore export import ncbak encrypted archive passphrase threads bots memory settings artifacts copy safety",
     ),
     (
+        "malibu",
+        Section::Providers,
+        "Malibu free preset",
+        "malibu free daily quota browser sign in device auth connect pi harness api key models",
+    ),
+    (
         "agent-clis",
         Section::Providers,
         "Agent CLIs",
