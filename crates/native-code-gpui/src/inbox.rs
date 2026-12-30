@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
-    ListState, Pixels, Subscription, px,
+    ListState, Pixels, Subscription, Task, px,
 };
 use native_code_core::{
     inbox::{self as model, Checks, Details, Diff, Item, Service, Snapshot, Thread, ViewState},
@@ -112,6 +112,8 @@ pub(crate) struct Inbox {
     refresh_queued: bool,
     notifications: model::NotificationTracker,
     last_refresh: Instant,
+    /// Serializes view-state saves off the UI thread.
+    state_writes: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -319,6 +321,7 @@ impl Inbox {
             refresh_queued: false,
             notifications: model::NotificationTracker::default(),
             last_refresh: Instant::now(),
+            state_writes: None,
             _subscriptions: subscriptions,
         }
     }
@@ -336,7 +339,7 @@ impl Inbox {
             let switched = self.service.cwd != cwd;
             if switched {
                 self.state.filters.hidden_projects = other_projects(&projects, &cwd);
-                self.save();
+                self.save(cx);
             }
             self.projects = projects;
             self.service.cwd = cwd.clone();
@@ -382,7 +385,7 @@ impl Inbox {
         if active {
             if let Some(item) = self.item() {
                 self.state.seen.mark(&item);
-                self.save();
+                self.save(cx);
             } else if let Some(item) = self.visible_items(cx).first() {
                 self.select(item.key(), cx);
             }
@@ -498,7 +501,7 @@ impl Inbox {
                 {
                     this.state.source = source.into();
                 }
-                this.save();
+                this.save(cx);
                 cx.emit(Event::ItemsChanged(appeared));
                 if this.selected.is_some()
                     && this
@@ -532,10 +535,27 @@ impl Inbox {
             native_code_core::files::path_key(&self.service.cwd.to_string_lossy())
         )
     }
-    fn save(&mut self) {
-        if let Err(error) = locked(&self.store).and_then(|db| self.state.save(&db)) {
-            self.error = Some(error);
-        }
+    /// Persists the view state off the UI thread, chained so rapid changes land
+    /// in order and the newest state wins.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let store = self.store.clone();
+        let previous = self.state_writes.take();
+        self.state_writes = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { locked(&store).and_then(|db| state.save(&db)) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(error);
+                    cx.notify();
+                });
+            }
+        }));
     }
     fn visible_items(&self, cx: &App) -> Vec<Item> {
         let search = self.search.read(cx).content.clone();
@@ -587,7 +607,7 @@ impl Inbox {
         if let Some(item) = self.item() {
             if self.active {
                 self.state.seen.mark(&item);
-                self.save();
+                self.save(cx);
             }
             if !item.project_path.is_empty() {
                 self.start_project = PathBuf::from(&item.project_path);
@@ -646,7 +666,7 @@ impl Inbox {
         if let Some(item) = self.visible_items(cx).first() {
             self.select(item.key(), cx);
         }
-        self.save();
+        self.save(cx);
         cx.notify();
     }
     fn load_detail(&mut self, clear: bool, cx: &mut Context<Self>) {

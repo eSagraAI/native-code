@@ -6759,6 +6759,78 @@ fn finish_room_bot_turn(s: &Setup, bot: &str, room_id: &str, reply: &str, cx: &m
 }
 
 #[gpui::test]
+fn room_writes_stay_off_the_interface_thread_and_commit_in_order(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let created = call(
+        &s,
+        "room-write-create",
+        "bots.groups.create",
+        json!({"name": "Cola", "botIds": [s.id], "leadBotId": s.id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_owned();
+    open_room_for_test(&s, &room_id, cx);
+    let session = s.manager.read_with(cx, |m, _| {
+        m.roster.group(&room_id).unwrap().session_id.unwrap()
+    });
+
+    // Hold the store for two seconds while the user sends a room message: the
+    // interface must not wait for the lock, and the queued rows must land in
+    // order once the lock is released.
+    let store = s.store.clone();
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let guard = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        drop(guard);
+    });
+    locked_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("holder took the store");
+    let elapsed = std::cell::Cell::new(std::time::Duration::ZERO);
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    let (shown_rows, room_error) = handle
+        .update(cx, |_, _, cx| {
+            let started = std::time::Instant::now();
+            let out = s.manager.update(cx, |m, cx| {
+                m.room_composer.update(cx, |input, cx| {
+                    input.set_text("Hola bajo candado".into(), cx)
+                });
+                m.submit_room_message(cx);
+                let (_, rows) = m.room_rows.clone().expect("room rows");
+                (rows, m.room_error.clone())
+            });
+            elapsed.set(started.elapsed());
+            out
+        })
+        .unwrap();
+    assert!(
+        elapsed.get() < std::time::Duration::from_millis(250),
+        "submit waited for the store lock: {:?}",
+        elapsed.get()
+    );
+    assert!(shown_rows.iter().any(|row| row.text == "Hola bajo candado"));
+    assert_eq!(room_error, None);
+    holder.join().unwrap();
+    cx.run_until_parked();
+    let stored = locked(&s.store).unwrap().load(session).unwrap().rows;
+    let (cached, room_error) = s.manager.read_with(cx, |m, _| {
+        (
+            m.room_rows.clone().expect("room rows").1,
+            m.room_error.clone(),
+        )
+    });
+    assert_eq!(room_error, None, "the queued writes must succeed");
+    assert_eq!(stored, cached, "stored room rows match the screen in order");
+    assert_eq!(stored[0].text, "Hola bajo candado");
+    assert!(stored.iter().skip(1).all(|row| row.role == "bot-card"));
+}
+
+#[gpui::test]
 fn rooms_are_created_validated_persisted_and_deleted_through_the_api(cx: &mut TestAppContext) {
     let s = setup(cx);
     let marea = create_test_bot(&s, "room-api-marea", "Marea", cx);

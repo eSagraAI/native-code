@@ -475,7 +475,7 @@ impl Inbox {
                                 this.state.seen.mark(item);
                             }
                         }
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     },
                 )),
@@ -2099,7 +2099,7 @@ impl Inbox {
             || (self.state.source == "jira" && !self.state.hidden_jira_projects.is_empty())
     }
     fn filters_changed(&mut self, refetch: bool, cx: &mut Context<Self>) {
-        self.save();
+        self.save(cx);
         if let Some(item) = self.visible_items(cx).first() {
             self.select(item.key(), cx);
         } else {
@@ -2868,7 +2868,7 @@ impl gpui::Render for Inbox {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.resize_start.take().is_some() {
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     }
                 }),
@@ -2877,7 +2877,7 @@ impl gpui::Render for Inbox {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.resize_start.take().is_some() {
-                        this.save();
+                        this.save(cx);
                         cx.notify();
                     }
                 }),

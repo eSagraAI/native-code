@@ -579,13 +579,19 @@ impl Bots {
                         super::rooms::purge_room_outbox(&mut self.roster, &group.id);
                         if let Some(session) = group.session_id {
                             self.roster.hidden_sessions.retain(|id| *id != session);
-                            if let Ok(mut db) = locked(&self.store) {
-                                let _ = db.delete(session);
-                            }
+                            let store = self.store.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    if let Ok(mut db) = locked(&store) {
+                                        let _ = db.delete(session);
+                                    }
+                                })
+                                .detach();
                         }
                         if self.active_room.as_deref() == Some(group.id.as_str()) {
                             self.active_room = None;
                             self.room_rows = None;
+                            self.room_loading = None;
                             self.room_editor = None;
                             self.room_delete = None;
                         }

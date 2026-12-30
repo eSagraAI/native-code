@@ -230,3 +230,67 @@ crates/native-code-gpui/Cargo.toml --all -- --check`; `cargo check --locked
 native-dev`; `cargo test ... transcript::` — 224 passed, 1 failed (the
 pre-existing `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`
 failure already documented on `dev`).
+
+## Remaining checklist: room/card write queues and UI-thread store access (items 10 and 12)
+
+### Item 10 — serialized room and card writes (P1-3)
+
+- `runtime/row_queue.rs` adds `RowWriteQueue` and `RowWriters`: one serial
+  queue per session. A job takes the store on the background executor, runs in
+  enqueue order, and stays at the head after a failure; up to three automatic
+  attempts are spaced by one second and every attempt is reported to the owner
+  so the failure can be shown. The UI applies room rows and Bot cards in memory
+  first; the queued job only commits them.
+- Rooms (`bots/rooms.rs`): `open_room`/`save_room_editor` create the hidden
+  session off the UI thread; `load_room_rows` loads through the session queue
+  (so it observes earlier queued writes) and reconciles cards in memory when it
+  finishes; `append_room_row` appends to `room_rows` without touching the store;
+  `sync_room_cards` patches in memory for the active room and runs
+  load+reconcile on the session queue for background rooms. Room write errors
+  appear in `room_error` (cleared once a retry/write succeeds).
+- Bot cards (`conversation/bot.rs`): `bot_patch_card`, `bot_post` and
+  `bot_append_card` queue their row writes on the conversation's queue. A
+  failure sets `card_save_error` (shown as `card-save-error`), cleared when a
+  write succeeds. The transcript remains authoritative in memory.
+- Test: `bots::tests::room_writes_stay_off_the_interface_thread_and_commit_in_order`
+  holds the store lock for two seconds while sending a room message, asserts the
+  submit returns quickly and the in-memory row is visible, then asserts the
+  stored rows equal the on-screen rows in order. `runtime::row_queue::tests`
+  cover retry reporting, failure-at-head ordering and recovery on a new change.
+
+### Item 12 — remaining UI-thread store access (P1-5)
+
+- To-dos (`todos.rs`): edits, quick add, complete, status, priority, drag move,
+  patch and delete run through one chained background writer per board; close
+  and navigation proceed immediately with the local draft, failures keep the
+  draft dirty for a retry and show the error.
+- Inbox (`inbox.rs`): view-state saves are chained on the background executor
+  with the latest state winning; errors land in `error`.
+- Rooms: session deletion spawned off the UI thread in the room editor, external
+  API and host API paths; a session created for a room deleted meanwhile is
+  removed again in the background.
+- Conversation: thread capability overrides are loaded with the session and
+  cached (`thread_capabilities`), so `capability_menu_items` and
+  `refresh_sandbox_capable` no longer read the store; capability toggles and
+  backdrop changes write in the background, with optimistic backdrop state and
+  rollback on error.
+- Development warning: `main.rs` marks the UI thread. In debug builds
+  `locked()` logs one `native_code_gpui::main_thread_db` warning per call site
+  when invoked on that thread outside `MAIN_THREAD_DB_EXCEPTIONS` in
+  `runtime.rs`. The allowlist holds startup construction (`Shell`, `Bots`,
+  onboarding, first read connection), the initial capability cache miss and
+  pre-existing UI paths outside this pass.
+
+### Verification
+
+- `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml --profile native-dev --bin native-code`
+  then launching with an isolated `NATIVE_CODE_DATA_DIR` and `--dev-data`:
+  startup produces zero `main_thread_db` warnings after the allowlist (before it,
+  the 11 startup sites were reported).
+- Targeted tests (`--test-threads=1`): `conversation::menu_tests::thread_tool*`,
+  `conversation::bot::tests`, `todos::tests`, `inbox::ui::tests`,
+  `bots::tests::room*`, `runtime::row_queue::tests` — all passed (27 tests in the
+  combined run, plus the 3 row-queue tests).
+- Not verified here: a full click-through of every remaining view with the
+  warning enabled; the allowlist covers the statically identified remaining
+  sites, and the UI flows listed above are covered by their unit tests.

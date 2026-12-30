@@ -12,6 +12,7 @@ use native_code_core::{
     transcript::Row,
 };
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 pub(super) struct RoomEditor {
     pub(super) editing: Option<String>,
@@ -270,6 +271,48 @@ fn live_reply_text(rows: &[Row]) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.chars().take(4000).collect())
 }
 
+/// Reconciles every request of `group` against `rows` in memory, returning
+/// the card rows that changed (or were appended) so they can be written in
+/// order through the session's write queue.
+fn reconcile_room_cards(rows: &mut Vec<Row>, group: &BotGroup) -> Vec<(usize, Row)> {
+    let mut writes = Vec::new();
+    for request in &group.requests {
+        let card = request.card_value(&group.name);
+        let Some(id) = card["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let existing = rows.iter().position(|row| {
+            row.role == "bot-card"
+                && serde_json::from_str::<Value>(&row.text)
+                    .ok()
+                    .and_then(|value| value["id"].as_str().map(str::to_owned))
+                    .as_deref()
+                    == Some(id.as_str())
+        });
+        let row = Row {
+            role: "bot-card".into(),
+            text: card.to_string(),
+            first: true,
+            sent_at: card["sentAt"].as_u64(),
+        };
+        match existing {
+            Some(index) => {
+                let current: Option<Value> = serde_json::from_str(&rows[index].text).ok();
+                if current.as_ref() != Some(&card) {
+                    rows[index] = row.clone();
+                    writes.push((index, row));
+                }
+            }
+            None => {
+                let start = rows.len();
+                rows.push(row.clone());
+                writes.push((start, row));
+            }
+        }
+    }
+    writes
+}
+
 impl Bots {
     /// Public entry from the sidebar: shows the room in the main pane.
     pub(crate) fn open_room(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -284,6 +327,10 @@ impl Bots {
         self.room_editor = None;
         self.room_delete = None;
         self.room_error = None;
+        if self.active_room.as_deref() != Some(group.id.as_str()) {
+            self.room_rows = None;
+            self.room_loading = None;
+        }
         self.active_room = Some(group.id.clone());
         self.ensure_room_session(&group.id, cx);
         self.sync_room_cards(&group.id, cx);
@@ -296,7 +343,8 @@ impl Bots {
         self.changed(cx);
     }
 
-    /// Creates the hidden transcript session lazily, on first use.
+    /// Creates the hidden transcript session lazily, on first use. Creation
+    /// runs off the UI thread; while it is pending this returns `None`.
     pub(super) fn ensure_room_session(
         &mut self,
         room_id: &str,
@@ -309,9 +357,16 @@ impl Bots {
             }
             return Some(session);
         }
+        if self.room_creating.as_deref() == Some(room_id) {
+            return None;
+        }
         let cwd = self.root.join("rooms").join(&group.id).join("workspace");
         if let Err(error) = std::fs::create_dir_all(&cwd) {
-            self.error = Some(format!("Cannot create room workspace: {error}"));
+            let message = format!("Cannot create room workspace: {error}");
+            self.error = Some(message.clone());
+            if self.active_room.as_deref() == Some(room_id) {
+                self.room_error = Some(message);
+            }
             return None;
         }
         let provider = self
@@ -322,45 +377,121 @@ impl Bots {
             .unwrap_or(Kind::Codex);
         let cwd = cwd.to_string_lossy().into_owned();
         let name = group.name.clone();
-        let created = locked(&self.store).and_then(|db| {
+        let store = self.store.clone();
+        self.room_creating = Some(room_id.to_owned());
+        let created = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
             let session = db.create(provider.id(), &cwd)?;
             db.title(session.id, &name)?;
             Ok::<_, String>(session.id)
         });
-        match created {
-            Ok(session) => {
-                if let Some(slot) = self.roster.group_mut(room_id) {
-                    slot.session_id = Some(session);
+        let room = room_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = created.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.room_creating.as_deref() == Some(room.as_str()) {
+                    this.room_creating = None;
                 }
-                if !self.roster.hidden_sessions.contains(&session) {
-                    self.roster.hidden_sessions.push(session);
+                match result {
+                    Ok(session) => {
+                        if this.roster.group(&room).is_none() {
+                            let store = this.store.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    if let Ok(mut db) = locked(&store) {
+                                        let _ = db.delete(session);
+                                    }
+                                })
+                                .detach();
+                            return;
+                        }
+                        if let Some(slot) = this.roster.group_mut(&room) {
+                            slot.session_id = Some(session);
+                        }
+                        if !this.roster.hidden_sessions.contains(&session) {
+                            this.roster.hidden_sessions.push(session);
+                        }
+                        this.save(cx);
+                        this.sync_room_cards(&room, cx);
+                        if this.active_room.as_deref() == Some(room.as_str()) {
+                            this.load_room_rows(&room, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.error = Some(error.clone());
+                        if this.active_room.as_deref() == Some(room.as_str()) {
+                            this.room_error = Some(error);
+                        }
+                        cx.notify();
+                    }
                 }
-                self.save(cx);
-                Some(session)
-            }
-            Err(error) => {
-                self.error = Some(error);
-                None
-            }
-        }
+            });
+        })
+        .detach();
+        None
     }
     fn load_room_rows(&mut self, room_id: &str, cx: &mut Context<Self>) {
-        let session = self
+        let Some(session) = self
             .roster
             .group(room_id)
-            .and_then(|group| group.session_id);
-        let rows = match session {
-            Some(session) => match locked(&self.store).and_then(|db| db.load(session)) {
-                Ok(transcript) => transcript.rows,
-                Err(error) => {
-                    self.error = Some(error);
-                    Vec::new()
-                }
-            },
-            None => Vec::new(),
+            .and_then(|group| group.session_id)
+        else {
+            return;
         };
-        self.room_rows = Some((room_id.to_owned(), rows));
-        cx.notify();
+        if self.room_rows.as_ref().is_some_and(|(id, _)| id == room_id)
+            || self.room_loading.as_deref() == Some(room_id)
+        {
+            return;
+        }
+        self.room_loading = Some(room_id.to_owned());
+        let slot: Arc<Mutex<Option<Result<Vec<Row>, String>>>> = Arc::new(Mutex::new(None));
+        let filled = slot.clone();
+        let queue = self.room_writers.queue(session);
+        queue.enqueue(move |db| {
+            let loaded = db.load(session).map(|transcript| transcript.rows);
+            if let Ok(mut slot) = filled.lock() {
+                *slot = Some(loaded);
+            }
+            Ok(())
+        });
+        let room = room_id.to_owned();
+        let waiting = room_id.to_owned();
+        queue.drive(cx, move |this, result, will_retry, cx| {
+            if let Err(error) = result {
+                if this.room_loading.as_deref() != Some(waiting.as_str()) || will_retry {
+                    return;
+                }
+                this.room_loading = None;
+                this.error = Some(error.to_owned());
+                if this.active_room.as_deref() == Some(waiting.as_str()) {
+                    this.room_rows = Some((waiting.clone(), Vec::new()));
+                }
+                cx.notify();
+                return;
+            }
+            let loaded = slot.lock().ok().and_then(|mut slot| slot.take());
+            let Some(loaded) = loaded else {
+                return;
+            };
+            if this.room_loading.as_deref() != Some(room.as_str()) {
+                return;
+            }
+            this.room_loading = None;
+            if this.active_room.as_deref() != Some(room.as_str()) {
+                return;
+            }
+            match loaded {
+                Ok(rows) => {
+                    this.room_rows = Some((room.clone(), rows));
+                    this.sync_room_cards(&room, cx);
+                }
+                Err(error) => {
+                    this.error = Some(error);
+                    this.room_rows = Some((room.clone(), Vec::new()));
+                }
+            }
+            cx.notify();
+        });
     }
     fn append_room_row(
         &mut self,
@@ -373,14 +504,50 @@ impl Bots {
             .group(room_id)
             .and_then(|group| group.session_id)
             .ok_or("Room transcript is unavailable")?;
-        let mut db = locked(&self.store)?;
-        let start = db.load(session)?.rows.len();
-        db.write_rows(session, start, std::slice::from_ref(&row))?;
-        if self.active_room.as_deref() == Some(room_id) {
-            self.room_rows = Some((room_id.to_owned(), db.load(session)?.rows));
-        }
+        let Some((_, rows)) = self.room_rows.as_mut().filter(|(id, _)| id == room_id) else {
+            return Err("The room history is still loading; try again in a moment".into());
+        };
+        let start = rows.len();
+        rows.push(row.clone());
+        self.queue_room_rows(session, vec![(start, row)], cx);
         cx.notify();
         Ok(())
+    }
+    /// Queues row writes for one room session and reports failures on the room.
+    fn queue_room_rows(&mut self, session: i64, writes: Vec<(usize, Row)>, cx: &mut Context<Self>) {
+        if writes.is_empty() {
+            return;
+        }
+        let queue = self.room_writers.queue(session);
+        for (index, row) in writes {
+            queue.write_rows(session, index, vec![row]);
+        }
+        self.drive_room_writes(queue, cx);
+    }
+    fn drive_room_writes(&mut self, queue: crate::runtime::RowWriteQueue, cx: &mut Context<Self>) {
+        queue.drive(cx, |this, result, _, cx| match result {
+            Ok(()) => {
+                if this
+                    .room_error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("Could not save the room: "))
+                {
+                    this.room_error = None;
+                    cx.notify();
+                }
+            }
+            Err(error) => {
+                let message = format!("Could not save the room: {error}");
+                if this.active_room.is_some() {
+                    if this.room_error.as_deref() != Some(message.as_str()) {
+                        this.room_error = Some(message);
+                        cx.notify();
+                    }
+                } else if this.error.as_deref() != Some(message.as_str()) {
+                    this.error = Some(message);
+                }
+            }
+        });
     }
     /// Reconciles every persisted room request with its transcript card. Missing
     /// cards are appended and changed statuses/replies are patched, so the
@@ -392,73 +559,29 @@ impl Bots {
         let Some(session) = group.session_id else {
             return;
         };
-        let mut db = match locked(&self.store) {
-            Ok(db) => db,
-            Err(error) => {
-                self.error = Some(error);
-                return;
-            }
-        };
-        let mut rows = match db.load(session) {
-            Ok(transcript) => transcript.rows,
-            Err(error) => {
-                self.error = Some(error);
-                return;
-            }
-        };
-        let mut changed = false;
-        for request in &group.requests {
-            let card = request.card_value(&group.name);
-            let Some(id) = card["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
-            let existing = rows.iter().position(|row| {
-                row.role == "bot-card"
-                    && serde_json::from_str::<Value>(&row.text)
-                        .ok()
-                        .and_then(|value| value["id"].as_str().map(str::to_owned))
-                        .as_deref()
-                        == Some(id.as_str())
-            });
-            let row = Row {
-                role: "bot-card".into(),
-                text: card.to_string(),
-                first: true,
-                sent_at: card["sentAt"].as_u64(),
-            };
-            match existing {
-                Some(index) => {
-                    let current: Option<Value> = serde_json::from_str(&rows[index].text).ok();
-                    if current.as_ref() != Some(&card) {
-                        if let Err(error) =
-                            db.write_rows(session, index, std::slice::from_ref(&row))
-                        {
-                            self.error = Some(error);
-                            return;
-                        }
-                        rows[index] = row;
-                        changed = true;
-                    }
-                }
-                None => {
-                    let start = rows.len();
-                    if let Err(error) = db.write_rows(session, start, std::slice::from_ref(&row)) {
-                        self.error = Some(error);
-                        return;
-                    }
-                    rows.push(row);
-                    changed = true;
-                }
-            }
-        }
-        drop(db);
         if self.active_room.as_deref() == Some(room_id) {
-            self.room_rows = Some((room_id.to_owned(), rows));
-            changed = true;
+            if let Some((_, rows)) = self.room_rows.as_mut().filter(|(id, _)| id == room_id) {
+                let writes = reconcile_room_cards(rows, &group);
+                if !writes.is_empty() {
+                    self.queue_room_rows(session, writes, cx);
+                    cx.notify();
+                }
+                return;
+            }
+            // Rows are still loading; the load completion reconciles the cards.
+            return;
         }
-        if changed {
-            cx.notify();
-        }
+        // Rooms that are not shown keep the stored transcript as their source
+        // of truth and reconcile on the session's own write queue.
+        let queue = self.room_writers.queue(session);
+        queue.enqueue(move |db| {
+            let mut rows = db.load(session)?.rows;
+            for (index, row) in reconcile_room_cards(&mut rows, &group) {
+                db.write_rows(session, index, std::slice::from_ref(&row))?;
+            }
+            Ok(())
+        });
+        self.drive_room_writes(queue, cx);
     }
     /// A Working request with no turn in flight after load belongs to an
     /// interrupted run: settle it instead of leaving the room waiting forever.
@@ -516,6 +639,10 @@ impl Bots {
             return;
         };
         if self.ensure_room_session(&room_id, cx).is_none() {
+            self.set_room_error(
+                Some("The room is opening; try again in a moment".into()),
+                cx,
+            );
             return;
         }
         let route = match room::route_message(&group, &self.roster, &text) {
@@ -556,8 +683,6 @@ impl Bots {
         }
         room_errors.extend(budget_errors);
         self.room_error = (!room_errors.is_empty()).then(|| room_errors.join(" · "));
-        self.room_composer
-            .update(cx, |input, cx| input.set_text(String::new(), cx));
         let now = now_ms();
         let message_id = bot::new_id();
         let member_names: Vec<String> = group
@@ -576,6 +701,8 @@ impl Bots {
             self.set_room_error(Some(error), cx);
             return;
         }
+        self.room_composer
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
         let mode = if self.room_steer {
             native_code_core::delivery::SendMode::Steer
         } else {
@@ -1041,10 +1168,14 @@ impl Bots {
                 self.room_editor = None;
                 self.room_error = None;
                 let target = group.id.clone();
+                if self.active_room.as_deref() != Some(target.as_str()) {
+                    self.room_rows = None;
+                    self.room_loading = None;
+                }
+                self.active_room = Some(target.clone());
                 self.ensure_room_session(&target, cx);
                 self.sync_room_cards(&target, cx);
                 self.load_room_rows(&target, cx);
-                self.active_room = Some(target.clone());
                 self.save(cx);
                 if let Some(window) = window {
                     window.focus(&self.room_composer.focus_handle(cx), cx);
@@ -1072,13 +1203,19 @@ impl Bots {
         purge_room_outbox(&mut self.roster, &group.id);
         if let Some(session) = group.session_id {
             self.roster.hidden_sessions.retain(|id| *id != session);
-            if let Ok(mut db) = locked(&self.store) {
-                let _ = db.delete(session);
-            }
+            let store = self.store.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Ok(mut db) = locked(&store) {
+                        let _ = db.delete(session);
+                    }
+                })
+                .detach();
         }
         if self.active_room.as_deref() == Some(group.id.as_str()) {
             self.active_room = None;
             self.room_rows = None;
+            self.room_loading = None;
             self.room_error = None;
         }
         self.room_editor = None;

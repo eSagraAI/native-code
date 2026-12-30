@@ -240,6 +240,12 @@ pub(crate) struct Bots {
     pub(crate) active_room: Option<String>,
     /// Cached transcript rows of the active room.
     room_rows: Option<(String, Vec<native_code_core::transcript::Row>)>,
+    /// Room whose transcript rows are being loaded off the UI thread.
+    room_loading: Option<String>,
+    /// Room whose hidden session is being created off the UI thread.
+    room_creating: Option<String>,
+    /// One serial row-write queue per room session.
+    room_writers: crate::runtime::RowWriters,
     room_composer: Entity<Input>,
     /// Whether a room message prefers steering busy members when allowed.
     room_steer: bool,
@@ -510,6 +516,7 @@ impl Bots {
         let mut this = Self {
             parent_window: None,
             owner,
+            room_writers: crate::runtime::RowWriters::new(store.clone()),
             store,
             root,
             prefs,
@@ -611,6 +618,8 @@ impl Bots {
             pending_unread: HashMap::new(),
             active_room: None,
             room_rows: None,
+            room_loading: None,
+            room_creating: None,
             room_composer: room_composer.clone(),
             room_steer: true,
             room_scroll: gpui::ScrollHandle::new(),
@@ -2446,6 +2455,7 @@ impl Bots {
         self.remember_panel_view();
         self.active_room = None;
         self.room_rows = None;
+        self.room_loading = None;
         self.room_editor = None;
         self.room_delete = None;
         self.room_error = None;

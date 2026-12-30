@@ -26,6 +26,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Serialized room and card row writes (P1-3):** Bot rooms and Bot chat cards
+  apply updates in memory and commit through per-session background write queues
+  (`runtime/row_queue.rs`). Jobs run in order, failed jobs stay at the queue head
+  and retry while the error is shown in the room or chat, and room session
+  creation, transcript loading and card reconciliation no longer take the store
+  lock on the interface thread. `append_room_row` uses the in-memory rows.
+- **Remaining UI-thread store access and development warning (P1-5):** To-dos
+  writes, Inbox view-state saves, room session deletion and conversation
+  capability/backdrop updates move off the interface thread; the Thread tools
+  menu reads capability overrides cached on the conversation. Development
+  builds log a once-per-site warning when `locked()` runs on the UI thread
+  outside a shrinking allowlist.
 - **Incremental transcript phases and turn caches (P0-1 steps 3-5):** the chat
   transcript keeps a cached phase scan (`Activity`) that extends only the tail
   message on streaming patches, plus per-turn aggregates (`TurnCache`) and an
