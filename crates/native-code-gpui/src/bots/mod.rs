@@ -673,6 +673,21 @@ impl Bots {
             this.ensure_chat(&id, cx);
             this.reload_files(&id, cx);
         }
+        // Profiling without clicking: `NATIVE_CODE_PERF_BOT=1` opens a Bot
+        // chat at launch so a replay exercises the Bot transcript.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NATIVE_CODE_PERF_BOT").is_some() && this.active.is_none() {
+            let existing = this
+                .roster
+                .bots
+                .iter()
+                .find(|bot| !bot.archived)
+                .map(|bot| bot.id.clone());
+            let id = existing.unwrap_or_else(|| this.roster.create(Vec::new()).id.clone());
+            this.active = Some(id.clone());
+            this.ensure_chat(&id, cx);
+            this.reload_files(&id, cx);
+        }
         this
     }
     #[cfg(test)]

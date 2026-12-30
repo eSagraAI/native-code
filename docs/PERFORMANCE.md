@@ -294,3 +294,50 @@ failure already documented on `dev`).
 - Not verified here: a full click-through of every remaining view with the
   warning enabled; the allowlist covers the statically identified remaining
   sites, and the UI flows listed above are covered by their unit tests.
+
+## Remaining checklist: incremental Bot chats (item 13, P1-7)
+
+- Bot transcripts (`TranscriptView::bot_mode`) reuse the tail path from item 4.
+  `patch_view_inner` no longer excludes `self.bot`; when a patch appends a new
+  source message, `rebuild_rows_inner` rewinds by one message to the previous
+  source row's display start so the previous row's transient `Actions`/`Activity`
+  rows are replaced rather than kept (this also fixes the same duplication in
+  regular chats). The Bot group prompt rewind is skipped when the tail path is
+  active.
+- Bot tool rows still produce no display rows, but the turn snapshot, activity
+  cache and per-row work stay constant per update; `bot_tool_burst_takes_the_tail_path_without_growing_rows`
+  checks 40 tool rows with `tail_rebuilds` counts, `Actions` count <= 1 and
+  bounded row count, and checks streaming prose updates.
+- Profiling hooks: `NATIVE_CODE_PERF_BOT=1` opens a Bot chat at startup (debug
+  builds); `NATIVE_CODE_PERF_BOT_FULL=1` forces Bot full-turn rebuilds for an A/B
+  comparison on the same binary.
+
+### Measurements
+
+Windows x64, `native-dev`, isolated `NATIVE_CODE_DATA_DIR`, fake Claude replay
+with `REPLAY_TOOLS=300`/`800`, `REPLAY_TOOL_KB=16`, `REPLAY_SECONDS=40`,
+`NATIVE_CODE_PERF_BOT=1` and `NATIVE_CODE_PERF_PROMPT=stream`. `main` is the
+frame log's per-second main-thread CPU during the tool-emission seconds (3 s for
+300 tools, 8 s for 800 tools).
+
+| Scenario | Bot full-turn baseline (`NATIVE_CODE_PERF_BOT_FULL=1`) | Bot tail path |
+| --- | --- | --- |
+| 300 tools burst, run 1 | 13.9 / 18.7 / 18.5 % | 12.4 / 24.9 / 7.7 % |
+| 300 tools burst, run 2 | 10.9 / 17.0 / 15.6 % | 12.4 / 21.8 / 26.3 % |
+| 300 tools total process CPU (14 s) | 4.5 s | 4.6 s |
+| 800 tools burst | 16.9-26.3 % | 9.3-32.7 %, mostly < 25 % |
+
+Honest result: the Bot tail path does not lower per-second main CPU versus the
+full-turn baseline on this synthetic replay because after item 4 the Bot's
+hidden tool rows are a small fraction of the frame cost (frame throughput was
+identical, ~70 fps during the burst). The 300-tool Bot target (< 25 % main
+CPU) is met on average (15.0 % and 20.2 % in the two runs) but one sampled second
+reached 26.3 %; the full baseline also occasionally spends 18.7 %. The tail path
+removes the O(turn) row rescan per update and keeps display rows bounded, and is
+covered by the incremental parity tests; no claim of a CPU reduction at this
+scale is made.
+
+Checks: `cargo build ... --profile native-dev --bin native-code`; transcript
+tests (`transcript::incremental_tail_tests`, `transcript::phases`,
+`transcript::history`) — 19 passed, 1 pre-existing failure
+(`phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`).

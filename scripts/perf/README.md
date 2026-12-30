@@ -132,3 +132,11 @@ los tiempos `Startup: … ready in … ms` y `Shell constructed in … ms`.
 Compara un cambio con el informe anterior (CPU, hilo principal y filas de vistas
 y layout). Perfila una build **release**: los números de una build de debug dicen
 poco sobre release.
+
+### Bot chat replay
+
+`NATIVE_CODE_PERF_BOT=1` (development builds) opens a Bot chat at launch so
+`NATIVE_CODE_PERF_PROMPT`/`NATIVE_CODE_CLAUDE_BINARY` exercise the Bot transcript
+instead of a regular chat. `NATIVE_CODE_PERF_BOT_FULL=1` forces the previous
+full-turn rebuild path for Bot updates, for A/B profiling of the incremental
+path.

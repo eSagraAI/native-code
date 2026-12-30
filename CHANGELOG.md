@@ -26,6 +26,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Incremental Bot chat updates (P1-7):** Bot transcripts now take the tail
+  rebuild path for streaming tool bursts and continuation prose. A tail update
+  rebuilds the previous source message together with the new one, replacing
+  transient actions/activity rows instead of duplicating them, and Bot tool rows
+  stay in the activity trail with bounded display rows. `NATIVE_CODE_PERF_BOT`
+  opens a Bot chat at launch for replay profiling; `NATIVE_CODE_PERF_BOT_FULL`
+  forces the previous full-turn rebuild as the comparison baseline in debug
+  builds.
 - **Serialized room and card row writes (P1-3):** Bot rooms and Bot chat cards
   apply updates in memory and commit through per-session background write queues
   (`runtime/row_queue.rs`). Jobs run in order, failed jobs stay at the queue head

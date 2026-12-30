@@ -54,6 +54,14 @@ use gpui::{
 };
 use native_code_core::tool::{ImageStep, ToolCall, ToolState, WebStep, tasks::Panel};
 
+/// Profiling baseline switch: `NATIVE_CODE_PERF_BOT_FULL=1` forces Bot chats
+/// down the full-turn rebuild path to compare against the incremental one.
+#[cfg(debug_assertions)]
+fn perf_bot_full() -> bool {
+    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FULL.get_or_init(|| std::env::var_os("NATIVE_CODE_PERF_BOT_FULL").is_some())
+}
+
 /// Parses a tool row's JSON and counts the read in the frame stats, so work
 /// that re-reads rows on every update shows up as `transcript:tool_parse`.
 pub(super) fn parse_tool(text: &str) -> Option<ToolCall> {
@@ -1184,6 +1192,8 @@ pub(crate) struct TranscriptView {
     pub(crate) render_passes: usize,
     #[cfg(test)]
     rebuild_passes: usize,
+    #[cfg(test)]
+    tail_rebuilds: usize,
 }
 impl TranscriptView {
     pub(crate) fn side_question(&mut self) {
@@ -3689,6 +3699,8 @@ impl TranscriptView {
             render_passes: 0,
             #[cfg(test)]
             rebuild_passes: 0,
+            #[cfg(test)]
+            tail_rebuilds: 0,
         }
     }
     pub(crate) fn apply_preferences(
@@ -4723,6 +4735,9 @@ impl TranscriptView {
         #[cfg(test)]
         {
             self.rebuild_passes += 1;
+            if tail_ok {
+                self.tail_rebuilds += 1;
+            }
         }
         // A live step card outside the rebuilt suffix would outlive its turn.
         let start = self
@@ -4771,13 +4786,24 @@ impl TranscriptView {
                 .any(phases::is_work)
         });
         let layout_changed = self.fold_targets.get(&current_turn).copied().flatten() != target;
+        // A tail update rebuilds the previous source message too (to drop its
+        // transient actions/activity rows), so web/image cards there also force
+        // a full rebuild.
+        let scan_from = self
+            .messages
+            .last()
+            .map_or(start, |message| message.start.min(start));
+        #[cfg(debug_assertions)]
+        let force_full = self.bot && perf_bot_full();
+        #[cfg(not(debug_assertions))]
+        let force_full = false;
         let tail_ok = tail_ok
-            && !self.bot
+            && !force_full
             && !self.document
             && !layout_changed
             && self
                 .facts
-                .get(start.min(self.facts.len())..)
+                .get(scan_from.min(self.facts.len())..)
                 .is_none_or(|facts| {
                     facts
                         .iter()
@@ -4798,8 +4824,13 @@ impl TranscriptView {
         let appending_new_message = tail_ok
             && self.source.get(start).is_some_and(|r| r.first)
             && self.messages.last().is_none_or(|m| m.start < start);
+        let previous_tail = appending_new_message && !self.messages.is_empty();
         let mut message_ix = if appending_new_message {
-            self.messages.len()
+            if previous_tail {
+                self.messages.len() - 1
+            } else {
+                self.messages.len()
+            }
         } else {
             self.messages
                 .partition_point(|m| m.start <= start)
@@ -4869,7 +4900,7 @@ impl TranscriptView {
                 message_ix -= 1;
             }
         }
-        if self.bot {
+        if self.bot && !tail_ok {
             // A run's prose hides behind later work, and a completion run
             // takes over the actions of the turn it continues, so rebuild from
             // the prompt that opens the whole group.
@@ -4885,14 +4916,22 @@ impl TranscriptView {
             }
         }
         let source_start = if appending_new_message {
-            start
+            if previous_tail {
+                self.messages[message_ix].start
+            } else {
+                start
+            }
         } else if message_ix == 0 {
             self.history_start
         } else {
             self.messages[message_ix].start
         };
         let display_start = if appending_new_message {
-            self.rows.len()
+            if previous_tail {
+                self.messages[message_ix].display_start
+            } else {
+                self.rows.len()
+            }
         } else if message_ix == 0 {
             0
         } else {
@@ -10776,6 +10815,14 @@ mod incremental_tail_tests {
                     "only the last tool closes the rail"
                 );
                 assert_eq!(tools.last(), Some(&(source_len - 1, true)));
+                assert_eq!(
+                    view.rows
+                        .iter()
+                        .filter(|row| matches!(row.body, Body::Actions { .. }))
+                        .count(),
+                    1,
+                    "transient actions row is replaced, not duplicated"
+                );
                 let cached = view.turn_cache.get(&1).expect("turn cache");
                 assert_eq!(cached.work_rows.len(), index + 1);
                 assert_eq!(
@@ -10824,6 +10871,71 @@ mod incremental_tail_tests {
             assert_eq!(work_lines, 1);
             let cached = view.turn_cache.get(&1).expect("turn cache");
             assert_eq!(cached.work_rows.len(), 40);
+        });
+    }
+
+    #[gpui::test]
+    fn bot_tool_burst_takes_the_tail_path_without_growing_rows(cx: &mut TestAppContext) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.visible = false;
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
+            view.show_activity = false;
+            view.streaming = true;
+            view.patch(0, vec![row("user", "Run checks")], cx);
+            let mut source_len = view.source.len();
+            let tail_before = view.tail_rebuilds;
+            for index in 0..40 {
+                view.patch(source_len, vec![call(index, ToolState::Running, "")], cx);
+                source_len += 1;
+                assert_eq!(view.tail_rebuilds, tail_before + index * 2 + 1);
+                assert!(
+                    view.rows.len() <= 6,
+                    "bot rows grow during a tool burst: {}",
+                    view.rows.len()
+                );
+                assert!(
+                    view.rows
+                        .iter()
+                        .filter(|row| matches!(row.body, Body::Actions { .. }))
+                        .count()
+                        <= 1,
+                    "transient actions row duplicated"
+                );
+                view.patch(
+                    source_len - 1,
+                    vec![call(index, ToolState::Completed, &"ok\n".repeat(32))],
+                    cx,
+                );
+                assert_eq!(view.tail_rebuilds, tail_before + (index + 1) * 2);
+                assert!(view.rows.len() <= 6);
+                assert_eq!(
+                    view.rows
+                        .iter()
+                        .filter(|row| matches!(row.body, Body::Tool { .. }))
+                        .count(),
+                    0,
+                    "Bot tools stay in the activity trail"
+                );
+            }
+            view.patch(source_len, vec![row("assistant", "All checks pass.")], cx);
+            source_len += 1;
+            assert_eq!(view.tail_rebuilds, tail_before + 40 * 2 + 1);
+            assert!(view.rows.len() <= 8);
+            assert!(
+                view.rows
+                    .iter()
+                    .filter(|row| matches!(row.body, Body::Actions { .. }))
+                    .count()
+                    <= 1
+            );
+            view.patch(
+                source_len - 1,
+                vec![row("assistant", "All checks pass. Done.")],
+                cx,
+            );
+            assert_eq!(view.tail_rebuilds, tail_before + 40 * 2 + 2);
+            assert_eq!(view.messages.len(), source_len);
         });
     }
 }
