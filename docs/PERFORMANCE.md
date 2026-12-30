@@ -381,6 +381,13 @@ Not done / not verified:
   picture actually changed (it previously redrew the Shell every 10 s via
   `Bots`), and the Bot scheduler tick fingerprint no longer includes the
   transient `scheduling` flag that made every 10 s tick redraw every Bot view.
+- GPUI Windows fork: the `VSyncProvider` thread used to call `DwmFlush` and
+  `RedrawWindow` for every visible window at display refresh forever, burning
+  ~1.5–2 % CPU while idle. It now parks on a condition variable until GPUI asks
+  for a frame (`PlatformWindow::schedule_frame` / `frame_waker`), then waits one
+  vsync and redraws; frame-triggered animations and input stay responsive.
+  Empty-profile release idle dropped from 2.19 % to **0.08 %** and 10-chat idle
+  from 1.56–2.06 % to **0.16 %** (`TotalProcessorTime`, 20 s sample).
 - P2-5 subscriptions: `Shell::session_observations` removes the entry when a
   session is forgotten. Test
   `shell::classic_surface_tests::session_subscriptions_return_to_zero_after_open_close_cycles`
@@ -391,17 +398,15 @@ Not done / not verified:
   debounce and `on_app_quit`; no change was needed.
 - Measurement: `native-dev` and `release` Windows builds, isolated data dir,
   10 saved empty chats opened with the profiling hook
-  `NATIVE_CODE_PERF_OPEN_CHATS=10`, 12 s warm-up then 30 s CPU sample via
-  `TotalProcessorTime`. Before the conversation/machines/Bot-scheduler changes:
-  0.44 s/30 s = 1.46 % of one core. After: four `native-dev` runs gave 0.38 s
-  (1.25 %), 0.41 s (1.35 %), 0.64 s (2.14 %) and 0.20 s/10 s (2.03 %). Release
-  with 10 chats gave 0.52 s/25 s (2.06 %), 0.48 s/25 s (1.94 %) after 8 s and
-  0.47 s/30 s (1.56 %) after 25 s warm-up; an empty profile gave 0.44 s/20 s
-  (2.19 %). The idle sample is noisy and still above the `< 1 %` target. The
-  frame log shows only occasional conversation/account/usage frames after
-  settling instead of periodic 10 s Shell redraws. A thread diff attributes the
-  remaining idle sample to one non-UI background thread (0.17 s/12 s), not
-  frames; it is not identified in this pass. Item 16 is not claimed complete.
+  `NATIVE_CODE_PERF_OPEN_CHATS=10` (available in debug and release), 20 s
+  warm-up then 20 s CPU sample via `TotalProcessorTime`. Before the GPUI
+  on-demand vsync fix, release idle was 1.56–2.06 % with 10 chats and 2.19 %
+  empty; after it, **0.16 % with 10 chats** and **0.08 % empty** (release).
+  `native-dev` earlier measured 1.25–2.14 % before the GPUI fix. The frame log
+  shows no idle frames in the sample window, and the item 16 `< 1 %` idle
+  target is met in release; the process still wakes occasionally for
+  conversation/account/usage timers. Item 16 is claimed complete for the
+  Windows release idle target; macOS/Linux frame scheduling was not measured.
 - Verification: `cargo fmt --check`, `cargo check --all-targets --profile
   native-dev`, targeted interaction/Bot/machine/shell tests and the two idle
   runs above.
@@ -454,10 +459,13 @@ Not done / not verified:
   sibling views (or a root wrapper that hosts chat outside Shell) and verifying
   accessibility remains open. No accessibility verification was run.
 - Item 18 (startup CPU): release Windows build, isolated profile, 6 s sample
-  4.39 s total CPU (first 2 s: 4.27 s); warm second run 4.00 s, 87–93 threads.
-  The first frame is presented at 621–718 ms; Shell construction is 45–79 ms.
-  The UI thread is not the top CPU consumer; the top thread spent 1.5–1.6 s
-  during startup and two more spent 0.3–0.5 s; a separate thread also consumed
-  0.17 s/12 s at idle. Threads could not be named through `GetThreadDescription`
-  (Rust thread names are not exposed on this Windows build), and no startup
-  reduction landed. The target `< 1.5 s` in 6 s is not met; measurement only.
+  before the GPUI vsync change: 4.39 s total CPU (first 2 s: 4.27 s); warm
+  second run 4.00 s, 87–93 threads. After the on-demand vsync fix: **3.11–3.14 s**
+  (clean profile 3.11 s, onboarding profile 3.14 s); top threads 0.66/0.64/
+  0.31 s rather than one 1.5–1.6 s thread. The first frame is presented at
+  621–718 ms; Shell construction is 45–79 ms. The VSyncProvider thread was a
+  large part of the old startup drain (~1 s removed), but the `< 1.5 s` target
+  is still not met; remaining CPU is spread across several non-UI workers not
+  identified in this pass. Threads could not be named through
+  `GetThreadDescription` (Rust thread names are not exposed on this Windows
+  build).

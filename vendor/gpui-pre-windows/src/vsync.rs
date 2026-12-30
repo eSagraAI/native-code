@@ -1,5 +1,8 @@
 use std::{
-    sync::LazyLock,
+    sync::{
+        Condvar, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -26,6 +29,45 @@ const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 pub(crate) struct VSyncProvider {
     interval: Duration,
     f: Box<dyn Fn() -> bool>,
+}
+struct FrameWake {
+    pending: Mutex<bool>,
+    ready: Condvar,
+}
+fn frame_wake() -> &'static FrameWake {
+    static WAKE: OnceLock<FrameWake> = OnceLock::new();
+    WAKE.get_or_init(|| FrameWake {
+        pending: Mutex::new(false),
+        ready: Condvar::new(),
+    })
+}
+/// Marks a frame as requested and wakes the vsync thread if it is parked.
+pub(crate) fn request_frame() {
+    let wake = frame_wake();
+    let mut pending = wake.pending.lock().unwrap_or_else(|e| e.into_inner());
+    if !*pending {
+        *pending = true;
+        wake.ready.notify_all();
+    }
+}
+/// Parks until a frame is requested; returns false when `stop` is set.
+pub(crate) fn wait_for_frame(stop: &AtomicBool) -> bool {
+    let wake = frame_wake();
+    let mut pending = wake.pending.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        if *pending {
+            *pending = false;
+            return true;
+        }
+        let (guard, _) = wake
+            .ready
+            .wait_timeout(pending, Duration::from_millis(100))
+            .unwrap_or_else(|e| e.into_inner());
+        pending = guard;
+    }
 }
 
 impl VSyncProvider {

@@ -26,6 +26,11 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **On-demand Windows vsync frames (P2-4):** the GPUI Windows vsync thread
+  now waits for a frame request instead of flushing and invalidating every
+  visible window at display refresh forever, cutting release idle CPU from
+  2.19 % to 0.08 % empty and from 1.56–2.06 % to 0.16 % with 10 chats, while
+  frame-triggered animations and input keep redrawing.
 - **Row-block transcript storage with backup and repeatable migration
   (P0-3 step 3 / P1-14):** shared conversations now move from one
   `blocks_json` blob to indexed `bot_blocks` rows after a

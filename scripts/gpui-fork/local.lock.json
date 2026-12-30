@@ -9,7 +9,7 @@
     "scripts/gpui-fork/patches/gpui-pre-apple.patch": "5ec39cb65568bd9370591b74afb00d4eb71bbac1007722566be6c71bb1fac450",
     "scripts/gpui-fork/patches/gpui-pre-linux.patch": "8e35e418c712b607745dcacbf0bbf6fcfb55164897b491da5705e9fc89d5e193",
     "scripts/gpui-fork/patches/gpui-pre-macos.patch": "4e91f4a4630157207ec75659464c55c25ca440348b598f1fdb7f1bf86e90d4eb",
-    "scripts/gpui-fork/patches/gpui-pre-windows.patch": "9e4841ceaf574823e70354284816e6c049de713386cd7aa245c40b0db585bb0f"
+    "scripts/gpui-fork/patches/gpui-pre-windows.patch": "a1682f8533a2f9336cc4395a8c464d4684d9b395c190eda7f7c40afe88b56c9f"
   },
   "vendor": {
     "vendor/gpui-pre/Cargo.toml": "9e28275ad8d6f6155729901569adba88fca89f291ba95f898494fbceded7ecd5",
@@ -198,13 +198,13 @@
     "vendor/gpui-pre-windows/src/events.rs": "5fd6819c5d13c0c4f72d5c871cfa5e41232348cc9e1b27ce5e578b02842c7f01",
     "vendor/gpui-pre-windows/src/gpui_windows.rs": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a",
     "vendor/gpui-pre-windows/src/keyboard.rs": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516",
-    "vendor/gpui-pre-windows/src/platform.rs": "95c19be0a654351142099ffe952e77204342a20d3fa2b3d85a49b014140ffccb",
+    "vendor/gpui-pre-windows/src/platform.rs": "24c1a0385957dd849b3154aa35013c6390919e49304ed17b240ca2a85a6b9a09",
     "vendor/gpui-pre-windows/src/shaders.hlsl": "647abc1f5aa600ebaee4c33b7faea31b4e6819550f185999508ac2954cee7cf7",
     "vendor/gpui-pre-windows/src/system_notifications.rs": "d7571c253f5e3991fdba1d522762f3690e0bbdd80a6b707de89a19b96745a137",
     "vendor/gpui-pre-windows/src/system_settings.rs": "a9d22571c2405f610d44b85d86fbcf0356f7cc6aeeffad269a534b42eeffbdd9",
     "vendor/gpui-pre-windows/src/util.rs": "e9bdd79c80149f7d60d2a35f4e86398343762a6c2549fd67de1de4de9ab65147",
-    "vendor/gpui-pre-windows/src/vsync.rs": "01dd8a23fdf57877b34ca674e7d17b2a98bf2e578d2250b9c04efd23f3163cde",
-    "vendor/gpui-pre-windows/src/window.rs": "18210d29db3f7292a610c4a1a236e3d78efebed6473e144b598991a485784204",
+    "vendor/gpui-pre-windows/src/vsync.rs": "230c3ff08d6b0d22f87855e2c88a8a939312edd61455d7a6290f8af419afa27d",
+    "vendor/gpui-pre-windows/src/window.rs": "d3b35027f055754a8f06f70628cbb8a51bc010fb68237421a101db12ce179898",
     "vendor/gpui-pre-windows/src/wrapper.rs": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b"
   }
 }
