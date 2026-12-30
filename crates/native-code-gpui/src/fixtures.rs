@@ -563,11 +563,105 @@ pub(crate) fn web() -> Vec<(&'static str, Transcript)> {
         "La búsqueda sigue en curso mientras la guía ya está lista.",
     );
 
+    let search_results = |query: &str, count: usize| {
+        let results: Vec<serde_json::Value> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "title": format!("{query} · Result {index}"),
+                    "url": format!("https://docs.example{index}.org/{query}"),
+                    "snippet": format!("Reference notes about {query}, result {index}."),
+                    "source": format!("docs.example{index}.org"),
+                    "date": "2026-12-20"
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "provider": "duckduckgo",
+            "query": query,
+            "count": results.len(),
+            "results": results
+        })
+        .to_string()
+    };
+
+    let mut grouped = Transcript::default();
+    say(
+        &mut grouped,
+        "user",
+        "Compara la configuración de varios harnesses y confirma los límites de búsqueda.",
+    );
+    say(
+        &mut grouped,
+        "assistant",
+        "Busco cada harness y contrasto los resultados antes de responder.",
+    );
+    for query in [
+        "OpenAI Codex CLI config.toml model_providers",
+        "Claude Code ANTHROPIC_BASE_URL settings.json env",
+        "OpenCode providers config baseURL apiKey",
+        "OpenAI Codex CLI config.toml model_providers",
+    ] {
+        tool(
+            &mut grouped,
+            "mcp__native_code_web__web_search",
+            serde_json::json!({"query": query, "limit": 5}),
+            search_results(query, 5),
+            ToolState::Completed,
+        );
+    }
+    say(
+        &mut grouped,
+        "assistant",
+        "Ya tengo las referencias de los tres harnesses y sus límites.",
+    );
+
+    let mut grouped_states = Transcript::default();
+    say(
+        &mut grouped_states,
+        "user",
+        "Comprueba el estado de varias búsquedas a la vez.",
+    );
+    tool(
+        &mut grouped_states,
+        "mcp__native_code_web__web_search",
+        serde_json::json!({"query": "Rust async runtime benchmarks", "limit": 5}),
+        search_results("Rust async runtime benchmarks", 5),
+        ToolState::Completed,
+    );
+    tool(
+        &mut grouped_states,
+        "mcp__native_code_web__web_search",
+        serde_json::json!({"query": "Rust async runtime benchmarks", "limit": 5}),
+        "Brave Search needs an API key, but none is configured for it. Store the key in Settings -> Vault, add its vault:<entry> reference in Settings -> Web, or select a free provider such as DuckDuckGo.".into(),
+        ToolState::Failed,
+    );
+    tool(
+        &mut grouped_states,
+        "mcp__native_code_web__web_search",
+        serde_json::json!({"query": "Rust 2027 roadmap", "limit": 5}),
+        String::new(),
+        ToolState::Cancelled,
+    );
+    tool(
+        &mut grouped_states,
+        "mcp__native_code_web__web_search",
+        serde_json::json!({"query": "Rust GUI adoption", "limit": 5}),
+        String::new(),
+        ToolState::Running,
+    );
+    say(
+        &mut grouped_states,
+        "assistant",
+        "La búsqueda en curso sigue mientras las demás ya terminaron.",
+    );
+
     vec![
         ("Web · Search results", search),
         ("Web · Page read", fetch),
         ("Web · Empty and error", states),
         ("Web · Loading and guide", guide),
+        ("Web · Grouped searches", grouped),
+        ("Web · Grouped states", grouped_states),
     ]
 }
 

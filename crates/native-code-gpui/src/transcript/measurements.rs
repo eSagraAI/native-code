@@ -406,18 +406,21 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                     group,
                     tail,
                     live,
+                    web_group,
                 },
                 Body::Tool {
                     call: other_call,
                     group: other_group,
                     tail: other_tail,
                     live: other_live,
+                    web_group: other_web_group,
                 },
             ) => {
                 call == other_call
                     && group == other_group
                     && tail == other_tail
                     && live == other_live
+                    && web_group == other_web_group
             }
             (Body::Plain(a), Body::Plain(b)) => a == b,
             (

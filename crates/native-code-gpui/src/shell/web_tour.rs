@@ -7,11 +7,13 @@ use super::*;
 use gpui::{AsyncWindowContext, WeakEntity};
 use std::time::Duration;
 
-const PAGES: [(&str, &str); 4] = [
+const PAGES: [(&str, &str); 6] = [
     ("Web · Search results", "search"),
     ("Web · Page read", "fetch"),
     ("Web · Empty and error", "states"),
     ("Web · Loading and guide", "guide"),
+    ("Web · Grouped searches", "grouped"),
+    ("Web · Grouped states", "grouped-states"),
 ];
 
 fn tour_folder() -> Option<std::path::PathBuf> {
