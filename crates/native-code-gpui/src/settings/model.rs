@@ -15,6 +15,7 @@ pub(crate) enum Section {
     Diagnostics,
     Backup,
     Chat,
+    Voice,
     Instructions,
     ComputerUse,
     Desktops,
@@ -46,6 +47,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
         &[
             Section::Providers,
             Section::Chat,
+            Section::Voice,
             Section::Instructions,
             Section::Skills,
             Section::Mcp,
@@ -94,12 +96,13 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 26] = [
+    pub(crate) const ALL: [Section; 27] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::Providers,
         Section::Chat,
+        Section::Voice,
         Section::Instructions,
         Section::Skills,
         Section::Mcp,
@@ -133,6 +136,7 @@ impl Section {
             Section::Diagnostics => "diagnostics",
             Section::Backup => "backup",
             Section::Chat => "chat",
+            Section::Voice => "voice",
             Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
             Section::Desktops => "bot-desktops",
@@ -163,6 +167,7 @@ impl Section {
             Section::Diagnostics => "Diagnostics",
             Section::Backup => "Backup & Restore",
             Section::Chat => "Chat",
+            Section::Voice => "Voice",
             Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
             Section::Desktops => "Bot desktops",
@@ -200,6 +205,7 @@ impl Section {
             Section::Usage => Some("Budgets that warn you or pause work."),
             Section::Vault => Some("Secrets, encrypted on this PC."),
             Section::Backup => Some("Encrypted copies of your app data."),
+            Section::Voice => Some("On-device dictation and speech models."),
             _ => None,
         }
     }
@@ -215,6 +221,7 @@ impl Section {
             Section::Diagnostics => "Persistent diagnostic logs and redacted summary.",
             Section::Backup => "Encrypted .ncbak backups of threads, Bots, memory and settings.",
             Section::Chat => "Transcript, composer, editor and review.",
+            Section::Voice => "Dictation language, speech models and storage.",
             Section::Instructions => "Global and project instructions injected into every harness.",
             Section::ComputerUse => "Computer Use, browser and global capability switches.",
             Section::Desktops => "Where Bots work, and their own desktops in Docker.",
@@ -262,6 +269,9 @@ impl Section {
             }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
+            }
+            Section::Voice => {
+                "voice dictation speech microphone mic stt transcription asr tinyasr language models download"
             }
             Section::Instructions => {
                 "agents.md claude.md cursorrules instructions system prompt global project skills control layer"
@@ -320,6 +330,7 @@ impl Section {
             Section::Diagnostics => "bug",
             Section::Backup => "shield",
             Section::Chat => "message-square",
+            Section::Voice => "microphone",
             Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
             Section::Desktops => "desktop",
@@ -643,6 +654,24 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Chat,
         "Bot activity",
         "bots activity inline steps ticker show hide",
+    ),
+    (
+        "dictation",
+        Section::Voice,
+        "Dictation",
+        "voice speech microphone mic dictation stt asr tinyasr enabled shortcut",
+    ),
+    (
+        "dictation-language",
+        Section::Voice,
+        "Dictation language",
+        "voice language auto detect english spanish pack model",
+    ),
+    (
+        "dictation-pack",
+        Section::Voice,
+        "Speech pack",
+        "voice model pack download delete size storage tinyasr offline",
     ),
     (
         "follow-up",

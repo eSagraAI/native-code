@@ -30,6 +30,7 @@ mod conversation;
 mod desktop_view;
 #[cfg(debug_assertions)]
 mod dev_reload;
+mod dictation;
 mod diff_view;
 mod editor_analysis;
 mod editor_scrollbar;

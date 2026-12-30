@@ -563,6 +563,106 @@ impl Input {
         cx.emit(Changed);
         cx.notify();
     }
+    /// Insert dictated transcript at the cursor from a background callback
+    /// that has no `Window`, separating it from a preceding word with a space
+    /// unless it starts with punctuation or whitespace. Field rules
+    /// (autocorrect, inline commands, size limits) still apply.
+    pub(crate) fn insert_dictated_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let range = self.replacement_range(None);
+        let previous = self.content[..range.start].chars().next_back();
+        let starts_punctuation = text
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, ',' | '.' | '!' | '?' | ':' | ';'));
+        let needs_space = previous.is_some_and(|c| !c.is_whitespace()) && !starts_punctuation;
+        let text = if needs_space {
+            format!(" {text}")
+        } else {
+            text.to_string()
+        };
+        self.replace_text_at(None, &text, cx);
+    }
+    fn replace_text_at(&mut self, r: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        let mut r = self.replacement_range(r);
+        let mut corrected = None;
+        if self.inline_commands
+            && !self.single_line
+            && self.code.is_none()
+            && self.marked.is_none()
+            && r.start == r.end
+            && text.len() == 1
+            && text.chars().all(char::is_whitespace)
+            && cx
+                .try_global::<crate::settings::Preferences>()
+                .is_some_and(|p| p.autocorrect)
+        {
+            let start = self.content[..r.start]
+                .rfind(|c: char| !c.is_alphabetic())
+                .map_or(0, |ix| {
+                    ix + self.content[ix..].chars().next().unwrap().len_utf8()
+                });
+            let word = &self.content[start..r.start];
+            if word.len() >= 2
+                && (start == 0
+                    || self.content[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace))
+                && let Some(value) = spelling::correction(word)
+            {
+                r.start = start;
+                corrected = Some(format!("{value}{text}"));
+            }
+        }
+        let text = corrected.as_deref().unwrap_or(text);
+        let previous_command = self
+            .inline_commands
+            .then(|| Command::leading(&self.content))
+            .flatten();
+        let normalized = self.normalized(text);
+        if self.code.is_some() && !self.accept_code_edit(&r, &normalized, cx) {
+            return;
+        }
+        let mut normalized = normalized.into_owned();
+        if let Some(limit) = self.max_chars {
+            let remaining = limit.saturating_sub(
+                self.content[..r.start].encode_utf16().count()
+                    + self.content[r.end..].encode_utf16().count(),
+            );
+            normalized = limit_utf16(&normalized, remaining);
+        }
+        self.record_undo();
+        let text = bounded(
+            &normalized,
+            (if self.code.is_some() {
+                native_code_core::files::document::MAX_TEXT_BYTES
+            } else {
+                MAX_BYTES
+            })
+            .saturating_sub(self.content.len() - (r.end - r.start)),
+        );
+        self.map_code_folds(&r, text.len());
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..r.start],
+            text,
+            &self.content[r.end..]
+        )
+        .into();
+        let end = r.start + text.len();
+        self.code_changed();
+        self.selection = end..end;
+        self.reversed = false;
+        self.marked = None;
+        self.command_removed(previous_command, cx);
+        cx.emit(Changed);
+        cx.notify();
+    }
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
     }
@@ -1292,85 +1392,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
-            return;
-        }
-        self.manual_scroll = false;
-        self.reveal_pending = self.reveal_in_parent;
-        let mut r = self.replacement_range(r);
-        let mut corrected = None;
-        if self.inline_commands
-            && !self.single_line
-            && self.code.is_none()
-            && self.marked.is_none()
-            && r.start == r.end
-            && text.len() == 1
-            && text.chars().all(char::is_whitespace)
-            && cx
-                .try_global::<crate::settings::Preferences>()
-                .is_some_and(|p| p.autocorrect)
-        {
-            let start = self.content[..r.start]
-                .rfind(|c: char| !c.is_alphabetic())
-                .map_or(0, |ix| {
-                    ix + self.content[ix..].chars().next().unwrap().len_utf8()
-                });
-            let word = &self.content[start..r.start];
-            if word.len() >= 2
-                && (start == 0
-                    || self.content[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(char::is_whitespace))
-                && let Some(value) = spelling::correction(word)
-            {
-                r.start = start;
-                corrected = Some(format!("{value}{text}"));
-            }
-        }
-        let text = corrected.as_deref().unwrap_or(text);
-        let previous_command = self
-            .inline_commands
-            .then(|| Command::leading(&self.content))
-            .flatten();
-        let normalized = self.normalized(text);
-        if self.code.is_some() && !self.accept_code_edit(&r, &normalized, cx) {
-            return;
-        }
-        let mut normalized = normalized.into_owned();
-        if let Some(limit) = self.max_chars {
-            let remaining = limit.saturating_sub(
-                self.content[..r.start].encode_utf16().count()
-                    + self.content[r.end..].encode_utf16().count(),
-            );
-            normalized = limit_utf16(&normalized, remaining);
-        }
-        self.record_undo();
-        let text = bounded(
-            &normalized,
-            (if self.code.is_some() {
-                native_code_core::files::document::MAX_TEXT_BYTES
-            } else {
-                MAX_BYTES
-            })
-            .saturating_sub(self.content.len() - (r.end - r.start)),
-        );
-        self.map_code_folds(&r, text.len());
-        self.content = format!(
-            "{}{}{}",
-            &self.content[..r.start],
-            text,
-            &self.content[r.end..]
-        )
-        .into();
-        let end = r.start + text.len();
-        self.code_changed();
-        self.selection = end..end;
-        self.reversed = false;
-        self.marked = None;
-        self.command_removed(previous_command, cx);
-        cx.emit(Changed);
-        cx.notify();
+        self.replace_text_at(r, text, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,

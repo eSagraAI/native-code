@@ -377,8 +377,9 @@ Para que exista `.app.tar.gz` hace falta `APPLE_SIGNING_IDENTITY` con una
 identidad **Developer ID Application** y credenciales de notarización
 (`APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`); sin ellas el
 script firma ad-hoc y genera `.dmg` y `.zip`. La firma con endurecimiento de
-runtime usa `assets/branding/Entitlements.plist` vacío (sin JIT ni memoria
-ejecutable sin firma). Igual que con Linux, la release
+runtime usa `assets/branding/Entitlements.plist` con solo
+`com.apple.security.device.audio-input` para el dictado (sin JIT ni memoria
+ejecutable sin firma); el bundle declara `NSMicrophoneUsageDescription`. Igual que con Linux, la release
 firma cada paquete con la clave del feed; el updater de macOS verifica además la
 firma del `.app` descargado con `codesign` y `spctl` antes de sustituirlo.
 

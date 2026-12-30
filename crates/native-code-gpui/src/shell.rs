@@ -191,7 +191,8 @@ actions!(
         ResetZoom,
         Reload,
         SidebarAppearance,
-        About
+        About,
+        ToggleDictation
     ]
 );
 
@@ -315,6 +316,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}--"), ZoomOut, context),
         KeyBinding::new(&format!("{modifier}-0"), ResetZoom, context),
         KeyBinding::new(&format!("{modifier}-shift-r"), Reload, context),
+        KeyBinding::new(&format!("{modifier}-alt-v"), ToggleDictation, context),
         KeyBinding::new(&format!("{modifier}-alt-left"), FocusPaneLeft, context),
         KeyBinding::new(&format!("{modifier}-alt-right"), FocusPaneRight, context),
         KeyBinding::new(&format!("{modifier}-alt-up"), FocusPaneUp, context),

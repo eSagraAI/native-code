@@ -22,9 +22,11 @@ mod sandbox;
 mod skills;
 mod telegram;
 mod usage;
+mod voice;
 pub(crate) use mcp::McpState;
 pub(super) use skills::SkillsLibraryState;
 pub(crate) use usage::UsageBudgetState;
+pub(crate) use voice::VoiceState;
 mod vault;
 mod web;
 mod webhooks;
@@ -80,6 +82,7 @@ impl SettingsView {
             Section::Diagnostics => self.diagnostics_page(cx),
             Section::Backup => self.backup_page(window, cx),
             Section::Chat => self.chat_page(cx),
+            Section::Voice => self.voice_page(cx),
             Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),
             Section::Desktops => self.desktops_page(cx),

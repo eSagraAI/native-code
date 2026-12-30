@@ -9,6 +9,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **On-device speech-to-text dictation (TinyASR).** A microphone button in the
+  chat composer dictates into the focused composer without sending the message:
+  live partials, stop by click or end-of-turn/Silero VAD, Esc cancels without
+  touching the draft, and errors explain missing microphones or denied
+  permissions. Text is inserted at the cursor and stays editable.
+- **Speech models on demand.** Pinned TinyASR Zipformer INT4 packs
+  (`en-es-it-pt` by default, plus every other pack) and shared Silero VAD,
+  tinylid and tinypar files download on demand from the pinned Hugging Face
+  revision into `<data>/stt/models`, verify the compressed (and measured
+  uncompressed) SHA-256 before installing, retry transient failures, work
+  offline afterwards, show progress and disk usage, and can be deleted per pack
+  or all at once. Automatic language detection uses tinylid. Licensing and
+  attribution: TinyASR (Apache-2.0), Silero VAD (MIT), YODAS v3 (CC BY 3.0).
+- **Settings → Voice and a rebindable dictation shortcut.** Toggle dictation,
+  choose automatic or explicit language, manage speech packs and storage, and
+  rebind or disable `Chat: Toggle Dictation` (Ctrl/⌘+Alt+V by default) from
+  Voice or Keybindings. Dictation can also be disabled entirely.
+- **Native microphone capture across desktops.** cpal uses WASAPI on Windows,
+  CoreAudio on macOS (with `NSMicrophoneUsageDescription` and the audio-input
+  entitlement) and ALSA on Linux (`libasound2-dev` at build time); audio is
+  downmixed and resampled to 16 kHz mono off the UI thread.
 - **Malibu is the first free preset in onboarding and Settings → Providers.**
   **Start free with Malibu** signs in with RFC 8628 browser device auth
   (`POST /v1/auth/device/start` / `poll`), stores the scoped `mp_...` key only
