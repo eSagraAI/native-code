@@ -71,10 +71,19 @@ esta rama.
   El escritor compartido conserva los bloques descodificados del último
   `load`/`write_rows` y los reutiliza mientras `PRAGMA data_version` no cambie;
   si otra conexión confirma, recarga y mantiene la comprobación de revisión.
-- **Pendiente:** codificar fuera del candado y bloques por fila (P0-3 pasos 2-3
-  / migración P1-14); sin eso `write_rows` de un cambio de 15 MB sigue
-  reescribiendo el blob completo. Tiempos de bloqueo de Projects con 120 hilos
-  no medidos tras el cambio.
+- El guardado de streaming (`PendingSave::flush`) usa `prepare_shared_write`
+  sobre la conexión de lectura: mezcla los bloques y codifica el JSON fuera
+  del candado del escritor. `commit_prepared_write` abre una transacción
+  `BEGIN IMMEDIATE`, comprueba un ticket (`PRAGMA data_version` del escritor +
+  generación local por sesión) y escribe el blob ya codificado en un solo
+  `UPDATE`; si otro commit o edición externa cambió la sesión, rechaza o pide
+  reintento y conserva la comprobación de revisión. La prueba
+  `prepared_blob_write_rejects_stale_tickets_and_external_edits` cubre ticket
+  obsoleto y edición externa.
+- **Pendiente:** bloques por fila con migración y copia (P0-3 paso 3 / P1-14)
+  y medir el tiempo de candado por guardado con 15 MB (el `UPDATE` del blob
+  sigue dentro del candado; no se confirmó el objetivo de <20 ms). Tiempos de
+  bloqueo de Projects con 120 hilos no medidos.
 
 ## Paleta de comandos (P1-6)
 
@@ -84,6 +93,49 @@ esta rama.
 - `SearchView` calcula nombres de fichero en segundo plano con control de
   consulta/cancelación; títulos, proyectos y resultados conocidos siguen
   inmediatos. **Pendiente:** medir teclas/ms con 20.000 ficheros.
+
+## Conexión de lectura, capacidades y presupuestos (P0-3 paso 1, P1-4)
+
+- `Store::open_reader` abre una conexión `SQLITE_OPEN_READ_ONLY` sobre el mismo
+  WAL; `runtime::read_store` la cachea por identidad del escritor y cae al
+  escritor en almacenes en memoria. `main` la precalienta antes de abrir la
+  primera ventana. Historial, paginación, extractos de Projects, presupuestos,
+  plan de sesión, uso de la barra, lectura de ajustes/necesidades/notificaciones
+  y comprobaciones de recuperación de edición leen por ahí. La revisión
+  (`snapshots`) se comparte entre escritor y lector (`Arc<Mutex<…>>`) para que
+  la detección de sobrescritura obsoleta siga activa; el escritor conserva su
+  caché de bloques por `PRAGMA data_version`.
+- Capacidades: `capabilities::generation()` se invalida al guardar overrides
+  globales, de hilo o de Bot; `Shell::active_capabilities` cachea el resultado
+  del Bot/hilo activo y no toca el almacén en cada actualización.
+- Envío: `runtime::publish_budget_overview` guarda el resumen en memoria por
+  almacén (publicado por Bots y por el sondeo de presupuestos) y
+  `Conversation::budget_block_for_send` lee de ahí sin candado; el trabajo de
+  fondo sigue comprobando el límite antes de lanzar. Test con candado retenido:
+  `active_capabilities` y el envío bloqueado terminan en <16 ms.
+- Suscripción de plan y carga de conversación ya no bloquean el hilo de
+  interfaz (se registran/leen en segundo plano o con la conexión de lectura).
+  **Pendiente:** `subscribe_todo_changes` sigue necesitando el candado para
+  registrarse (se hace fuera del hilo de interfaz); medir apertura, cambio de
+  pestaña y envío con el candado retenido 2 s en la app real no se hizo.
+
+## Correo, Inbox y suscripciones (P2-2, P2-4, P2-5)
+
+- `Email::message_list` usa `ListState` (lista virtualizada) en lugar de
+  construir hasta 200 filas por render; `list_scroll` pasa a `ListState` y
+  `move_selection` usa `scroll_to_reveal_item`.
+- `Inbox::visible_items` cachea la lista filtrada por fuente, búsqueda,
+  filtros serializados, equipos ocultos, revisión de snapshot y minuto; se
+  invalida al cambiar cualquiera de ellos.
+- `Shell::session_observations` guarda las suscripciones por sesión y las borra
+  al olvidar/eliminar una sesión (local o remota). Browser y PiP ocultos ya no
+  consultan al servicio (solo comprueban vida cada 500 ms; al mostrarse hacen
+  un `tick` inmediato). Los chats ocultos sondean interacción cada 2 s en vez
+  de 450 ms.
+- **Pendiente:** medir el peor frame con 200 correos / 1.000 elementos; quedan
+  el sondeo de `needs_you` y el escaneo de últimas filas de Bots en
+  `mobile_host.rs` (P2-4), y no se hizo una prueba de abrir/cerrar 200 sesiones
+  para contar suscripciones.
 
 ## Diagnóstico y plataformas (P1-8, P3-2, P3-3)
 
@@ -106,10 +158,12 @@ esta rama.
 
 Sin implementar (o solo parcial): agregados incrementales por turno y
 actualización de solo filas reveladas en `animate_frame` (P0-1 pasos 3-5),
-conexión de lectura aparte (P0-3 paso 1 / P1-8), bloques por fila con migración
-y copia (P0-3 paso 3 / P1-14), capacidades/tareas/cola de salas en segundo plano
-(P1-3, P1-4), resto de accesos al almacén en el hilo principal (P1-5), chats de
-Bot incrementales (P1-7), listas de Email/Inbox (P2-2), sondeos/suscripciones
-(P2-4, P2-5), shell separado del chat (P2-3), CPU de arranque (P2-1) y perfil
-LTO (P3-1). El estado de ventana (P2-6) queda solo con debounce, sin medir el
-redimensionado de 5 s con el candado ocupado.
+bloques por fila con migración/copia (P0-3 paso 3 / P1-14), cola de escritura
+de salas y tarjetas (P1-3), resto de escrituras en el hilo principal (P1-5),
+chats de Bot incrementales (P1-7), resto de sondeos y mobile_host (P2-4), shell
+separado del chat (P2-3), CPU de arranque (P2-1) y perfil LTO (P3-1). P2-2
+tiene virtualización de Email y caché de Inbox sin medir el peor frame; P2-6
+queda con debounce sin medir el redimensionado de 5 s con el candado ocupado.
+P1-5 ya migró lecturas enumeradas, pero quedan escrituras síncronas (To-dos,
+Inbox, salas, capacidades/backdrop de conversación) y el aviso de desarrollo
+para detectar futuras llamadas en el hilo principal.

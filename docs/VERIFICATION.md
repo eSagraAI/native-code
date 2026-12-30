@@ -127,6 +127,47 @@ pero `active_capabilities`, `budget_block_for_send` y el resto de accesos
 siguen pendientes; no se ejecutó el test de «candado retenido 2 s» para abrir,
 cambiar y enviar.
 
+### Ronda 2: conexión de lectura, guardado preparado, capacidades y listas (2026-12-30)
+
+Rama rebasada sobre `dev` (`986a635`, tras integrar #222) y forzada con
+`--force-with-lease`; conflicto en `docs/VERIFICATION.md` resuelto conservando
+ambas entradas. Solo Windows x64; no se probó Linux/macOS.
+
+- **P0-3 paso 1 (item 8):** `Store::open_reader`/`runtime::read_store` con
+  conexión `READ_ONLY` cacheada por escritor, `snapshots` compartido, lectura
+  de historial, paginación, extractos, presupuestos, plan, uso de barra y
+  ajustes migrantes a la conexión de lectura. `main` precalienta el lector.
+- **P1-4 (item 9):** generación de capacidades e invalidación; caché en
+  `Shell::active_capabilities`; presupuesto de envío en memoria publicado por
+  Bots/Shell; carga de conversación y suscripción de plan fuera del candado;
+  comprobación de recuperación de edición por lector.
+- **P0-3 paso 2 (item 11):** `prepare_shared_write` mezcla y codifica JSON
+  fuera del candado; `commit_prepared_write` verifica ticket y escribe en
+  `BEGIN IMMEDIATE`; reintento ante ticket obsoleto. No medido el candado con
+  15 MB ni implementado bloques por fila (P1-14).
+- **P2-2 (item 15 parcial):** Email con `ListState`; Inbox con caché de
+  `visible_items` invalidada por fuente/búsqueda/filtros/equipos/revisión/minuto.
+- **P2-4/P2-5/P2-6 (item 16 parcial):** `session_observations` por sesión con
+  limpieza; Browser/PiP ocultos sin `tick`; chats ocultos cada 2 s; debounce de
+  estado de ventana de la ronda anterior.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | OK |
+| `cargo check --locked --all-targets --profile native-dev` | OK |
+| Core: `prepared_blob_write_rejects_stale_tickets_and_external_edits`, `read_connection_sees_later_writes_without_the_writer_lock`, `writer_cache_reuses_blocks...`, `snippets_are_cached...` | OK — 4 pasan |
+| GPUI: `runtime::persistence::tests` | OK — 9 pasan |
+| GPUI: `budget_` (incluye `budget_send_gate_reads_memory_while_the_store_lock_is_held`) | OK — 5 pasan |
+| GPUI: `active_capabilities_reads_the_cache_while_the_store_lock_is_held` | OK — 1 pasa |
+| GPUI: `inbox::ui::tests` | OK — 9 pasan |
+| GPUI: `email::ui::tests::a_message_with_remote_images_draws_its_banner_blocked_and_shown` | OK — 1 pasa |
+
+Pendiente de esta ronda: medir bloqueo por guardado de 15 MB (<20 ms), peor
+frame de Email/Inbox con 200/1.000 elementos, prueba de 200 sesiones abiertas y
+cerradas, y el test de «candado retenido 2 s» para abrir, cambiar y enviar en
+la app real. P0-1 pasos 3-5, P1-3, resto de P1-5, P1-7, P1-14, resto de P2-4,
+P2-3, P2-1 y P3-1 siguen abiertos.
+
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
 Rama `nc/native-1397496904567901-1798586826223` sobre `dev` (`e2bd0df`).
