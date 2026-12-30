@@ -7,7 +7,7 @@ use super::*;
 use gpui::{
     AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveText,
     Resource, Role, SharedString, Stateful, StrikethroughStyle, StyledText, UnderlineStyle, div,
-    img, prelude::*, px,
+    img, list, prelude::*, px,
 };
 use native_code_core::email::{
     AvatarKind, LiveMode, RenderBlock, RenderDoc, RenderInline, generated_style, initials,
@@ -862,12 +862,17 @@ impl Email {
     fn message_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let title = self.selection.label(&self.folders);
         let search = self.search.clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
         let empty_body = if self.loading && self.messages.is_empty() {
-            for index in 0..7 {
-                rows.push(skeleton_row(index));
-            }
-            None
+            Some(
+                div()
+                    .id("email-message-list")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children((0..7).map(skeleton_row))
+                    .into_any_element(),
+            )
         } else if self.messages.is_empty() {
             let has_query = !self.search.read(cx).content.trim().is_empty();
             let empty = if self.accounts.is_empty() {
@@ -934,22 +939,22 @@ impl Email {
                     .into_any_element(),
             )
         } else {
-            for message in &self.messages {
-                rows.push(self.message_row(message, cx));
-            }
             None
         };
         let list_body = empty_body.unwrap_or_else(|| {
-            div()
-                .id("email-message-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.list_scroll)
-                .flex()
-                .flex_col()
-                .children(rows)
-                .into_any_element()
+            list(
+                self.list.clone(),
+                cx.processor(|this, ix: usize, _, cx| {
+                    let message = this.messages.get(ix);
+                    match message {
+                        Some(message) => this.message_row(message, cx),
+                        None => div().into_any_element(),
+                    }
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
         });
         div()
             .debug_selector(|| "email-list-pane".into())

@@ -16,8 +16,8 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
+    ListState, ScrollHandle, Subscription, Window, px,
 };
 use native_code_core::email::{
     self, AccountStatus, Avatar, EmailEvent, EmailService, EventPoll, FLAG_FLAGGED, FLAG_SEEN,
@@ -44,7 +44,7 @@ pub(crate) struct Email {
     detail: Option<MessageDetail>,
     rules: Vec<Rule>,
     search: Entity<Input>,
-    list_scroll: ScrollHandle,
+    list: ListState,
     read_scroll: ScrollHandle,
     loading: bool,
     loaded: bool,
@@ -105,7 +105,7 @@ impl Email {
             detail: None,
             rules: Vec::new(),
             search,
-            list_scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(320.)),
             read_scroll: ScrollHandle::new(),
             loading: false,
             loaded: false,
@@ -340,6 +340,7 @@ impl Email {
                         this.account_id = account_id;
                         this.folders = folders;
                         this.messages = messages;
+                        this.list.reset(this.messages.len());
                         this.rules = rules;
                         if let Some(selected) = this.selected
                             && !this.messages.iter().any(|message| message.id == selected)
@@ -395,6 +396,7 @@ impl Email {
                 match result {
                     Ok(messages) => {
                         this.messages = messages;
+                        this.list.reset(this.messages.len());
                         if let Some(selected) = this.selected
                             && !this.messages.iter().any(|message| message.id == selected)
                         {
@@ -435,7 +437,7 @@ impl Email {
         self.detail = None;
         self.detail_error = None;
         self.move_menu_open = false;
-        self.list_scroll = ScrollHandle::new();
+        self.list.reset(0);
         self.reload_list(cx);
     }
 
@@ -935,7 +937,7 @@ impl Email {
         let next = (index + delta).clamp(0, self.messages.len() as i64 - 1) as usize;
         let id = self.messages[next].id;
         self.select(id, cx);
-        self.list_scroll.scroll_to_item(next);
+        self.list.scroll_to_reveal_item(next);
         cx.notify();
     }
 

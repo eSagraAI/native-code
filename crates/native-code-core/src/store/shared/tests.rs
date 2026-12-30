@@ -82,6 +82,60 @@ fn light_account_and_receipt_never_decode_blocks() {
 }
 
 #[test]
+fn prepared_blob_write_rejects_stale_tickets_and_external_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut writer = Store::open_desktop(&path).unwrap();
+    let session = writer.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("first");
+    writer.write_rows(id, 0, &transcript.rows).unwrap();
+    let _ = writer.load(id).unwrap();
+    let reader = writer.open_reader().unwrap();
+    let start = transcript.rows.len();
+    transcript.begin("assistant");
+    transcript.append("second");
+    let ticket = writer.write_ticket(id).unwrap();
+    let plan = reader
+        .prepare_shared_write(id, start, &transcript.rows[start..], None, ticket)
+        .unwrap()
+        .unwrap();
+    // Another same-connection commit after preparation invalidates the ticket.
+    writer
+        .write_rows(id, start, &transcript.rows[start..])
+        .unwrap();
+    assert!(!writer.commit_prepared_write(plan).unwrap());
+    let ticket = writer.write_ticket(id).unwrap();
+    let plan = reader
+        .prepare_shared_write(id, start, &transcript.rows[start..], None, ticket)
+        .unwrap()
+        .unwrap();
+    assert!(writer.commit_prepared_write(plan).unwrap());
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "second"));
+    // An external writer changes the blocks after load: preparation refuses.
+    let original = writer.persisted_session_id(id).unwrap();
+    writer
+        .conn
+        .execute(
+            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+            params![original, r#"[{"id":"u","role":"user","text":"External"}]"#],
+        )
+        .unwrap();
+    let ticket = writer.write_ticket(id).unwrap();
+    let error = reader
+        .prepare_shared_write(id, 0, &transcript.rows[0..1], None, ticket)
+        .unwrap_err();
+    assert!(error.contains("changed in another window"), "{error}");
+}
+
+#[test]
 fn read_connection_sees_later_writes_without_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native-code.db");

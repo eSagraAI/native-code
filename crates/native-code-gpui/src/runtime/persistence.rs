@@ -75,8 +75,7 @@ impl PendingSave {
         }
         let started = Instant::now();
         if let Some(from) = self.from {
-            let mut store = locked(store)?;
-            store.write_rows(session, from, &transcript.rows[from..])?;
+            write_rows_releasing_lock(store, session, from, &transcript.rows[from..])?;
         }
         if self.context_dirty {
             // One hold for the account/provider check and the write itself.
@@ -121,6 +120,46 @@ impl PendingSave {
         self.last_flush = now;
         Ok(())
     }
+}
+
+/// Saves rows through a prepared write so merging and JSON encoding happen
+/// outside the writer lock. Blob sessions retry when another commit changed
+/// the session since preparation; indexed and native stores use the regular
+/// locked path.
+fn write_rows_releasing_lock(
+    store: &Database,
+    session: i64,
+    start: usize,
+    rows: &[native_code_core::transcript::Row],
+) -> Result<(), String> {
+    for _ in 0..4 {
+        let ticket = {
+            let db = locked(store)?;
+            db.write_ticket(session)
+        };
+        let Some(ticket) = ticket else {
+            let mut db = locked(store)?;
+            db.write_rows(session, start, rows)?;
+            return Ok(());
+        };
+        let prepared = {
+            let reader = crate::runtime::read_store(store);
+            let db = reader.lock()?;
+            db.prepare_shared_write(session, start, rows, None, ticket)?
+        };
+        let Some(prepared) = prepared else {
+            let mut db = locked(store)?;
+            db.write_rows(session, start, rows)?;
+            return Ok(());
+        };
+        let mut db = locked(store)?;
+        match db.commit_prepared_write(prepared)? {
+            true => return Ok(()),
+            false => continue,
+        }
+    }
+    let mut db = locked(store)?;
+    db.write_rows(session, start, rows)
 }
 
 pub(super) fn save_turn_receipt(

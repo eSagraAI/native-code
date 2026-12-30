@@ -35,6 +35,9 @@ pub(super) struct Shared {
     /// connection's `PRAGMA data_version` they were read at. Same-connection
     /// saves reuse them; another connection's commit invalidates them.
     blocks_cache: RefCell<HashMap<i64, (Vec<Value>, i64)>>,
+    /// Process-local write generation per session, so prepared writes notice
+    /// same-connection commits made after they were prepared.
+    write_generations: RefCell<HashMap<i64, u64>>,
     /// The first block sequence of each indexed Bot's row numbering.
     windows: RefCell<HashMap<i64, i64>>,
     queues: RefCell<HashMap<i64, String>>,
@@ -121,6 +124,20 @@ impl HistoryRevision {
 /// every overflow page of the conversation; this index answers from its own
 /// small pages instead.
 const METADATA_INDEX: &str = "sessions_metadata_idx";
+
+/// A blob write merged and encoded away from the writer lock.
+#[derive(Debug)]
+pub struct PreparedWrite {
+    pub(crate) id: i64,
+    pub(crate) original: String,
+    pub(crate) ticket: (i64, u64),
+    pub(crate) blocks_json: String,
+    pub(crate) has_user: bool,
+    pub(crate) draft: bool,
+    pub(crate) updated_at: Option<u64>,
+    pub(crate) queued_json: Option<String>,
+    pub(crate) next: Vec<Value>,
+}
 
 /// `id` first, so lookups by session can seek; the rest in table order.
 fn metadata_columns(conn: &Connection) -> Result<Vec<String>, String> {
@@ -720,6 +737,7 @@ impl Store {
                 extras_db,
                 snapshots: snapshots.unwrap_or_else(|| Arc::new(Mutex::new(HashMap::new()))),
                 blocks_cache: RefCell::new(HashMap::new()),
+                write_generations: RefCell::new(HashMap::new()),
                 windows: RefCell::new(HashMap::new()),
                 queues: RefCell::new(HashMap::new()),
                 account_source: RefCell::new(None),
@@ -1586,6 +1604,162 @@ impl Store {
         }
         Ok(Transcript { rows })
     }
+    /// A cheap ticket for a blob session's next prepared write: the writer
+    /// connection's `PRAGMA data_version` plus this process's write generation
+    /// for the session. `None` for non-shared and indexed sessions.
+    pub fn write_ticket(&self, id: i64) -> Option<(i64, u64)> {
+        let shared = self.shared.as_ref()?;
+        let original = self.persisted_session_id(id).ok()?;
+        if self.shared_window(id, &original).ok()?.is_some() {
+            return None;
+        }
+        let version = self.shared_data_version().ok()?;
+        let generation = shared
+            .write_generations
+            .borrow()
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        Some((version, generation))
+    }
+    /// Merges and encodes a blob session write away from the writer lock. The
+    /// caller commits the plan with [`Self::commit_prepared_write`]; `None`
+    /// means the session is indexed and must use the regular path.
+    pub fn prepare_shared_write(
+        &self,
+        id: i64,
+        start: usize,
+        rows: &[Row],
+        message_id: Option<&str>,
+        ticket: (i64, u64),
+    ) -> Result<Option<PreparedWrite>, String> {
+        let Some(shared) = &self.shared else {
+            return Ok(None);
+        };
+        let original = self.persisted_session_id(id)?;
+        if self.shared_window(id, &original)?.is_some() {
+            return Ok(None);
+        }
+        let current = self.shared_blocks(id)?;
+        if shared
+            .snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .is_some_and(|revision| !revision.matches(&current))
+        {
+            return Err("This conversation changed in another window. Reopen it before saving; its data was preserved.".into());
+        }
+        let had_user = current.iter().any(|block| block["role"] == "user");
+        let had_draft = current
+            .iter()
+            .any(|block| block["role"] == "user" && block["draft"] == true);
+        let mut next = blocks::merge(current, start, rows)?;
+        if let Some(message) = message_id {
+            if let Some(prompt) = next
+                .iter_mut()
+                .rev()
+                .find(|block| block["role"] == "user" && block["draft"] != true)
+            {
+                prompt["appRequestId"] = json!(message);
+            }
+            next.retain(|block| !(block["draft"] == true && block["id"].as_str() == Some(message)));
+        }
+        let has_user = had_user || next.iter().any(|block| block["role"] == "user");
+        let draft = had_draft
+            || next
+                .iter()
+                .any(|block| block["role"] == "user" && block["draft"] == true);
+        let mut queued_json = None;
+        if let Some(message) = message_id {
+            let field = self.shared_field("queued_messages_json", "'[]'");
+            let raw: String = sql(self.conn.query_row(
+                &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
+                [&original],
+                |row| row.get(0),
+            ))?;
+            let mut queued: Vec<Value> = parse(&raw)?;
+            queued.retain(|item| item["id"].as_str() != Some(message));
+            queued_json = Some(encode(&queued)?);
+        }
+        let blocks_json = encode(&next)?;
+        let updated_at = (!rows.is_empty()).then(|| crate::time::now_ms());
+        Ok(Some(PreparedWrite {
+            id,
+            original,
+            ticket,
+            blocks_json,
+            has_user,
+            draft,
+            updated_at,
+            queued_json,
+            next,
+        }))
+    }
+    /// Commits a plan from [`Self::prepare_shared_write`]. Returns `Ok(false)`
+    /// when another commit changed the session since preparation; the caller
+    /// must prepare again instead of overwriting it.
+    pub fn commit_prepared_write(&mut self, plan: PreparedWrite) -> Result<bool, String> {
+        self.shared_writable()?;
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let shared = self.shared.as_ref().unwrap();
+        let current_generation = shared
+            .write_generations
+            .borrow()
+            .get(&plan.id)
+            .copied()
+            .unwrap_or(0);
+        if self.shared_data_version()? != plan.ticket.0 || current_generation != plan.ticket.1 {
+            return Ok(false);
+        }
+        let mut fields = Vec::with_capacity(5);
+        fields.push(("blocks_json", Value::String(plan.blocks_json)));
+        fields.push(("has_user_message", json!(plan.has_user)));
+        fields.push(("is_draft", json!(plan.draft)));
+        if let Some(at) = plan.updated_at {
+            fields.push(("updated_at", json!(at)));
+        }
+        if let Some(queued) = plan.queued_json.clone() {
+            fields.push(("queued_messages_json", Value::String(queued)));
+        }
+        let plan_id = plan.id;
+        let original = plan.original.clone();
+        let next = plan.next;
+        let queue = plan.queued_json;
+        self.shared_patch(plan_id, &fields)?;
+        sql(tx.commit())?;
+        let shared = self.shared.as_ref().unwrap();
+        shared
+            .snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(plan_id, HistoryRevision::of(&next));
+        let version = self.shared_data_version().unwrap_or(-1);
+        if self.shared_window(plan_id, &original)?.is_none() {
+            shared
+                .blocks_cache
+                .borrow_mut()
+                .insert(plan_id, (next, version));
+        }
+        if let Some(queue) = queue {
+            shared.queues.borrow_mut().insert(plan_id, queue);
+        }
+        let generation = shared
+            .write_generations
+            .borrow()
+            .get(&plan_id)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        shared
+            .write_generations
+            .borrow_mut()
+            .insert(plan_id, generation);
+        Ok(true)
+    }
     /// Saves the blocks, the flags derived from them and `also` in one
     /// statement: each separate update rewrites the whole conversation.
     pub(super) fn shared_store_blocks(
@@ -1620,7 +1794,20 @@ impl Store {
         fields.push(("has_user_message", json!(has_user)));
         fields.push(("is_draft", json!(draft)));
         fields.extend(also.iter().cloned());
-        self.shared_patch(id, &fields)
+        let result = self.shared_patch(id, &fields);
+        if result.is_ok() {
+            if let Some(shared) = &self.shared {
+                let next = shared
+                    .write_generations
+                    .borrow()
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_add(1);
+                shared.write_generations.borrow_mut().insert(id, next);
+            }
+        }
+        result
     }
     /// Replace the window's blocks, from sequence `from` on. Earlier blocks are
     /// outside every row index this store handed out, so they stay untouched.
