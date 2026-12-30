@@ -134,9 +134,9 @@ pub(crate) struct WebSearchItem {
 }
 
 impl WebSearchItem {
-    /// Whether both calls ask for the same page of the same query.
-    pub(crate) fn repeats(&self, other: &Self) -> bool {
-        self.facts.key == other.facts.key
+    /// The query and page asked for, equal when a call repeats another.
+    pub(crate) fn page(&self) -> &str {
+        &self.facts.key
     }
 }
 

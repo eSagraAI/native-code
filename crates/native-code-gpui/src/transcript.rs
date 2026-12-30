@@ -428,23 +428,21 @@ impl WebSearchGroups {
     /// same page again counts on the card that already has it.
     fn add_turn(&mut self, steps: &[Option<tools::web::WebSearchItem>]) {
         let mut groups: Vec<Vec<tools::web::WebSearchItem>> = Vec::new();
+        let mut asked: HashMap<&str, usize> = HashMap::new();
         let mut open = false;
         for step in steps {
             let Some(item) = step else {
                 open = false;
                 continue;
             };
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|group| group.iter().any(|other| other.repeats(item)))
-            {
-                group.push(item.clone());
-            } else if let Some(group) = groups.last_mut().filter(|_| open) {
-                group.push(item.clone());
-            } else {
-                groups.push(vec![item.clone()]);
-                open = true;
-            }
+            let group = *asked.entry(item.page()).or_insert_with(|| {
+                if !open {
+                    groups.push(Vec::new());
+                    open = true;
+                }
+                groups.len() - 1
+            });
+            groups[group].push(item.clone());
         }
         for group in groups.iter().filter(|group| group.len() > 1) {
             let card = group[0].at;

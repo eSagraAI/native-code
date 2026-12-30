@@ -1334,6 +1334,7 @@ mod tests {
         assert_eq!(read("RUST_LOG=debug cargo run"), "RUST_LOG=debug cargo run");
         assert_eq!(read("cd /work"), "cd /work");
         assert_eq!(read("; ; &&"), "; ; &&");
+        assert_eq!(read("cd /foo && && cargo build"), "cargo build");
         assert_eq!(read(" \n# only a note\n"), "");
     }
 
