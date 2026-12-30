@@ -128,15 +128,16 @@ const METADATA_INDEX: &str = "sessions_metadata_idx";
 /// A blob write merged and encoded away from the writer lock.
 #[derive(Debug)]
 pub struct PreparedWrite {
-    pub(crate) id: i64,
-    pub(crate) original: String,
-    pub(crate) ticket: (i64, u64),
-    pub(crate) blocks_json: String,
-    pub(crate) has_user: bool,
-    pub(crate) draft: bool,
-    pub(crate) updated_at: Option<u64>,
-    pub(crate) queued_json: Option<String>,
-    pub(crate) next: Vec<Value>,
+    id: i64,
+    original: String,
+    ticket: (i64, u64),
+    blocks_json: String,
+    has_user: bool,
+    draft: bool,
+    updated_at: Option<u64>,
+    queued_json: Option<String>,
+    revision: HistoryRevision,
+    next: Vec<Value>,
 }
 
 /// `id` first, so lookups by session can seek; the rest in table order.
@@ -1683,6 +1684,7 @@ impl Store {
             queued_json = Some(encode(&queued)?);
         }
         let blocks_json = encode(&next)?;
+        let revision = HistoryRevision::of(&next);
         let updated_at = (!rows.is_empty()).then(|| crate::time::now_ms());
         Ok(Some(PreparedWrite {
             id,
@@ -1693,6 +1695,7 @@ impl Store {
             draft,
             updated_at,
             queued_json,
+            revision,
             next,
         }))
     }
@@ -1727,6 +1730,7 @@ impl Store {
         }
         let plan_id = plan.id;
         let original = plan.original.clone();
+        let revision = plan.revision;
         let next = plan.next;
         let queue = plan.queued_json;
         self.shared_patch(plan_id, &fields)?;
@@ -1736,7 +1740,7 @@ impl Store {
             .snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(plan_id, HistoryRevision::of(&next));
+            .insert(plan_id, revision);
         let version = self.shared_data_version().unwrap_or(-1);
         if self.shared_window(plan_id, &original)?.is_none() {
             shared

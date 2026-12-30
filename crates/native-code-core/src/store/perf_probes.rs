@@ -267,6 +267,52 @@ fn probe_streaming_saves_of_a_long_thread() {
     }
 }
 
+/// Prepared saves: merge/encode outside the writer lock, then commit only the
+/// encoded blob while holding the lock. Reports prepare and commit medians.
+#[test]
+fn probe_prepared_write_of_a_long_thread() {
+    for megabytes in [5, 15] {
+        let dir = std::env::temp_dir().join(format!("native-probe-prep-{}", crate::bot::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("native-code.db");
+        let (mut store, id) = seed_long_thread(&path, megabytes);
+        let reader = store.open_reader().unwrap();
+        let mut transcript = store.load(id).unwrap();
+        let prompt = transcript.begin("user");
+        transcript.append("Continue");
+        transcript.begin("assistant");
+        store
+            .write_rows(id, prompt, &transcript.rows[prompt..])
+            .unwrap();
+        let mut prepare_ms = Vec::new();
+        let mut commit_ms = Vec::new();
+        for step in 0..6 {
+            let at = transcript.append(&format!("streamed delta {step} "));
+            let ticket = store.write_ticket(id).unwrap();
+            let started = Instant::now();
+            let plan = reader
+                .prepare_shared_write(id, at, &transcript.rows[at..], None, ticket)
+                .unwrap()
+                .unwrap();
+            prepare_ms.push(started.elapsed().as_secs_f64() * 1e3);
+            let started = Instant::now();
+            assert!(store.commit_prepared_write(plan).unwrap());
+            commit_ms.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        prepare_ms.sort_by(f64::total_cmp);
+        commit_ms.sort_by(f64::total_cmp);
+        println!(
+            "PROBE long::prepared({megabytes} MB): prepare/encode mediana {:.1} ms, commit con candado mediana {:.1} ms, máx {:.1} ms",
+            prepare_ms[prepare_ms.len() / 2],
+            commit_ms[commit_ms.len() / 2],
+            commit_ms[commit_ms.len() - 1]
+        );
+        drop(store);
+        drop(reader);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// What every Shell update paid for capabilities: reloading the roster from
 /// the store versus using the Bot already in memory.
 #[test]

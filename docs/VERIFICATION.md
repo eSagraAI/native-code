@@ -156,6 +156,7 @@ ambas entradas. Solo Windows x64; no se probó Linux/macOS.
 | `cargo fmt --all -- --check` | OK |
 | `cargo check --locked --all-targets --profile native-dev` | OK |
 | Core: `prepared_blob_write_rejects_stale_tickets_and_external_edits`, `read_connection_sees_later_writes_without_the_writer_lock`, `writer_cache_reuses_blocks...`, `snippets_are_cached...` | OK — 4 pasan |
+| Core sonda `probe_prepared_write_of_a_long_thread` (`--nocapture`, `native-dev`) | 5 MB: preparar 30,3 ms / commit con candado 29,4 ms (máx 30,3); 15 MB: preparar 91,3 ms / commit con candado 88,9 ms (máx 90,1); **objetivo <20 ms no cumplido** (UPDATE del blob; requiere P1-14) |
 | GPUI: `runtime::persistence::tests` | OK — 9 pasan |
 | GPUI: `budget_` (incluye `budget_send_gate_reads_memory_while_the_store_lock_is_held`) | OK — 5 pasan |
 | GPUI: `active_capabilities_reads_the_cache_while_the_store_lock_is_held` | OK — 1 pasa |
@@ -163,11 +164,13 @@ ambas entradas. Solo Windows x64; no se probó Linux/macOS.
 | GPUI: `email::ui::tests::a_message_with_remote_images_draws_its_banner_blocked_and_shown` | OK — 1 pasa |
 | GPUI: `shell::needs_you_tests` (tras bajar el sondeo y el escaneo móvil) | OK — 6 pasan |
 
-Pendiente de esta ronda: medir bloqueo por guardado de 15 MB (<20 ms), peor
-frame de Email/Inbox con 200/1.000 elementos, prueba de 200 sesiones abiertas y
-cerradas, y el test de «candado retenido 2 s» para abrir, cambiar y enviar en
+Pendiente de esta ronda: peor frame de Email/Inbox con 200/1.000 elementos,
+prueba de 200 sesiones abiertas y cerradas, y el test de «candado retenido
+2 s» para abrir, cambiar y enviar en
 la app real. P0-1 pasos 3-5, P1-3, resto de P1-5, P1-7, P1-14, P2-3, P2-1 y
-P3-1 siguen abiertos; P2-4 conserva sondeos sin canales `watch`.
+P3-1 siguen abiertos; P2-4 conserva sondeos sin canales `watch`. El commit de
+guardado preparado mide ~89 ms con 15 MB en `native-dev` (no cumple <20 ms
+hasta bloques por fila).
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 

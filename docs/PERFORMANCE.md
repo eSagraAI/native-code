@@ -80,10 +80,14 @@ esta rama.
   reintento y conserva la comprobación de revisión. La prueba
   `prepared_blob_write_rejects_stale_tickets_and_external_edits` cubre ticket
   obsoleto y edición externa.
-- **Pendiente:** bloques por fila con migración y copia (P0-3 paso 3 / P1-14)
-  y medir el tiempo de candado por guardado con 15 MB (el `UPDATE` del blob
-  sigue dentro del candado; no se confirmó el objetivo de <20 ms). Tiempos de
-  bloqueo de Projects con 120 hilos no medidos.
+Medido con `probe_prepared_write_of_a_long_thread` (`native-dev`, WAL,
+6 guardados tras calentar): 5 MB — preparar/codificar mediana 30,3 ms,
+commit con candado mediana 29,4 ms (máx 30,3); 15 MB — preparar/codificar
+mediana 91,3 ms, commit con candado mediana 88,9 ms (máx 90,1). La
+preparación ya queda fuera del candado, pero el `UPDATE` del blob dentro de
+`BEGIN IMMEDIATE` sigue reteniéndolo ~89 ms con 15 MB: **no cumple** el
+objetivo de <20 ms; hace falta la migración a bloques por fila (P1-14), que
+no se implementó. Tiempos de bloqueo de Projects con 120 hilos no medidos.
 
 ## Paleta de comandos (P1-6)
 
