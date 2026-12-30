@@ -14,7 +14,63 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-29**.
+Última actualización: **2026-12-30**.
+
+## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
+
+Rama `nc/native-1397496904567901-1798586826223` sobre `dev` (`e2bd0df`).
+Datos aislados con `NATIVE_CODE_DATA_DIR`/`USERPROFILE` temporales; no se tocó
+la app abierta del usuario, `dev`/`main`, `native-dev` ni GitHub Actions.
+
+**Diagnóstico.** En la sesión real `Developer` (OMP, 1 209 bloques y 628
+llamadas de tool) la base guarda 17 `web_search` con `callId` distintos y 17
+consultas distintas (sin ids ni queries exactamente repetidas en los bloques
+persistidos): el transcript no duplicaba eventos ni el streaming creaba filas
+de más. El problema era la presentación: cada `web_search` se dibujaba como
+tarjeta completa, siempre visible fuera del plegado del trabajo, con 3
+resultados y su botón de ampliar; las tandas de 5–10 búsquedas del agente (por
+ejemplo 409–410, 440–441, 444–445 y 1034–1035) apilaban varios miles de
+píxeles y consultas afines devolvían los mismos resultados. En el core,
+`web_search` no reutilizaba respuestas para consultas idénticas.
+
+**Cambios.**
+- `crates/native-code-core/src/web/service.rs` añade una caché acotada (LRU
+  de 64 entradas, TTL 5 min) en `WebService::search` por proveedor resuelto,
+  consulta normalizada (espacios), `limit`, `offset` y `freshness`; los errores
+  no se guardan y `save_config` la invalida. `providers.rs` deriva `Hash` en
+  `Freshness`.
+- `crates/native-code-gpui/src/transcript.rs` y `measurements.rs`: campo
+  `Body::Tool.web_group` con `WebSearchSummary`; `collect_web_search_groups`
+  agrupa las búsquedas de una misma fase aunque haya bash/read/reasoning entre
+  ellas y corta en prosa, prompts, `web_fetch`/`web_docs`, imágenes, visuales y
+  artefactos. Las filas miembro no se renderizan por separado; la presentación
+  deduplica consultas iguales normalizando espacios, elige la llamada
+  representante (completada con más resultados primero) y conserva todos los
+  recuentos de estado.
+- `crates/native-code-gpui/src/transcript/tools/web.rs`: tarjeta de grupo
+  plegada por defecto (`N web searches · M results`), chips de hasta 3
+  consultas + `+N`, chip `×N` para duplicados, contadores running/failed/
+  cancelled, cabecera `Role::Button` con `aria-expanded`, foco visible y
+  activación Enter/Espacio; animación con `Disclosure`/`Motion` existentes y
+  `reduce-motion`; `WebCard` admite modo embebido y al expandir conserva los
+  resultados y **Show N more results**.
+- `fixtures.rs` y `shell/web_tour.rs`: hilos `Web · Grouped searches` y
+  `Web · Grouped states` (páginas `grouped` y `grouped-states`).
+- `CHANGELOG.md` ([Unreleased], inglés), `docs/SEARCH.md` y
+  `docs/ARCHITECTURE.md`.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — core, host y gpui; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| Tests core dirigidos (`... -p native-code-core --profile native-dev --lib web:: -- --test-threads=1`) | **OK — 18 passed, 0 failed, 1 ignored** (`real_duckduckgo_search_and_public_fetch`): incluye caché LRU/TTL/límite de entradas, errores no cacheados, limpieza al guardar settings y CLI/MCP compartiendo caché. |
+| Tests GPUI dirigidos (`... -p native-code-gpui --profile native-dev transcript::tools::web -- --test-threads=1`) | **OK — 20 passed, 0 failed**: agrupación colapsable, teclado Enter/Espacio, dedupe con `×2`, trabajos intercalados, separación por prosa/lectura, estados running/failed/cancelled y ancho 320. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+| `npm run check:fast` | **OK** — 29 pass, 3 skip macOS. |
+| Verificación visual aislada | **OK** — `native-code.exe --dev-data --web-fixture` con tour (`NATIVE_CODE_WEB_TOUR`) y capturas PNG en `docs/screenshots/web-group/` (no versionadas): `before-dark-1600-stacked.png` (binario previo a este cambio, `Proyectos/NativeCode/.../native-code.exe` del 29-dic, sobre las mismas filas de fixture: 4 búsquedas apiladas, 2 visibles en el viewport), `after-dark-1600-grouped.png`, `after-light-1600-grouped.png`, `after-dark-860-grouped.png`, `after-light-860-grouped-states.png` y `after-dark-1600-grouped-expanded.png` (resultados y **Show 2 more results**). Revisadas: claro/oscuro, 1600/860, sin desbordes; el grupo ocupa una tarjeta compacta frente a las tarjetas apiladas. |
+| Plataformas | Solo Windows x64 en esta verificación; el cambio no añade APIs por SO (Rust/GPUI puro). Linux/macOS no compilados aquí. |
+
+No se ejecutó la suite completa de `native-code-core` ni de `native-code-gpui`.
 
 ## Versión de escritorio para macOS (2026-12-29)
 

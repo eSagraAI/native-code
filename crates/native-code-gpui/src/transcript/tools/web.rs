@@ -7,12 +7,13 @@ use crate::theme::*;
 use crate::transcript::TranscriptView;
 use gpui::{
     AnyElement, BoxShadow, Context, Div, FontWeight, IntoElement, Render, Role, SharedString,
-    Stateful, Window, div, prelude::*, px, relative,
+    Stateful, Transformation, Window, div, percentage, prelude::*, px, relative,
 };
 use native_code_core::tool::{ToolCall, ToolState, WebStep};
 use native_code_core::web::{FetchProvider, SearchProvider};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const COLLAPSED_RESULTS: usize = 3;
@@ -91,6 +92,35 @@ struct RequestInfo {
     url: String,
     provider: String,
     offset: usize,
+}
+
+/// One web search call in a consecutive run, kept with its source row so its
+/// card selectors and timings stay stable across rebuilds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WebSearchItem {
+    pub at: usize,
+    pub call: ToolCall,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WebSearchEntry {
+    at: usize,
+    call: ToolCall,
+    repeat: usize,
+    query: String,
+    key: String,
+}
+
+/// Presentation summary for a consecutive run of web searches: deduplicated
+/// by normalized query, with aggregated result and state counts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WebSearchSummary {
+    pub total: usize,
+    pub results: usize,
+    pub running: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    entries: Vec<WebSearchEntry>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -808,6 +838,111 @@ fn parse_cli_command(command: &str, info: &mut RequestInfo) {
     }
 }
 
+fn normalized_query(query: &str) -> String {
+    query.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn search_query_key(call: &ToolCall) -> String {
+    let query = normalized_query(&request_info(call).query);
+    if query.is_empty() {
+        format!("id:{}", call.id)
+    } else {
+        query
+    }
+}
+
+fn search_result_count(call: &ToolCall) -> usize {
+    if call.state != ToolState::Completed || call.output.trim().is_empty() {
+        return 0;
+    }
+    let info = request_info(call);
+    analyze_output(&call.output, WebStep::Search, &info)
+        .search
+        .map_or(0, |view| view.results.len())
+}
+
+fn representative_rank(call: &ToolCall) -> (u8, usize) {
+    match call.state {
+        ToolState::Completed => (3, search_result_count(call)),
+        ToolState::Running => (2, 0),
+        ToolState::Failed => (1, 0),
+        ToolState::Cancelled => (0, 0),
+    }
+}
+
+impl WebSearchSummary {
+    pub(crate) fn from_items(items: &[WebSearchItem]) -> Self {
+        let mut summary = Self {
+            total: items.len(),
+            ..Default::default()
+        };
+        for item in items {
+            match item.call.state {
+                ToolState::Running => summary.running += 1,
+                ToolState::Completed => {}
+                ToolState::Failed => summary.failed += 1,
+                ToolState::Cancelled => summary.cancelled += 1,
+            }
+            let query = normalized_query(&request_info(&item.call).query);
+            let display = if query.is_empty() {
+                "Untitled search".to_owned()
+            } else {
+                query
+            };
+            let key = search_query_key(&item.call);
+            if let Some(entry) = summary.entries.iter_mut().find(|entry| entry.key == key) {
+                entry.repeat += 1;
+                if representative_rank(&item.call) >= representative_rank(&entry.call) {
+                    entry.call = item.call.clone();
+                    if display != "Untitled search" {
+                        entry.query = display;
+                    }
+                }
+            } else {
+                summary.entries.push(WebSearchEntry {
+                    at: item.at,
+                    call: item.call.clone(),
+                    repeat: 1,
+                    query: display,
+                    key,
+                });
+            }
+        }
+        summary.results = summary
+            .entries
+            .iter()
+            .map(|entry| search_result_count(&entry.call))
+            .sum();
+        summary
+    }
+
+    pub(crate) fn title(&self) -> String {
+        let searches = if self.total == 1 {
+            "1 web search".to_owned()
+        } else {
+            format!("{} web searches", self.total)
+        };
+        let results = if self.results == 1 {
+            "1 result".to_owned()
+        } else {
+            format!("{} results", self.results)
+        };
+        format!("{searches} \u{00b7} {results}")
+    }
+
+    pub(crate) fn state(&self) -> ToolState {
+        if self.running > 0 {
+            ToolState::Running
+        } else if self.failed > 0 {
+            ToolState::Failed
+        } else if self.cancelled > 0 {
+            ToolState::Cancelled
+        } else {
+            ToolState::Completed
+        }
+    }
+}
+
 fn request_info(call: &ToolCall) -> RequestInfo {
     let value = parse_input(call);
     let raw = value
@@ -933,19 +1068,51 @@ pub(crate) struct WebCard {
     started_at: Instant,
     finished_elapsed: Option<Duration>,
     expanded: bool,
+    embedded: bool,
+    repeat: usize,
 }
 
 impl WebCard {
     pub(crate) fn new(call: ToolCall, start: usize, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(call, start, false, 1, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        call: ToolCall,
+        start: usize,
+        repeat: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(call, start, true, repeat, cx)
+    }
+
+    fn with_mode(
+        call: ToolCall,
+        start: usize,
+        embedded: bool,
+        repeat: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             call,
             start,
             started_at: Instant::now(),
             finished_elapsed: None,
             expanded: false,
+            embedded,
+            repeat,
         };
         this.settle(cx);
         this
+    }
+
+    pub(crate) fn set_mode(&mut self, embedded: bool, repeat: usize, cx: &mut Context<Self>) {
+        if self.embedded == embedded && self.repeat == repeat {
+            return;
+        }
+        self.embedded = embedded;
+        self.repeat = repeat;
+        cx.notify();
     }
 
     pub(crate) fn set_call(&mut self, call: ToolCall, cx: &mut Context<Self>) {
@@ -974,6 +1141,23 @@ impl WebCard {
 
     fn meta_chip(&self, text: impl Into<SharedString>) -> AnyElement {
         div()
+            .flex_shrink_0()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.05))
+            .px(px(6.))
+            .py(px(2.))
+            .text_size(px(10.5))
+            .line_height(px(14.))
+            .text_color(content(0.55))
+            .child(text.into())
+            .into_any_element()
+    }
+
+    fn meta_chip_at(&self, text: impl Into<SharedString>, selector: String) -> AnyElement {
+        div()
+            .debug_selector(selector_fn(selector))
             .flex_shrink_0()
             .rounded(px(5.))
             .border_1()
@@ -1287,6 +1471,12 @@ impl WebCard {
             .filter(|provider| !provider.is_empty())
             .or_else(|| (!info.provider.is_empty()).then(|| info.provider.clone()));
         let mut chips: Vec<AnyElement> = Vec::new();
+        if self.repeat > 1 {
+            chips.push(self.meta_chip_at(
+                format!("\u{00d7}{}", self.repeat),
+                format!("web-repeat-{}", self.start),
+            ));
+        }
         if let Some(provider) = provider.and_then(|id| provider_label(step, &id)) {
             chips.push(self.meta_chip(provider));
         }
@@ -2467,47 +2657,101 @@ impl Render for WebCard {
             }
         };
         let start = self.start;
-        div()
+        let embedded = self.embedded;
+        let mut card = div()
             .id(("web-card", start))
             .debug_selector(move || format!("web-card-{start}"))
             .role(Role::Group)
             .aria_label(title)
             .w_full()
-            .min_w_0()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(if failed {
-                status_fail().opacity(0.28)
-            } else {
-                content(0.09)
-            })
-            .bg(if is_light() {
-                // Opaque over the drop shadow: a translucent light card would
-                // composite the shadow behind it and turn grey.
-                chat_surface()
-            } else if failed {
-                status_fail().opacity(0.05)
-            } else {
-                content(0.03)
-            })
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(1.), black(0.16)).blur_radius(px(2.)),
-                BoxShadow::new(px(0.), px(6.), black(0.1))
-                    .blur_radius(px(16.))
-                    .spread_radius(px(-6.)),
-            ])
-            .overflow_hidden()
-            .child(
-                div()
-                    .px(px(12.))
-                    .py(px(11.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(9.))
-                    .child(header)
-                    .child(body),
-            )
+            .min_w_0();
+        if !embedded {
+            card = card
+                .rounded(px(14.))
+                .border_1()
+                .border_color(if failed {
+                    status_fail().opacity(0.28)
+                } else {
+                    content(0.09)
+                })
+                .bg(if is_light() {
+                    // Opaque over the drop shadow: a translucent light card would
+                    // composite the shadow behind it and turn grey.
+                    chat_surface()
+                } else if failed {
+                    status_fail().opacity(0.05)
+                } else {
+                    content(0.03)
+                })
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), black(0.16)).blur_radius(px(2.)),
+                    BoxShadow::new(px(0.), px(6.), black(0.1))
+                        .blur_radius(px(16.))
+                        .spread_radius(px(-6.)),
+                ])
+                .overflow_hidden();
+        }
+        card.child(
+            div()
+                .when(!embedded, |d| d.px(px(12.)).py(px(11.)))
+                .flex()
+                .flex_col()
+                .gap(px(9.))
+                .child(header)
+                .child(body),
+        )
     }
+}
+
+fn group_status_icon(state: &ToolState, start: usize, cx: &Context<TranscriptView>) -> AnyElement {
+    match state {
+        ToolState::Running => {
+            if cx.reduce_motion() {
+                icon("search-01", 14.)
+                    .text_color(content(0.5))
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::session_mark::spinner(
+                        SharedString::from(format!("web-group-spinner-{start}")),
+                        crate::pulse::Rate::Half,
+                    ))
+                    .into_any_element()
+            }
+        }
+        ToolState::Completed => icon("check", 14.)
+            .text_color(status_ok())
+            .into_any_element(),
+        ToolState::Failed => icon("alert-circle", 14.)
+            .text_color(status_fail())
+            .into_any_element(),
+        ToolState::Cancelled => icon("minus", 14.)
+            .text_color(content(0.45))
+            .into_any_element(),
+    }
+}
+
+fn group_chip(text: impl Into<SharedString>, selector: String) -> AnyElement {
+    div()
+        .debug_selector(selector_fn(selector))
+        .flex_shrink_0()
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .px(px(7.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(content(0.08))
+        .bg(content(0.05))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .text_color(content(0.62))
+        .child(text.into())
+        .into_any_element()
 }
 
 impl TranscriptView {
@@ -2518,7 +2762,10 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let card = if let Some(card) = self.web_cards.get(&start) {
-            card.update(cx, |card, cx| card.set_call(tool, cx));
+            card.update(cx, |card, cx| {
+                card.set_call(tool, cx);
+                card.set_mode(false, 1, cx);
+            });
             card.clone()
         } else {
             let card = cx.new(|cx| WebCard::new(tool, start, cx));
@@ -2531,6 +2778,296 @@ impl TranscriptView {
             .py_2()
             .child(card)
             .into_any_element()
+    }
+
+    pub(super) fn toggle_web_group(&mut self, start: usize, cx: &mut Context<Self>) {
+        let key = format!("web-group:{start}");
+        let open = self.agent_panels.part_open(&key, false);
+        self.toggle_agent_part(key, !open, start, cx);
+    }
+
+    pub(crate) fn web_group_card(
+        &mut self,
+        summary: Arc<WebSearchSummary>,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = format!("web-group:{start}");
+        let open = self.agent_panels.part_open(&key, false);
+        let (_, _, rotation) = self.agent_panels.progress(&key, open);
+        let state = summary.state();
+        let failed_state = state == ToolState::Failed;
+        let title = summary.title();
+        let mut aria_parts = vec![title.clone()];
+        if summary.running > 0 {
+            aria_parts.push(format!("{} running", summary.running));
+        }
+        if summary.failed > 0 {
+            aria_parts.push(format!("{} failed", summary.failed));
+        }
+        if summary.cancelled > 0 {
+            aria_parts.push(format!("{} cancelled", summary.cancelled));
+        }
+        let action = if open {
+            "Hide searches"
+        } else {
+            "Show searches"
+        };
+        let aria_label = format!("{}. {action}", aria_parts.join(", "));
+
+        let body_visible = open || self.agent_panels.part_visible(&key, open);
+        let body = if body_visible {
+            let mut sections = Vec::with_capacity(summary.entries.len());
+            for (index, entry) in summary.entries.iter().enumerate() {
+                let existing = self.web_cards.get(&entry.at).cloned();
+                let card = if let Some(card) = existing {
+                    card.update(cx, |card, cx| {
+                        card.set_call(entry.call.clone(), cx);
+                        card.set_mode(true, entry.repeat, cx);
+                    });
+                    card
+                } else {
+                    let card = cx.new(|cx| {
+                        WebCard::new_embedded(entry.call.clone(), entry.at, entry.repeat, cx)
+                    });
+                    self.web_cards.insert(entry.at, card.clone());
+                    card
+                };
+                sections.push(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .when(index > 0, |d| d.border_t_1().border_color(content(0.06)))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .child(card)
+                        .into_any_element(),
+                );
+            }
+            Some(
+                div()
+                    .debug_selector(selector_fn(format!("web-group-body-{start}")))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(content(0.065))
+                    .children(sections)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for (index, entry) in summary.entries.iter().enumerate().take(3) {
+            let mut text = truncate_message(&entry.query, 56);
+            if entry.repeat > 1 {
+                text.push_str(&format!(" \u{00d7}{}", entry.repeat));
+            }
+            chips.push(
+                div()
+                    .debug_selector(selector_fn(format!("web-group-query-{start}-{index}")))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .max_w(px(260.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.05))
+                    .font_family(crate::fonts::mono())
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(content(0.66))
+                    .child(div().min_w_0().truncate().child(text))
+                    .into_any_element(),
+            );
+        }
+        let hidden = summary.entries.len().saturating_sub(3);
+        if hidden > 0 {
+            chips.push(group_chip(
+                format!("+{hidden}"),
+                format!("web-group-query-more-{start}"),
+            ));
+        }
+        if summary.running > 0 {
+            chips.push(group_chip(
+                format!("{} running", summary.running),
+                format!("web-group-running-{start}"),
+            ));
+        }
+        if summary.failed > 0 {
+            chips.push(
+                div()
+                    .debug_selector(selector_fn(format!("web-group-failed-{start}")))
+                    .flex_shrink_0()
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(status_fail().opacity(0.22))
+                    .bg(status_fail().opacity(if is_light() { 0.05 } else { 0.09 }))
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(status_fail())
+                    .child(format!("{} failed", summary.failed))
+                    .into_any_element(),
+            );
+        }
+        if summary.cancelled > 0 {
+            chips.push(group_chip(
+                format!("{} cancelled", summary.cancelled),
+                format!("web-group-cancelled-{start}"),
+            ));
+        }
+
+        let status = group_status_icon(&state, start, cx);
+        let header = div()
+            .id(("web-group-toggle", start))
+            .debug_selector(selector_fn(format!("web-group-header-{start}")))
+            .role(Role::Button)
+            .aria_label(aria_label)
+            .aria_expanded(open)
+            .tab_index(0)
+            .focusable()
+            .focus(crate::primitives::focus_ring)
+            .cursor_pointer()
+            .w_full()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .hover(|style| style.bg(content(0.04)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_web_group(start, cx)))
+            .child(
+                div()
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if failed_state {
+                        status_fail().opacity(0.3)
+                    } else {
+                        content(0.12)
+                    })
+                    .bg(if failed_state {
+                        status_fail().opacity(if is_light() { 0.05 } else { 0.09 })
+                    } else {
+                        content(0.06)
+                    })
+                    .child(icon("search-01", 16.).text_color(if failed_state {
+                        status_fail()
+                    } else {
+                        content(0.82)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .debug_selector(selector_fn(format!("web-group-title-{start}")))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if failed_state {
+                                        content(0.85)
+                                    } else {
+                                        content(0.95)
+                                    })
+                                    .child(title.clone()),
+                            )
+                            .child(status),
+                    )
+                    .when(!chips.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.))
+                                .children(chips),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .size(px(24.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon("chevron-right", 14.)
+                            .text_color(content(0.45))
+                            .with_transformation(Transformation::rotate(percentage(
+                                rotation * 0.25,
+                            ))),
+                    ),
+            );
+        let mut card = div()
+            .id(("web-group", start))
+            .debug_selector(selector_fn(format!("web-group-{start}")))
+            .role(Role::Group)
+            .aria_label(title)
+            .w_full()
+            .min_w_0()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if failed_state {
+                status_fail().opacity(0.28)
+            } else {
+                content(0.09)
+            })
+            .bg(if is_light() {
+                chat_surface()
+            } else if failed_state {
+                status_fail().opacity(0.05)
+            } else {
+                content(0.03)
+            })
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(1.), black(0.16)).blur_radius(px(2.)),
+                BoxShadow::new(px(0.), px(6.), black(0.1))
+                    .blur_radius(px(16.))
+                    .spread_radius(px(-6.)),
+            ])
+            .overflow_hidden()
+            .child(header);
+        if let Some(body) = body {
+            let width = crate::transcript::tasks::panel_width(self, start);
+            card = card.child(crate::transcript::tasks::disclosure(
+                self, &key, open, width, body,
+            ));
+        }
+        card.into_any_element()
     }
 }
 
@@ -2562,6 +3099,36 @@ mod tests {
             panel: None,
             display: None,
         }
+    }
+
+    fn search_call_for(id: &str, query: &str, state: ToolState, output: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: "mcp__native_code_web__web_search".into(),
+            input: serde_json::json!({"query": query, "limit": 5}).to_string(),
+            output: output.into(),
+            state,
+            panel: None,
+            display: None,
+        }
+    }
+
+    fn search_row(id: &str, query: &str, state: ToolState, output: &str) -> Row {
+        row(
+            "tool",
+            &serde_json::to_string(&search_call_for(id, query, state, output)).unwrap(),
+        )
+    }
+
+    fn press(visual: &mut VisualTestContext, key: &str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        visual.simulate_event(gpui::KeyUpEvent { keystroke });
+        visual.run_until_parked();
     }
 
     fn fetch_call(state: ToolState, output: &str) -> ToolCall {
@@ -3158,6 +3725,258 @@ mod tests {
         let result = visual.debug_bounds("web-result-1-0").unwrap();
         assert!(card.size.width <= px(860.));
         assert!(result.size.width <= card.size.width);
+    }
+
+    #[test]
+    fn summaries_dedupe_queries_and_count_unique_results() {
+        let items = vec![
+            WebSearchItem {
+                at: 1,
+                call: search_call_for(
+                    "q1",
+                    " rust  async ",
+                    ToolState::Completed,
+                    &search_output(5),
+                ),
+            },
+            WebSearchItem {
+                at: 2,
+                call: search_call_for("q2", "rust async", ToolState::Completed, &search_output(5)),
+            },
+            WebSearchItem {
+                at: 3,
+                call: search_call_for("q3", "rust gui", ToolState::Completed, &search_output(3)),
+            },
+        ];
+        let summary = WebSearchSummary::from_items(&items);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.entries.len(), 2);
+        assert_eq!(summary.entries[0].at, 1);
+        assert_eq!(summary.entries[0].repeat, 2);
+        assert_eq!(summary.entries[0].query, "rust async");
+        assert_eq!(summary.results, 8);
+        assert_eq!(summary.title(), "3 web searches \u{00b7} 8 results");
+        assert_eq!(summary.state(), ToolState::Completed);
+    }
+
+    #[gpui::test]
+    fn consecutive_searches_group_into_a_collapsible_card(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _transcript) = open_card(
+            cx,
+            vec![
+                row("user", "Search the web"),
+                search_row("q1", "rust async", ToolState::Completed, &search_output(10)),
+                search_row("q2", "rust gui", ToolState::Completed, &search_output(10)),
+                search_row("q3", "rust wasm", ToolState::Completed, &search_output(7)),
+                row("assistant", "Done"),
+            ],
+        );
+        let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-group-1").is_some());
+        assert!(visual.debug_bounds("web-card-1").is_none());
+        assert!(visual.debug_bounds("web-group-title-1").is_some());
+        assert!(visual.debug_bounds("web-group-query-1-0").is_some());
+        assert!(visual.debug_bounds("web-group-query-1-1").is_some());
+        assert!(visual.debug_bounds("web-group-query-1-2").is_some());
+        assert!(visual.debug_bounds("web-group-query-1-3").is_none());
+        let collapsed = visual.debug_bounds("web-group-1").unwrap();
+        let header = visual.debug_bounds("web-group-header-1").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-group-body-1").is_some());
+        assert!(visual.debug_bounds("web-result-1-0").is_some());
+        assert!(visual.debug_bounds("web-result-2-0").is_some());
+        assert!(visual.debug_bounds("web-result-3-0").is_some());
+        assert!(visual.debug_bounds("web-more-1").is_some());
+        assert!(visual.debug_bounds("web-more-3").is_some());
+        let expanded = visual.debug_bounds("web-group-1").unwrap();
+        assert!(expanded.size.height > collapsed.size.height);
+        let more = visual.debug_bounds("web-more-3").unwrap();
+        visual.simulate_click(more.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-result-3-5").is_some());
+        let header = visual.debug_bounds("web-group-header-1").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-group-body-1").is_none());
+        assert!(visual.debug_bounds("web-card-1").is_none());
+        // The clicked header keeps focus and toggles from the keyboard.
+        let header = visual.debug_bounds("web-group-header-1").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-group-body-1").is_some());
+        press(visual, "enter");
+        assert!(visual.debug_bounds("web-group-body-1").is_none());
+        press(visual, "space");
+        assert!(visual.debug_bounds("web-group-body-1").is_some());
+    }
+
+    #[gpui::test]
+    fn grouped_search_card_reports_running_failed_and_cancelled(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, transcript) = open_card(
+            cx,
+            vec![
+                row("user", "Search the web"),
+                search_row("q1", "rust async", ToolState::Completed, &search_output(1)),
+                search_row(
+                    "q2",
+                    "rust gui",
+                    ToolState::Failed,
+                    "Brave Search request failed (HTTP 401): invalid key",
+                ),
+                search_row("q3", "rust wasm", ToolState::Cancelled, ""),
+                search_row("q4", "rust cli", ToolState::Running, ""),
+            ],
+        );
+        let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-group-1").is_some());
+        assert!(visual.debug_bounds("web-group-running-1").is_some());
+        assert!(visual.debug_bounds("web-group-failed-1").is_some());
+        assert!(visual.debug_bounds("web-group-cancelled-1").is_some());
+        let header = visual.debug_bounds("web-group-header-1").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-card-1").is_some());
+        assert!(visual.debug_bounds("web-card-2").is_some());
+        assert!(visual.debug_bounds("web-card-3").is_some());
+        assert!(visual.debug_bounds("web-card-4").is_some());
+        assert!(visual.debug_bounds("web-card-2-error").is_some());
+        assert!(visual.debug_bounds("web-card-3-cancelled").is_some());
+        assert!(visual.debug_bounds("web-card-4-loading").is_some());
+        transcript.update(cx, |view, cx| {
+            view.patch(
+                4,
+                vec![search_row(
+                    "q4",
+                    "rust cli",
+                    ToolState::Completed,
+                    &search_output(1),
+                )],
+                cx,
+            );
+        });
+        for _ in 0..8 {
+            visual.run_until_parked();
+        }
+        assert!(visual.debug_bounds("web-group-running-1").is_none());
+        assert!(visual.debug_bounds("web-group-failed-1").is_some());
+        assert!(visual.debug_bounds("web-group-cancelled-1").is_some());
+        assert!(visual.debug_bounds("web-card-4-loading").is_none());
+    }
+
+    #[gpui::test]
+    fn prose_and_page_reads_split_search_groups(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _transcript) = open_card(
+            cx,
+            vec![
+                row("user", "Search the web"),
+                search_row("q1", "rust async", ToolState::Completed, &search_output(1)),
+                row("assistant", "One result."),
+                search_row("q2", "rust gui", ToolState::Completed, &search_output(1)),
+                row(
+                    "tool",
+                    &serde_json::to_string(&fetch_call(
+                        ToolState::Completed,
+                        &fetch_output("# Title\n\nBody"),
+                    ))
+                    .unwrap(),
+                ),
+                search_row("q3", "rust wasm", ToolState::Completed, &search_output(1)),
+                row("assistant", "Done."),
+            ],
+        );
+        let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-group-1").is_none());
+        assert!(visual.debug_bounds("web-group-3").is_none());
+        assert!(visual.debug_bounds("web-group-5").is_none());
+        assert!(visual.debug_bounds("web-card-1").is_some());
+        assert!(visual.debug_bounds("web-card-3").is_some());
+        assert!(visual.debug_bounds("web-card-5").is_some());
+    }
+
+    #[gpui::test]
+    fn searches_interleaved_with_work_and_duplicates_group_and_dedupe(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let mut read = ToolCall::new("work-1", "Read");
+        read.input = serde_json::json!({"file_path": "docs/SEARCH.md"}).to_string();
+        read.state = ToolState::Completed;
+        let (window, _transcript) = open_card(
+            cx,
+            vec![
+                row("user", "Search"),
+                search_row("q1", "rust async", ToolState::Completed, &search_output(2)),
+                row("tool", &serde_json::to_string(&read).unwrap()),
+                search_row(
+                    "q2",
+                    " rust  async ",
+                    ToolState::Completed,
+                    &search_output(2),
+                ),
+                row("reasoning", "Need one more query"),
+                search_row("q3", "rust gui", ToolState::Completed, &search_output(2)),
+                row("assistant", "Done"),
+            ],
+        );
+        let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-group-1").is_some());
+        assert!(visual.debug_bounds("web-group-3").is_none());
+        assert!(visual.debug_bounds("web-group-5").is_none());
+        let header = visual.debug_bounds("web-group-header-1").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("web-card-1").is_some());
+        assert!(visual.debug_bounds("web-card-3").is_none());
+        assert!(visual.debug_bounds("web-card-5").is_some());
+        assert!(visual.debug_bounds("web-repeat-1").is_some());
+        assert!(visual.debug_bounds("web-result-1-0").is_some());
+        assert!(visual.debug_bounds("web-result-5-0").is_some());
+    }
+
+    #[gpui::test]
+    fn grouped_search_card_fits_narrow_width(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let transcript = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = TranscriptView::new();
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Search the web"),
+                        search_row("q1", "rust async", ToolState::Completed, &search_output(4)),
+                        search_row("q2", "rust gui", ToolState::Completed, &search_output(4)),
+                        search_row("q3", "rust wasm", ToolState::Completed, &search_output(4)),
+                        search_row("q4", "rust cli", ToolState::Completed, &search_output(4)),
+                        row("assistant", "Done."),
+                    ],
+                    cx,
+                );
+                view
+            })
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(320.), px(1200.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, _| transcript.clone(),
+            )
+            .unwrap()
+        });
+        let visual = &mut render_card(window, cx);
+        let card = visual.debug_bounds("web-group-1").unwrap();
+        assert!(card.size.width <= px(320.));
+        assert!(visual.debug_bounds("web-group-query-1-0").is_some());
+        assert!(visual.debug_bounds("web-group-query-1-3").is_none());
+        assert!(visual.debug_bounds("web-group-query-more-1").is_some());
+        let chip = visual.debug_bounds("web-group-query-1-0").unwrap();
+        assert!(chip.right() <= card.right());
     }
 
     #[test]

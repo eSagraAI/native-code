@@ -1952,6 +1952,102 @@ fn tavily_extract_and_exa_contents_fetch_adapters_hit_mock_http() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn search_cache_reuses_identical_queries_and_clears_on_config_change() {
+    let brave_json = json!({
+        "web": { "results": [
+            {"title": "One", "url": "https://one.example/", "description": "First"}
+        ]}
+    });
+    let server = MockServer::start(vec![
+        MockResponse::json(200, brave_json.clone()),
+        MockResponse::json(200, brave_json.clone()),
+        MockResponse::json(200, brave_json.clone()),
+        MockResponse::json(200, brave_json.clone()),
+        MockResponse::json(200, brave_json.clone()),
+    ]);
+    let mut config = Config {
+        search_provider: SearchProvider::Brave,
+        ..Config::default()
+    };
+    config.keys.brave = "vault:test-key".into();
+    let (_dir, service) = mock_service(&server, &config);
+
+    let first = execute_tool(
+        "web_search",
+        &json!({"query": " rust ", "limit": 2}),
+        &service,
+    )
+    .unwrap();
+    let repeated = execute_tool(
+        "web_search",
+        &json!({"query": "rust", "limit": 2}),
+        &service,
+    )
+    .unwrap();
+    assert_eq!(first, repeated);
+    assert_eq!(server.requests().len(), 1, "identical query hits the cache");
+
+    // Different limit, freshness or query are distinct cache keys.
+    execute_tool(
+        "web_search",
+        &json!({"query": "rust", "limit": 3}),
+        &service,
+    )
+    .unwrap();
+    execute_tool(
+        "web_search",
+        &json!({"query": "rust", "limit": 3, "freshness": "day"}),
+        &service,
+    )
+    .unwrap();
+    execute_tool(
+        "web_search",
+        &json!({"query": "other", "limit": 3}),
+        &service,
+    )
+    .unwrap();
+    assert_eq!(server.requests().len(), 4);
+
+    // Saving settings invalidates cached responses.
+    service.save_config(&config).unwrap();
+    execute_tool(
+        "web_search",
+        &json!({"query": "other", "limit": 3}),
+        &service,
+    )
+    .unwrap();
+    assert_eq!(server.requests().len(), 5);
+}
+
+#[test]
+fn search_cache_does_not_store_errors() {
+    let server = MockServer::start(vec![
+        MockResponse::json(500, json!({"error": "temporary outage"})),
+        MockResponse::json(
+            200,
+            json!({
+                "web": { "results": [
+                    {"title": "One", "url": "https://one.example/", "description": "First"}
+                ]}
+            }),
+        ),
+    ]);
+    let mut config = Config {
+        search_provider: SearchProvider::Brave,
+        ..Config::default()
+    };
+    config.keys.brave = "vault:test-key".into();
+    let (_dir, service) = mock_service(&server, &config);
+    let error = execute_tool("web_search", &json!({"query": "rust"}), &service).unwrap_err();
+    assert!(
+        error.contains("HTTP 500") || error.contains("500"),
+        "{error}"
+    );
+    execute_tool("web_search", &json!({"query": "rust"}), &service).unwrap();
+    assert_eq!(server.requests().len(), 2, "failed searches are retried");
+}
+
+#[test]
 fn tools_validate_arguments_select_providers_and_paginate() {
     // Configured provider (Brave with a Vault reference) is used by default.
     let brave_json = json!({
@@ -2402,7 +2498,11 @@ fn bridge_and_cli_route_web_tools_through_execute_tool() {
     assert_eq!(cli["tool"], "web_search");
     let value: Value = serde_json::from_str(cli["text"].as_str().unwrap()).unwrap();
     assert_eq!(value["count"], 2);
-    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "the identical CLI query reuses the MCP call's cached response"
+    );
 
     // Tool errors come back through the capability without leaking keys.
     let error = crate::web_bridge::call_with_environment(

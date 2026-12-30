@@ -5,6 +5,22 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Consecutive web searches no longer pile up as repeated cards.** The
+  transcript now groups consecutive `web_search` calls into one compact,
+  collapsed-by-default group (`N web searches · M results`) with query chips,
+  duplicate-query deduplication (`×N`) and running/completed/failed/cancelled
+  states; expanding it keeps every search's results and **Show N more
+  results** fold. The disclosure is keyboard accessible with a visible focus
+  ring, wraps on narrow widths and respects reduced motion.
+- **Repeated identical `web_search` queries reuse a short-lived cache** in
+  `WebService::search` (provider, normalized query, limit, offset and
+  freshness; 64 entries for 5 minutes). Errors are never cached and saving
+  Settings → Web clears it.
+
 ## [0.9.1] - 2026-12-29
 
 ### Añadido
