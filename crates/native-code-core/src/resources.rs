@@ -181,7 +181,7 @@ pub fn usage() -> Usage {
     }
     #[cfg(windows)]
     unsafe {
-        use std::sync::{Mutex, OnceLock};
+        use std::sync::Mutex;
         #[repr(C)]
         struct FileTime {
             low: u32,
@@ -212,7 +212,6 @@ pub fn usage() -> Usage {
             (u64::from(time.high) << 32) | u64::from(time.low)
         }
         static CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
-        static MEMORY: OnceLock<u32> = OnceLock::new();
         let mut idle = FileTime { low: 0, high: 0 };
         let mut kernel = FileTime { low: 0, high: 0 };
         let mut user = FileTime { low: 0, high: 0 };
@@ -234,32 +233,32 @@ pub fn usage() -> Usage {
                 *previous = Some((idle, total));
             }
         }
-        let memory_pressure = *MEMORY.get_or_init(|| {
-            let mut status = MemoryStatusEx {
-                length: std::mem::size_of::<MemoryStatusEx>() as u32,
-                memory_load: 0,
-                total_phys: 0,
-                avail_phys: 0,
-                total_page_file: 0,
-                avail_page_file: 0,
-                total_virtual: 0,
-                avail_virtual: 0,
-                avail_extended_virtual: 0,
-            };
-            if GlobalMemoryStatusEx(&mut status) != 0 {
-                // Same scale as macOS's memory pressure levels: 1 normal,
-                // 2 warning, 4 critical.
-                if status.memory_load >= 90 {
-                    4
-                } else if status.memory_load >= 80 {
-                    2
-                } else {
-                    1
-                }
+        // Sampled on every call: resource pressure is polled while the app
+        // runs, so caching it would freeze the memory level at startup.
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        let memory_pressure = if GlobalMemoryStatusEx(&mut status) != 0 {
+            // Same scale as macOS's memory pressure levels: 1 normal,
+            // 2 warning, 4 critical.
+            if status.memory_load >= 90 {
+                4
+            } else if status.memory_load >= 80 {
+                2
             } else {
-                0
+                1
             }
-        });
+        } else {
+            0
+        };
         Usage {
             cpu_percent,
             memory_pressure: (memory_pressure > 0).then_some(memory_pressure),
@@ -267,9 +266,8 @@ pub fn usage() -> Usage {
     }
     #[cfg(target_os = "linux")]
     {
-        use std::sync::{Mutex, OnceLock};
+        use std::sync::Mutex;
         static CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
-        static MEMORY: OnceLock<u32> = OnceLock::new();
         let mut cpu_percent = None;
         if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
             if let Some(line) = stat.lines().next() {
@@ -297,20 +295,21 @@ pub fn usage() -> Usage {
                 }
             }
         }
-        let memory_pressure = *MEMORY.get_or_init(|| {
-            let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-            let field = |name: &str| -> Option<u64> {
-                meminfo
-                    .lines()
-                    .find(|line| line.starts_with(name))
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .and_then(|value| value.parse().ok())
-            };
-            let total = field("MemTotal:").unwrap_or(0);
-            let available = field("MemAvailable:").unwrap_or(total);
-            if total == 0 {
-                return 0;
-            }
+        // Sampled on every call: resource pressure is polled while the app
+        // runs, so caching it would freeze the memory level at startup.
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let field = |name: &str| -> Option<u64> {
+            meminfo
+                .lines()
+                .find(|line| line.starts_with(name))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse().ok())
+        };
+        let total = field("MemTotal:").unwrap_or(0);
+        let available = field("MemAvailable:").unwrap_or(total);
+        let memory_pressure = if total == 0 {
+            0
+        } else {
             let used_percent = 100.0 * total.saturating_sub(available) as f64 / total as f64;
             if used_percent >= 90. {
                 4
@@ -319,7 +318,7 @@ pub fn usage() -> Usage {
             } else {
                 1
             }
-        });
+        };
         Usage {
             cpu_percent,
             memory_pressure: (memory_pressure > 0).then_some(memory_pressure),
