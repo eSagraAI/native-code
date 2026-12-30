@@ -217,9 +217,11 @@ CLI configuration or API key copy-paste.
 
 - **Device sign-in (RFC 8628).** **Connect with browser** calls
   `POST https://api.malibu.tech/v1/auth/device/start` with
-  `client_name: "native-code"`, displays the returned `user_code` and opens
-  `verification_uri_complete` (on `https://malibu.tech/console/connect`) with
-  the Native Code referral parameter `ref=nativecode` appended
+  `client_name: "native-code"` and `ref: "nativecode"` (so Malibu attaches the
+  referral to the device-auth session and its `verification_uri_complete`),
+  displays the returned `user_code` and opens `verification_uri_complete` (on
+  `https://malibu.tech/console/connect`) with the Native Code referral
+  parameter `ref=nativecode` ensured if the reply did not include it
   (`?code=…&ref=nativecode`; existing query parameters and any fragment are
   preserved, and an existing `ref` is replaced). The **Malibu Console ↗**
   upgrade link uses `https://malibu.tech/console/keys/?ref=nativecode`.

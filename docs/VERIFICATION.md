@@ -16,6 +16,24 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-30**.
 
+## Malibu device-start referral field (2026-12-30)
+
+Branch `fix/malibu-device-ref` on `dev` (`268cdcd`). No live Malibu network
+request was made; the running app and `native-dev` were not touched.
+
+**Change.** `crates/native-code-core/src/malibu.rs` sends `ref: "nativecode"`
+in the `POST /v1/auth/device/start` JSON body (the documented optional field:
+Malibu syntax-checks it and appends it to the returned
+`verification_uri_complete`). `referral_url()` remains as a client-side
+fallback that keeps `ref=nativecode` if a reply omits it.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` future-incompatibility notice. |
+| Core Malibu tests (`... -p native-code-core --lib malibu:: -- --test-threads=1`) | **OK — 16 passed, 0 failed**. The mock device-start handler asserts the request body carries `client_name` and `ref=nativecode`; the fixture's `verification_uri_complete` already includes `ref=nativecode` and the opened URL still ends in `&ref=nativecode`. |
+| `node scripts/check-repo.mjs` | **OK — 6 checks**. |
+
 ## Malibu referral links and active free-tier fallback (2026-12-30)
 
 Branch `feat/malibu-referral` on `dev` (`0ca29d8`). Runs used an isolated
