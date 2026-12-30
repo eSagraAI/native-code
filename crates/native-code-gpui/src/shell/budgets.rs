@@ -37,8 +37,9 @@ impl Shell {
                 match result {
                     Ok(evaluation) => {
                         let mut changed = false;
+                        let overview = evaluation.overview;
+                        crate::runtime::publish_budget_overview(&this.store, &overview);
                         if let Some(bots) = &this.bots {
-                            let overview = evaluation.overview;
                             let epoch = crate::runtime::usage_epoch();
                             bots.update(cx, |bots, cx| {
                                 bots.budget_spend_epoch = epoch;
@@ -75,11 +76,7 @@ impl Shell {
                 .budget_block_for(None)
                 .map(|block| block.message);
         }
-        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        locked(&self.store)
-            .ok()
-            .and_then(|store| store.usage_budget_block(None, now).ok().flatten())
-            .map(|block| block.message)
+        crate::runtime::budget_block_for(&self.store, None).map(|block| block.message)
     }
 
     /// Settings saved/removed a budget or resumed a scope.

@@ -97,7 +97,7 @@ use crate::{
     resource_pressure::{ResourceMonitor, StopSession},
     response_actions::Transfer,
     right_panel::{PanelEvent, RightPanel},
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     session_mark::{SessionMark, State as MarkState},
     tab_tile::{Face, NARROW_TAB, TAB_TILE, TAB_TILE_GAP, mark_tile},
     terminal::{Terminal, TerminalEvent},
@@ -113,7 +113,11 @@ use gpui::{
     StyleRefinement, Subscription, Window, WindowControlArea, actions, canvas, div, prelude::*, px,
     rgb, rgba,
 };
-use native_code_core::{provider::Kind, store::Session};
+use native_code_core::{
+    capabilities::{CapabilityOverrides, EffectiveCapabilities},
+    provider::Kind,
+    store::Session,
+};
 pub(crate) use session_groups::CancelRename;
 use session_groups::local_reminder_label;
 use std::{
@@ -969,7 +973,25 @@ pub(crate) struct Shell {
     latest_state: Arc<Mutex<String>>,
     /// Pending debounced workspace-state save (window resize/move).
     save_state_task: Option<gpui::Task<()>>,
+    /// Last resolved capabilities for the focused Bot or thread, reused while
+    /// the target and the global capability generation are unchanged.
+    capability_cache: std::cell::RefCell<Option<(CapabilityCacheKey, EffectiveCapabilities)>>,
     pub(crate) render_passes: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum CapabilityCacheKey {
+    Bot {
+        generation: u64,
+        id: String,
+        overrides: CapabilityOverrides,
+        session: Option<i64>,
+    },
+    Thread {
+        generation: u64,
+        id: i64,
+        owner: Option<(String, CapabilityOverrides)>,
+    },
 }
 /// The desktop the live preview shows: the one it is on while a turn keeps
 /// working there, otherwise the one used last. Two Bots at work do not make the
@@ -1526,6 +1548,7 @@ impl Shell {
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
             save_state_task: None,
+            capability_cache: std::cell::RefCell::new(None),
             render_passes: 0,
         };
         if !cfg!(test) {
@@ -1534,7 +1557,8 @@ impl Shell {
         let usage_store = this.store.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let db = locked(&usage_store)?;
+                let reader = read_store(&usage_store);
+                let db = reader.lock()?;
                 let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
                 let today =
                     db.usage_summary(native_code_core::usage_ledger::UsageRange::Today, now)?;
@@ -2175,13 +2199,27 @@ impl Shell {
         &self,
         cx: &App,
     ) -> native_code_core::capabilities::EffectiveCapabilities {
+        let generation = native_code_core::capabilities::generation();
         if self.bot_active(cx)
             && let Some(bots) = self.bots.as_ref()
         {
             let manager = bots.read(cx);
             if let Some(bot) = manager.current() {
+                let key = CapabilityCacheKey::Bot {
+                    generation,
+                    id: bot.id.clone(),
+                    overrides: bot.capabilities,
+                    session: bot.session_id,
+                };
+                if let Some((cached, capabilities)) = self.capability_cache.borrow().as_ref()
+                    && cached == &key
+                {
+                    return *capabilities;
+                }
                 if let Ok(store) = locked(&self.store) {
-                    return store.resolve_bot_capabilities(bot);
+                    let capabilities = store.resolve_bot_capabilities(bot);
+                    *self.capability_cache.borrow_mut() = Some((key, capabilities));
+                    return capabilities;
                 }
                 return native_code_core::capabilities::resolve(
                     native_code_core::capabilities::global(),
@@ -2197,8 +2235,20 @@ impl Shell {
                 .bots
                 .as_ref()
                 .and_then(|bots| bots.read(cx).roster.owner_of_session(id).cloned());
+            let key = CapabilityCacheKey::Thread {
+                generation,
+                id,
+                owner: owner.as_ref().map(|bot| (bot.id.clone(), bot.capabilities)),
+            };
+            if let Some((cached, capabilities)) = self.capability_cache.borrow().as_ref()
+                && cached == &key
+            {
+                return *capabilities;
+            }
             if let Ok(store) = locked(&self.store) {
-                return store.resolve_session_capabilities(id, owner.as_ref());
+                let capabilities = store.resolve_session_capabilities(id, owner.as_ref());
+                *self.capability_cache.borrow_mut() = Some((key, capabilities));
+                return capabilities;
             }
         }
         native_code_core::capabilities::resolve(

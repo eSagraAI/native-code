@@ -39,7 +39,7 @@ use crate::{
         menu_popover, popover,
     },
     response_actions::{Request as ResponseRequest, Transfer},
-    runtime::{Database, locked, run_turn},
+    runtime::{Database, locked, read_store, run_turn},
     theme::*,
     transcript::TranscriptView,
 };
@@ -908,7 +908,8 @@ impl Conversation {
                 let plan = cx
                     .background_executor()
                     .spawn(async move {
-                        let guard = locked(&store)?;
+                        let reader = read_store(&store);
+                        let guard = reader.lock()?;
                         native_code_core::session_plan::load(&guard, plan_session)
                     })
                     .await
@@ -1082,7 +1083,7 @@ impl Conversation {
     pub(crate) fn history_pager(&self) -> crate::transcript::HistoryPager {
         let store = self.store.clone();
         let id = self.summary.id;
-        Arc::new(move |before, all| locked(&store)?.load_before(id, before, all))
+        Arc::new(move |before, all| read_store(&store).lock()?.load_before(id, before, all))
     }
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
         if self.is_remote() {
@@ -1110,7 +1111,8 @@ impl Conversation {
             let sandbox_offer = native_code_core::sandbox::global()
                 .map(|service| service.providers().iter().any(|provider| provider.has_key))
                 .unwrap_or(false);
-            match locked(&store) {
+            let reader = read_store(&store);
+            match reader.lock() {
                 Ok(store) => {
                     let settings = store.agent_settings(id);
                     let result = store
@@ -1397,18 +1399,12 @@ impl Conversation {
         if self.is_remote() {
             return None;
         }
-        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        let store = locked(&self.store).ok()?;
-        match self.settings.bot.as_ref() {
-            Some(context) => store
-                .usage_budget_block(
-                    Some((context.bot.id.as_str(), context.bot.name.as_str())),
-                    now,
-                )
-                .ok()
-                .flatten(),
-            None => store.usage_budget_block(None, now).ok().flatten(),
-        }
+        let bot = self
+            .settings
+            .bot
+            .as_ref()
+            .map(|context| context.bot.id.as_str());
+        crate::runtime::budget_block_for(&self.store, bot)
     }
     fn reject_budget(
         &mut self,

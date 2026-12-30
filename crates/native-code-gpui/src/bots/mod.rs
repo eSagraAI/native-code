@@ -494,6 +494,7 @@ impl Bots {
                 db.usage_budget_overview(&budget_bots, now).ok()
             })
             .unwrap_or_default();
+        crate::runtime::publish_budget_overview(&store, &budget_overview);
         let session_filters = locked(&store)
             .ok()
             .and_then(|s| s.setting("bot-session-filters").ok().flatten())
@@ -1176,6 +1177,7 @@ impl Bots {
         cx.notify();
     }
     fn save(&mut self, cx: &mut Context<Self>) {
+        native_code_core::capabilities::invalidate();
         let roster = self.roster.clone();
         let store = self.store.clone();
         let queued = roster

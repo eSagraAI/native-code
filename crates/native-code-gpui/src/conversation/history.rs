@@ -120,7 +120,8 @@ impl Conversation {
         let bot = self.settings.bot.is_some();
         let work = cx.background_executor().spawn(async move {
             let (history, turns, before) = {
-                let store = locked(&store)?;
+                let reader = read_store(&store);
+                let store = reader.lock()?;
                 (
                     store.load(id)?,
                     store.agent_settings(id)?.unwrap_or_default().turns,
@@ -179,7 +180,8 @@ impl Conversation {
         let bot = self.settings.bot.is_some();
         let work = cx.background_executor().spawn(async move {
             let (history, turns, before) = {
-                let store = locked(&store)?;
+                let reader = read_store(&store);
+                let store = reader.lock()?;
                 (
                     store.load(id)?,
                     store.agent_settings(id)?.unwrap_or_default().turns,

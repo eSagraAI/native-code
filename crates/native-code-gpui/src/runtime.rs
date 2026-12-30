@@ -32,6 +32,71 @@ mod visual_tests;
 use persistence::PendingSave;
 pub(crate) type Database = Arc<Mutex<Store>>;
 
+/// Read-only connection cache by writer identity. `Weak` entries let a dead
+/// store's reader be discarded, and the pointer check prevents reuse.
+static READ_STORES: std::sync::LazyLock<
+    std::sync::RwLock<
+        std::collections::HashMap<usize, (std::sync::Weak<Mutex<Store>>, Arc<Mutex<Store>>)>,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+/// A read connection that never waits behind a save on the writer lock.
+/// Falls back to the writer for in-memory stores or if opening fails.
+#[derive(Clone)]
+pub(crate) struct ReadStore {
+    inner: Arc<Mutex<Store>>,
+}
+impl ReadStore {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+        let started = std::time::Instant::now();
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Native session store unavailable".to_string())?;
+        let waited = started.elapsed();
+        if waited >= SLOW_STORE {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Waited {} ms for the read session store ({})",
+                waited.as_millis(),
+                std::thread::current().name().unwrap_or("worker"),
+            );
+        }
+        Ok(guard)
+    }
+}
+
+pub(crate) fn read_store(store: &Database) -> ReadStore {
+    let key = Arc::as_ptr(store) as usize;
+    if let Ok(cache) = READ_STORES.read() {
+        if let Some((weak, reader)) = cache.get(&key) {
+            if weak
+                .upgrade()
+                .is_some_and(|writer| Arc::ptr_eq(&writer, store))
+            {
+                return ReadStore {
+                    inner: reader.clone(),
+                };
+            }
+        }
+    }
+    let opened = locked(store)
+        .and_then(|db| db.open_reader())
+        .ok()
+        .map(|reader| Arc::new(Mutex::new(reader)));
+    match opened {
+        Some(reader) => {
+            if let Ok(mut cache) = READ_STORES.write() {
+                cache.insert(key, (Arc::downgrade(store), reader.clone()));
+            }
+            ReadStore { inner: reader }
+        }
+        None => ReadStore {
+            inner: store.clone(),
+        },
+    }
+}
+
 /// A project-less session stores `~` as its cwd so every surface recognizes
 /// "Sin proyecto"; provider processes still need a real directory (the user's
 /// home) to spawn in.
@@ -341,6 +406,38 @@ pub(crate) fn usage_epoch() -> u64 {
 
 pub(crate) fn note_usage_recorded() {
     USAGE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// In-memory budget snapshots by store identity, so send/launch gates read
+/// budgets without waiting on the store lock.
+static BUDGET_OVERVIEWS: std::sync::LazyLock<
+    std::sync::RwLock<
+        std::collections::HashMap<usize, native_code_core::usage_ledger::BudgetOverview>,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+fn budget_store_key(store: &Database) -> usize {
+    Arc::as_ptr(store) as usize
+}
+
+pub(crate) fn publish_budget_overview(
+    store: &Database,
+    overview: &native_code_core::usage_ledger::BudgetOverview,
+) {
+    if let Ok(mut snapshots) = BUDGET_OVERVIEWS.write() {
+        snapshots.insert(budget_store_key(store), overview.clone());
+    }
+}
+
+/// The first active budget block for `bot_id` from the last published
+/// overview of this store, or the global cap when no Bot is named.
+pub(crate) fn budget_block_for(
+    store: &Database,
+    bot_id: Option<&str>,
+) -> Option<native_code_core::usage_ledger::BudgetBlock> {
+    let snapshots = BUDGET_OVERVIEWS.read().ok()?;
+    let overview = snapshots.get(&budget_store_key(store))?;
+    overview.block_for(bot_id)
 }
 
 /// Longer than this and whoever held the store was visibly holding others up.

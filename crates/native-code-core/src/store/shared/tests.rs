@@ -82,6 +82,35 @@ fn light_account_and_receipt_never_decode_blocks() {
 }
 
 #[test]
+fn read_connection_sees_later_writes_without_the_writer_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut writer = Store::open_desktop(&path).unwrap();
+    let session = writer.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("first");
+    writer.write_rows(id, 0, &transcript.rows).unwrap();
+    let mut reader = writer.open_reader().unwrap();
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "first"));
+    let at = transcript.append("second");
+    writer.write_rows(id, at, &transcript.rows[at..]).unwrap();
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "second"));
+    assert!(reader.write_rows(id, 99, &transcript.rows[at..]).is_err());
+}
+
+#[test]
 fn writer_cache_reuses_blocks_until_another_connection_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native-code.db");
@@ -236,7 +265,7 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
         let mut loaded = store.load(id).unwrap();
         assert_eq!(loaded.rows, blocks::project(&blocks).unwrap());
         assert_eq!(
-            store.shared.as_ref().unwrap().snapshots.borrow()[&id],
+            store.shared.as_ref().unwrap().snapshots.lock().unwrap()[&id],
             HistoryRevision::of(&blocks)
         );
         let from = loaded.begin("user");
@@ -280,7 +309,8 @@ fn indexed_bot(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
         .as_ref()
         .unwrap()
         .snapshots
-        .borrow_mut()
+        .lock()
+        .unwrap()
         .clear();
     (id, original, blocks)
 }
@@ -1010,7 +1040,17 @@ fn equivalent_desktop_json_can_be_saved_without_losing_rich_source_fields() {
         store.shared_blocks(id).unwrap()[0]["future"],
         json!({"x":42})
     );
-    assert_eq!(store.shared.as_ref().unwrap().snapshots.borrow().len(), 1);
+    assert_eq!(
+        store
+            .shared
+            .as_ref()
+            .unwrap()
+            .snapshots
+            .lock()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

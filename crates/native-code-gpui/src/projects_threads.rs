@@ -11,7 +11,7 @@ use crate::{
     popover::AnchorSlot,
     primitives::focus_ring,
     pulse,
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     theme::*,
     tokens::motion,
 };
@@ -494,7 +494,9 @@ impl ProjectsThreads {
         let task_wanted = wanted.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
-                let cached = locked(&store)
+                let reader = read_store(&store);
+                let cached = reader
+                    .lock()
                     .ok()
                     .and_then(|db| db.session_snippets(&task_wanted).ok())
                     .unwrap_or_default();
@@ -503,9 +505,9 @@ impl ProjectsThreads {
                     if found.iter().any(|(cached_id, _)| cached_id == id) {
                         continue;
                     }
-                    // One hold per thread: a large history never blocks other
-                    // store users while the other projects are read.
-                    let Ok(history) = locked(&store).and_then(|db| db.load(*id)) else {
+                    // Read through the dedicated connection so a long load
+                    // never waits behind a writer save.
+                    let Ok(history) = reader.lock().and_then(|db| db.load(*id)) else {
                         continue;
                     };
                     if let Some(snippet) =

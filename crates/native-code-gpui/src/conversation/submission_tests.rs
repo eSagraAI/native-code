@@ -407,6 +407,71 @@ fn stopping_before_the_worker_runs_keeps_the_optimistic_message(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn budget_send_gate_reads_memory_while_the_store_lock_is_held(cx: &mut TestAppContext) {
+    use native_code_core::usage_ledger::{
+        BudgetPeriod, BudgetRule, BudgetTarget, Tokens, UsageRecord, local_day,
+    };
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            {
+                let db = locked(&view.store).unwrap();
+                let day = local_day(native_code_core::time::now_ms().min(i64::MAX as u64) as i64);
+                db.set_usage_budget(
+                    &BudgetTarget::Global,
+                    Some(BudgetRule::new(BudgetPeriod::Daily, 1., 80.)),
+                )
+                .unwrap();
+                db.record_usage(&UsageRecord {
+                    session_id: 1,
+                    turn_key: "seed-lock".into(),
+                    at_ms: 0,
+                    day,
+                    project: "/repo".into(),
+                    agent: "Main".into(),
+                    agent_id: String::new(),
+                    model: "claude-sonnet-5".into(),
+                    harness: "claude".into(),
+                    tokens: Tokens::default(),
+                    user_messages: 1,
+                    assistant_messages: 1,
+                    has_token_data: true,
+                    cost_usd: Some(2.0),
+                })
+                .unwrap();
+                let overview = db
+                    .usage_budget_overview(&[], native_code_core::time::now_ms() as i64)
+                    .unwrap();
+                crate::runtime::publish_budget_overview(&view.store, &overview);
+            }
+            let store = view.store.clone();
+            let (locked_sender, locked_receiver) = std::sync::mpsc::channel();
+            let (release_sender, release_receiver) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                let _guard = store.lock().unwrap();
+                let _ = locked_sender.send(());
+                let _ = release_receiver.recv_timeout(std::time::Duration::from_secs(5));
+            });
+            locked_receiver.recv().unwrap();
+            view.input
+                .update(cx, |input, cx| input.set_text("Held lock".into(), cx));
+            let started = std::time::Instant::now();
+            assert!(view.budget_block_for_send().is_some());
+            view.send(cx);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_millis(16),
+                "send gate waited on the held store lock: {elapsed:?}"
+            );
+            assert!(!view.busy);
+            assert!(view.status.starts_with("Budget exceeded"));
+            let _ = release_sender.send(());
+            holder.join().unwrap();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn budget_pause_refuses_send_keeps_draft_and_reports_clear_error(cx: &mut TestAppContext) {
     use native_code_core::usage_ledger::{
         BudgetPeriod, BudgetRule, BudgetTarget, Tokens, UsageRecord, local_day,
@@ -439,6 +504,10 @@ fn budget_pause_refuses_send_keeps_draft_and_reports_clear_error(cx: &mut TestAp
                     cost_usd: Some(2.0),
                 })
                 .unwrap();
+                let overview = db
+                    .usage_budget_overview(&[], native_code_core::time::now_ms() as i64)
+                    .unwrap();
+                crate::runtime::publish_budget_overview(&view.store, &overview);
             }
             view.input
                 .update(cx, |input, cx| input.set_text("Keep my draft".into(), cx));

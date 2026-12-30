@@ -22,6 +22,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 pub(super) struct Shared {
@@ -29,7 +30,7 @@ pub(super) struct Shared {
     ids: RefCell<HashMap<i64, String>>,
     extras: RefCell<BTreeMap<String, String>>,
     extras_db: Option<Connection>,
-    snapshots: RefCell<HashMap<i64, HistoryRevision>>,
+    snapshots: Arc<Mutex<HashMap<i64, HistoryRevision>>>,
     /// Decoded blocks of the last load or write of a session, with the
     /// connection's `PRAGMA data_version` they were read at. Same-connection
     /// saves reuse them; another connection's commit invalidates them.
@@ -614,29 +615,30 @@ impl Store {
     /// Open the same sessions, notes and reminders as the desktop app. Only a
     /// brand-new file gets a schema; existing schema/data is not migrated.
     pub fn open_desktop(path: &Path) -> Result<Self, String> {
-        Self::open_shared(path, false, None)
+        Self::open_shared(path, false, None, None)
     }
     pub fn read_desktop(path: &Path) -> Result<Self, String> {
-        Self::open_shared(path, true, None)
+        Self::open_shared(path, true, None, None)
     }
     #[cfg(test)]
     pub(crate) fn read_desktop_with_preferences_for_test(
         path: &Path,
         preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
     ) -> Result<Self, String> {
-        Self::open_shared(path, true, Some(preferences))
+        Self::open_shared(path, true, Some(preferences), None)
     }
     #[cfg(test)]
     pub(crate) fn open_desktop_with_preferences_for_test(
         path: &Path,
         preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
     ) -> Result<Self, String> {
-        Self::open_shared(path, false, Some(preferences))
+        Self::open_shared(path, false, Some(preferences), None)
     }
     fn open_shared(
         path: &Path,
         read_only: bool,
         preferences: Option<std::sync::Arc<crate::desktop_preferences::DesktopPreferences>>,
+        snapshots: Option<Arc<Mutex<HashMap<i64, HistoryRevision>>>>,
     ) -> Result<Self, String> {
         let memory = path == Path::new(":memory:");
         let exists = !memory && path.exists();
@@ -716,7 +718,7 @@ impl Store {
                 ids: RefCell::new(HashMap::new()),
                 extras: RefCell::new(extras),
                 extras_db,
-                snapshots: RefCell::new(HashMap::new()),
+                snapshots: snapshots.unwrap_or_else(|| Arc::new(Mutex::new(HashMap::new()))),
                 blocks_cache: RefCell::new(HashMap::new()),
                 windows: RefCell::new(HashMap::new()),
                 queues: RefCell::new(HashMap::new()),
@@ -776,9 +778,9 @@ impl Store {
             self.shared
                 .as_ref()
                 .map(|shared| shared.preferences.clone()),
+            self.shared.as_ref().map(|shared| shared.snapshots.clone()),
         )
     }
-
     /// Resolve only a persisted identity; unlike CLI handle parsing this never
     /// treats a stale numeric-looking desktop ID as an existing session.
     pub fn resolve_existing_session_id(&self, id: &str) -> Option<i64> {
@@ -1368,7 +1370,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .is_some_and(|revision| !revision.matches(&blocks))
         {
@@ -1480,7 +1483,8 @@ impl Store {
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(id, HistoryRevision::of(&blocks));
         }
         Ok(())
@@ -1552,7 +1556,8 @@ impl Store {
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(id, HistoryRevision(digest.finalize().into()));
             return Ok(Transcript { rows });
         }
@@ -1565,7 +1570,8 @@ impl Store {
         let shared = self.shared.as_ref().unwrap();
         shared
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&blocks));
         if self
             .shared_window(id, &self.persisted_session_id(id)?)?
@@ -1776,7 +1782,8 @@ impl Store {
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .borrow()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .get(&id)
                 .is_some_and(|old| !old.matches(&current))
         {
@@ -1824,7 +1831,8 @@ impl Store {
         let shared = self.shared.as_ref().unwrap();
         shared
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&next));
         if self
             .shared_window(id, &self.persisted_session_id(id)?)?
@@ -2118,7 +2126,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
         Ok(())
     }
@@ -2333,7 +2342,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .is_some_and(|old| !old.matches(&blocks))
         {
@@ -2364,7 +2374,8 @@ impl Store {
             .as_ref()
             .unwrap()
             .snapshots
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, HistoryRevision::of(&blocks));
         self.shared
             .as_ref()

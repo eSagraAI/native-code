@@ -152,6 +152,14 @@ impl Store {
         self.conn.execute("INSERT INTO native_settings(key,value) VALUES('provider-accounts',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value]).map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// Opens a second, read-only connection to the same desktop database.
+    /// In-memory and prototype stores have no shared file to reopen.
+    pub fn open_reader(&self) -> Result<Self, String> {
+        if self.shared.is_none() || self.path == Path::new(":memory:") {
+            return Err("This store has no separate read-only connection".into());
+        }
+        self.shared_search_reader()
+    }
     /// Legacy prototype fixtures. Desktop launches use open_desktop, including
     /// isolated development launches, so production history needs no conversion.
     pub fn open(path: &Path) -> Result<Self, String> {

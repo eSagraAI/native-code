@@ -45,7 +45,8 @@ impl Bots {
         let store = self.store.clone();
         let epoch = crate::runtime::usage_epoch();
         let work = cx.background_executor().spawn(async move {
-            let db = locked(&store)?;
+            let reader = crate::runtime::read_store(&store);
+            let db = reader.lock()?;
             let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
             db.usage_budget_overview(&bots, now)
         });
@@ -57,6 +58,7 @@ impl Bots {
                     // Only record the epoch the refresh was based on; if usage
                     // was recorded meanwhile, the next tick refreshes again.
                     this.budget_spend_epoch = epoch;
+                    crate::runtime::publish_budget_overview(&this.store, &overview);
                     if this.budget_overview != overview {
                         this.budget_overview = overview;
                         cx.notify();
