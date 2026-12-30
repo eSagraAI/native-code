@@ -137,7 +137,7 @@ impl Limit {
         static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let pattern = PATTERN.get_or_init(|| {
             regex::Regex::new(
-                r"(?i)(?:(?:usage|spending|monthly|weekly|daily|plan|subscription|session|account|provider)[ _]?limit[ _]?(?:reached|exceeded|hit|exhausted)|(?:usage|spending|plan|subscription|account|provider)Limit(?:Reached|Exceeded)|(?:exceeded|reached)[ _](?:its|your|the)[ _](?:(?:usage|plan|monthly|weekly|daily)[ _])?limit|hit your (?:(?:usage|session|plan|monthly|weekly) )?limit|reached (?:its|your) (?:usage|plan) limit|usageLimitExceeded|(?:quota|credits?)[ _]?(?:exceeded|exhausted|depleted|used up|too low)|insufficient[_ ](?:quota|credits|balance|funds)|(?:out of|no|not enough)[ _](?:credits?|quota|balance)|credit balance is too low|balance is (?:too low|insufficient|exhausted)|quota exceeded|plan limit reached)",
+                r"(?i)(?:(?:usage|spending|monthly|weekly|daily|plan|subscription|session|account|provider)[ _]?limit[ _]?(?:reached|exceeded|hit|exhausted)|(?:usage|spending|plan|subscription|account|provider)Limit(?:Reached|Exceeded)|(?:exceeded|reached)[ _](?:its|your|the)[ _](?:(?:usage|plan|monthly|weekly|daily)[ _])?limit|hit your (?:(?:usage|session|plan|monthly|weekly) )?limit|reached (?:its|your) (?:usage|plan) limit|usageLimitExceeded|(?:quota|credits?)[ _]?(?:exceeded|exhausted|depleted|used up|too low)|insufficient[_ ](?:quota|credits|balance|funds)|(?:out of|no|not enough)[ _](?:credits?|quota|balance)|credit balance is too low|balance is (?:too low|insufficient|exhausted)|quota exceeded|plan limit reached|daily free (?:request|token)s?[ _]?(?:limit|quota)|free daily (?:quota|limit))",
             )
             .unwrap()
         });
@@ -667,9 +667,13 @@ mod tests {
             "OpenCode Go usage limit reached",
             "credit balance is too low",
             "rate_limit",
+            "Daily free request limit reached. Resets at 00:00 UTC.",
+            "quota_exhausted",
         ] {
             assert!(Limit::from_error(message).is_some(), "{message}");
         }
+        assert!(Limit::from_error("429 plan_slow_lane_paced").is_none());
+        assert!(Limit::from_error("429 plan_slots_busy").is_none());
         assert!(Limit::from_error("429: rate limit exceeded, retry in 3 seconds").is_none());
         assert!(Limit::from_error("HTTP 429 too many requests").is_none());
         assert!(Limit::from_error("connection reset by peer").is_none());

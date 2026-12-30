@@ -1693,6 +1693,11 @@ fn launch_command(
         }
     } else {
         request.settings.account.apply(request.kind, &mut command)?;
+        // Malibu's Pi/omp provider configs reference MALIBU_API_KEY; inject the
+        // Vault-held key only into the child process environment.
+        if matches!(request.kind, Kind::Pi | Kind::Omp) {
+            crate::malibu::apply_harness_env(&mut command);
+        }
     }
     if request.engine().is_some() {
         // Configured arguments/env fully define a custom engine launch.

@@ -1,5 +1,6 @@
 use crate::{
     input::Input,
+    malibu_ui::{self, CardStyle, HarnessInfo, MalibuHost, MalibuUi},
     provider_runtimes::{InstallMessage, RuntimePhase},
     settings::{
         ModelChoice, Section, SettingsView,
@@ -265,6 +266,12 @@ impl SettingsView {
             if let Some(input) = self.fields.get(&key) {
                 input.update(cx, |input, cx| input.set_text(String::new(), cx));
             }
+        }
+    }
+
+    pub(crate) fn watch_malibu(&mut self, cx: &mut Context<Self>) {
+        if self.section == Section::Providers {
+            malibu_ui::maybe_refresh_on_open(self, cx);
         }
     }
 
@@ -1488,6 +1495,18 @@ impl SettingsView {
                 )
             });
         let custom_engines = self.custom_engines_section(cx);
+        let malibu_card = malibu_ui::render_card(self, cx, CardStyle::settings());
+        let malibu_group = self.group(
+            Some("malibu"),
+            true,
+            "Start free with Malibu",
+            Some(
+                "Free daily quota, no card needed. Full coding tools and Bots through the managed Pi harness."
+                    .into(),
+            ),
+            None,
+            vec![malibu_card],
+        );
         let mut advanced = advanced;
         advanced.push(self.toggle_row(
             "show-remaining-usage",
@@ -1508,9 +1527,10 @@ impl SettingsView {
             |p, on| p.mask_emails = on,
         ));
         vec![
+            malibu_group,
             self.group(
                 Some("provider-accounts"),
-                true,
+                false,
                 "Accounts",
                 None,
                 Some(self.refresh_button("refresh-provider-accounts", "Refresh", cx)),
@@ -1521,6 +1541,71 @@ impl SettingsView {
             self.group(None, false, "Background work", None, None, background),
             self.disclosure("providers-advanced", "Advanced", None, advanced, cx),
         ]
+    }
+}
+
+impl MalibuHost for SettingsView {
+    fn malibu_ui(&self) -> &MalibuUi {
+        &self.malibu
+    }
+    fn malibu_ui_mut(&mut self) -> &mut MalibuUi {
+        &mut self.malibu
+    }
+    fn malibu_apply_model(&mut self, model_id: String, cx: &mut Context<Self>) {
+        let model = format!("{}/{model_id}", native_code_core::malibu::HARNESS_PROVIDER);
+        self.update(cx, |prefs| {
+            prefs.default_provider = Some(Kind::Pi.id().into());
+            prefs.default_models.insert(Kind::Pi.id().into(), model);
+        });
+    }
+    fn malibu_cleared(&mut self, cx: &mut Context<Self>) {
+        let mut cleared_default = false;
+        self.update(cx, |prefs| {
+            if prefs
+                .default_models
+                .get(Kind::Pi.id())
+                .is_some_and(|model| model.starts_with("malibu/"))
+            {
+                prefs.default_models.remove(Kind::Pi.id());
+                cleared_default = true;
+            }
+            if cleared_default && prefs.default_provider.as_deref() == Some(Kind::Pi.id()) {
+                prefs.default_provider = None;
+            }
+        });
+    }
+    fn malibu_install_harness(&mut self, cx: &mut Context<Self>) {
+        if native_code_core::provider::resolve(Kind::Pi).is_some() {
+            return;
+        }
+        if self
+            .runtime_phases
+            .get(&Kind::Pi)
+            .is_some_and(RuntimePhase::busy)
+        {
+            return;
+        }
+        if let Some(entry) = cli_runtimes::entry(Kind::Pi) {
+            self.install_runtime(Kind::Pi, entry, cx);
+        }
+    }
+    fn malibu_harness(&self) -> HarnessInfo {
+        let status = self.discovery.runtimes.get(&Kind::Pi);
+        let status_known = status.is_some();
+        let status_installed = status
+            .and_then(|status| status.resolved.path.as_ref())
+            .is_some()
+            || self
+                .discovery
+                .binaries
+                .iter()
+                .any(|(kind, path)| *kind == Kind::Pi && path.is_some());
+        let managed_version = status.and_then(|status| match &status.resolved.source {
+            RuntimeSource::Managed { version } => Some(version.clone()),
+            _ => None,
+        });
+        let phase = self.runtime_phases.get(&Kind::Pi).cloned();
+        HarnessInfo::new(status_known, status_installed, managed_version, phase)
     }
 }
 
@@ -1770,5 +1855,146 @@ mod engine_form_tests {
         let error = leak.to_engine().unwrap_err();
         assert!(error.contains("vault:"));
         assert!(!error.contains("sk-literal-secret"));
+    }
+
+    #[gpui::test]
+    fn malibu_card_is_the_first_providers_section_and_selects_a_free_model(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::malibu_ui::{test_account, test_auth, test_catalog};
+        use crate::settings::SettingsEvent;
+        use gpui::{Bounds, VisualTestContext, WindowBounds, WindowOptions, point, px, size};
+        use native_code_core::malibu::Tier;
+
+        let context = SettingsContext::default();
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1200.), px(2200.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = SettingsView::new(
+                            Section::Providers,
+                            Preferences::default(),
+                            context.clone(),
+                            cx,
+                        );
+                        view.discovery_task = None;
+                        view.discovery_loading = false;
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let view = window.root(cx).unwrap();
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let changes_sink = changes.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::Changed(prefs) = event {
+                    changes_sink.borrow_mut().push((**prefs).clone());
+                }
+            })
+            .detach();
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        window
+            .update(visual, |view, _, cx| {
+                view.malibu.seed_for_test(
+                    true,
+                    Some(test_account(Tier::TestDrive)),
+                    Some(test_catalog()),
+                    Some("glm-5.3-flash-free".into()),
+                );
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let malibu = visual.debug_bounds("settings-group-malibu").unwrap();
+        let accounts = visual
+            .debug_bounds("settings-group-provider-accounts")
+            .unwrap();
+        let agents = visual.debug_bounds("settings-group-agent-clis").unwrap();
+        assert!(
+            malibu.top() < accounts.top() && accounts.top() < agents.top(),
+            "Malibu must be the first Providers section: {malibu:?} {accounts:?} {agents:?}"
+        );
+        assert!(visual.debug_bounds("malibu-card").is_some());
+        assert!(
+            visual
+                .debug_bounds("malibu-model-glm-5.3-flash-free")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("malibu-lock-deepseek-v4.1-flash-1214-free")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("malibu-tier").is_some());
+        assert!(visual.debug_bounds("malibu-selected").is_some());
+        assert!(visual.debug_bounds("malibu-refresh").is_some());
+        assert!(visual.debug_bounds("malibu-reconnect").is_some());
+        assert!(visual.debug_bounds("malibu-disconnect").is_some());
+        assert!(visual.debug_bounds("malibu-harness").is_some());
+
+        // Locked routes ignore clicks.
+        let locked = visual
+            .debug_bounds("malibu-model-deepseek-v4.1-flash-1214-free")
+            .unwrap();
+        visual.simulate_click(locked.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.default_models.get("pi"), None);
+            })
+            .unwrap();
+
+        // Picking the free default updates the default provider/model.
+        let glm = visual
+            .debug_bounds("malibu-model-glm-5.3-flash-free")
+            .unwrap();
+        visual.simulate_click(glm.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.default_provider.as_deref(), Some("pi"));
+                assert_eq!(
+                    view.prefs.default_models.get("pi").map(String::as_str),
+                    Some("malibu/glm-5.3-flash-free")
+                );
+            })
+            .unwrap();
+        assert!(
+            changes.borrow().iter().any(|prefs| {
+                prefs.default_provider.as_deref() == Some("pi")
+                    && prefs.default_models.get("pi").map(String::as_str)
+                        == Some("malibu/glm-5.3-flash-free")
+            }),
+            "Settings must persist the new default through SettingsEvent::Changed"
+        );
+
+        // Login waiting state and errors render on the card too.
+        window
+            .update(visual, |view, _, cx| {
+                view.malibu.seed_login_for_test(test_auth());
+                view.malibu.refresh_error = Some("Offline: cannot reach Malibu.".into());
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-login-panel").is_some());
+        assert!(visual.debug_bounds("malibu-login-code").is_some());
+        assert!(visual.debug_bounds("malibu-refresh-error").is_some());
     }
 }

@@ -130,6 +130,25 @@ impl Shell {
                 self.sync_settings(cx);
                 cx.notify();
             }
+            Event::MalibuDisconnected => {
+                let malibu_default = self
+                    .workspace
+                    .preferences
+                    .default_models
+                    .get("pi")
+                    .is_some_and(|model| model.starts_with("malibu/"));
+                if malibu_default {
+                    self.workspace.preferences.default_models.remove("pi");
+                }
+                if malibu_default
+                    && self.workspace.preferences.default_provider.as_deref() == Some("pi")
+                {
+                    self.workspace.preferences.default_provider = None;
+                }
+                self.apply_preferences(cx);
+                self.persist(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -512,7 +531,7 @@ mod tests {
                     gpui::WindowOptions {
                         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                             gpui::point(gpui::px(0.), gpui::px(0.)),
-                            gpui::size(gpui::px(1200.), gpui::px(1200.)),
+                            gpui::size(gpui::px(1200.), gpui::px(1600.)),
                         ))),
                         ..Default::default()
                     },
@@ -669,6 +688,236 @@ mod tests {
         visual.simulate_click(next.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("onboarding-open-marketplace").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn onboarding_malibu_is_the_first_free_preset_and_selects_a_free_model(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::malibu_ui::{test_account, test_auth, test_catalog};
+        use native_code_core::engines::{self, Engine, EngineType};
+        use native_code_core::malibu::Tier;
+        use std::collections::BTreeMap;
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let dir = std::env::temp_dir().join(format!(
+            "nc-onboarding-malibu-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        engines::save_at(
+            &dir,
+            &[Engine {
+                id: "demo".into(),
+                name: "Demo Free".into(),
+                kind: EngineType::OpenAi,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                base_url: Some("https://api.example.invalid/v1".into()),
+                model: Some("demo-model".into()),
+                api_key_ref: None,
+                headers: BTreeMap::new(),
+            }],
+        )
+        .unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(&dir.join("native-code.db")).unwrap(),
+        ));
+        let window = cx
+            .update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(gpui::px(0.), gpui::px(0.)),
+                            gpui::size(gpui::px(1200.), gpui::px(1400.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        let store = store.clone();
+                        cx.new(|cx| Shell::new(store, Vec::new(), "/work/fresh".into(), None, cx))
+                    },
+                )
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        // Fresh onboarding offers the Malibu preset.
+        assert!(visual.debug_bounds("onboarding-card").is_some());
+        assert!(visual.debug_bounds("malibu-card").is_some());
+        assert!(visual.debug_bounds("malibu-connect").is_some());
+        assert!(visual.debug_bounds("malibu-login-panel").is_none());
+
+        let view = window
+            .update(visual, |shell, _, _| {
+                shell.onboarding.as_ref().unwrap().view.clone()
+            })
+            .unwrap();
+        // Connected with a cached catalog: free models, locked tier reasons
+        // and harness controls render; Malibu comes before custom engines.
+        window
+            .update(visual, |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.malibu_seed_for_test(
+                        true,
+                        Some(test_account(Tier::TestDrive)),
+                        Some(test_catalog()),
+                        None,
+                    );
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-card").is_some());
+        assert!(visual.debug_bounds("malibu-connect").is_none());
+        assert!(
+            visual
+                .debug_bounds("onboarding-provider-custom:demo")
+                .is_some()
+        );
+        let malibu = visual.debug_bounds("malibu-card").unwrap();
+        let custom = visual
+            .debug_bounds("onboarding-provider-custom:demo")
+            .unwrap();
+        assert!(
+            malibu.top() < custom.top(),
+            "Malibu must be the first free preset: {malibu:?} vs {custom:?}"
+        );
+        assert!(
+            visual
+                .debug_bounds("malibu-model-glm-5.3-flash-free")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("malibu-model-deepseek-v4.1-flash-1214-free")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("malibu-lock-deepseek-v4.1-flash-1214-free")
+                .is_some(),
+            "the paid-only free route shows the tier reason"
+        );
+        assert!(visual.debug_bounds("malibu-lock-gpt-6-luna-free").is_some());
+        assert!(visual.debug_bounds("malibu-refresh").is_some());
+        assert!(visual.debug_bounds("malibu-reconnect").is_some());
+        assert!(visual.debug_bounds("malibu-disconnect").is_some());
+        assert!(visual.debug_bounds("malibu-harness").is_some());
+
+        // Selecting the free default wires Pi + malibu/<model> as defaults.
+        let glm = visual
+            .debug_bounds("malibu-model-glm-5.3-flash-free")
+            .unwrap();
+        visual.simulate_click(glm.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("pi")
+                );
+                assert_eq!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("pi")
+                        .map(String::as_str),
+                    Some("malibu/glm-5.3-flash-free")
+                );
+            })
+            .unwrap();
+        assert!(
+            visual
+                .debug_bounds("onboarding-model-malibu/glm-5.3-flash-free")
+                .is_some(),
+            "the selected Malibu model appears as the default model"
+        );
+
+        // Clicking a locked route does not change the selection.
+        let locked = visual.debug_bounds("malibu-model-gpt-6-luna-free").unwrap();
+        visual.simulate_click(locked.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("pi")
+                        .map(String::as_str),
+                    Some("malibu/glm-5.3-flash-free")
+                );
+            })
+            .unwrap();
+
+        // Waiting for browser approval shows the code and cancel action.
+        window
+            .update(visual, |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.malibu_seed_login_for_test(test_auth());
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-login-panel").is_some());
+        assert!(visual.debug_bounds("malibu-login-code").is_some());
+        assert!(visual.debug_bounds("malibu-login-open").is_some());
+        let cancel = visual.debug_bounds("malibu-login-cancel").unwrap();
+        visual.simulate_click(cancel.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-login-panel").is_none());
+
+        // Disconnect requires inline confirmation and clears the defaults.
+        let disconnect = visual.debug_bounds("malibu-disconnect").unwrap();
+        visual.simulate_click(disconnect.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-disconnect-panel").is_some());
+        let keep = visual.debug_bounds("malibu-disconnect-cancel").unwrap();
+        visual.simulate_click(keep.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-disconnect-panel").is_none());
+        let disconnect = visual.debug_bounds("malibu-disconnect").unwrap();
+        visual.simulate_click(disconnect.center(), Default::default());
+        visual.run_until_parked();
+        let confirm = visual.debug_bounds("malibu-disconnect-confirm").unwrap();
+        visual.simulate_click(confirm.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("malibu-connect").is_some());
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("codex")
+                );
+                assert!(
+                    shell
+                        .workspace
+                        .preferences
+                        .default_models
+                        .get("pi")
+                        .is_none()
+                );
+            })
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

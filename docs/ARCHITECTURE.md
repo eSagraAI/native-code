@@ -996,6 +996,21 @@
   (`theme::*`, `modal::surface`), reduced motion (sin scrim/entrada animados),
   foco inicial y restauración del foco previo; Escape, Saltar y Cerrar lo
   descartan.
+- **Malibu free preset (first free option).** `crates/native-code-core/src/
+  malibu.rs` owns the RFC 8628 device flow (`/auth/device/start` and `/poll`),
+  the `/v1/models` parser with `free_access` metadata, tier-aware default
+  selection (`glm-5.3-flash-free`, `deepseek-v4.1-flash-1214-free` when
+  unlocked), Vault-only key storage (`Malibu API key`) and the idempotent Pi
+  `~/.pi/agent/models.json` merge (backup, other providers preserved,
+  `apiKey` interpolating `$MALIBU_API_KEY`). `crates/native-code-gpui/src/malibu_ui.rs`
+  renders the shared card in onboarding (first item of the free/provider
+  section) and Settings → Providers, runs sign-in polling, catalog refresh and
+  optional pinned Pi install on workers with generation guards, and persists
+  non-secret metadata in `<data>/malibu.json`. `provider::launch_command`
+  injects `MALIBU_API_KEY` from the Vault into Pi/omp child processes via
+  `malibu::apply_harness_env`; no secret reaches argv or plaintext config.
+  Pinned Pi downloads remain Windows x64 only in `runtime-lock.json`; other
+  platforms show the manual install hint.
 - **Estados vacíos accionables** (`primitives.rs` con `EmptyState` y
   `action_button`, más `shell/sidebar_list.rs`, `bots/mod.rs`,
   `artifacts/viewer.rs`, `email/ui.rs`, `marketplace/mod.rs`, `search.rs`,

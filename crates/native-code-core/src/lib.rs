@@ -42,6 +42,7 @@ pub mod image;
 pub mod image_bridge;
 pub mod inbox;
 pub mod interact;
+pub mod malibu;
 pub mod mobile;
 pub mod needs_you;
 pub mod notes;
