@@ -376,8 +376,11 @@ Not done / not verified:
   was not changed.
 - P2-5: the codebase already stores per-session subscriptions in
   `Shell::session_observations` and removes the entry when a session is
-  forgotten (`shell::bots`, `remote_sessions`, `session_groups`). No new leak
-  fix was needed; a dedicated 200-open/close assertion was not added.
+  forgotten (`shell::bots`, `remote_sessions`, `session_groups`). New test
+  `shell::classic_surface_tests::session_subscriptions_return_to_zero_after_open_close_cycles`
+  opens, closes and forgets one session 200 times and asserts the closed
+  session keeps no subscriptions and the total does not grow above the
+  post-close baseline.
 - P2-6: workspace state saving already goes through the 250 ms background
   debounce and `on_app_quit`; no change was needed here.
 - Verification: `cargo check --locked --manifest-path

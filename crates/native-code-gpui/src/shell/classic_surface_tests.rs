@@ -102,6 +102,80 @@ fn setup(cx: &mut TestAppContext, classic: bool, boxy: bool) -> (WindowHandle<Sh
 }
 
 #[gpui::test]
+fn session_subscriptions_return_to_zero_after_open_close_cycles(cx: &mut TestAppContext) {
+    let (window, session) = setup(cx, false, false);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |shell, _, cx| {
+            let tab = shell.workspace.tab_of(session);
+            shell.workspace.close(session);
+            if let Some(tab) = tab {
+                shell
+                    .workspace
+                    .title_order
+                    .retain(|entry| *entry != TitleTab::Session(tab));
+            }
+            shell.forget_session(session, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let baseline = window
+        .update(visual, |shell, _, _| {
+            (
+                shell.session_observations.len(),
+                shell
+                    .session_observations
+                    .values()
+                    .map(Vec::len)
+                    .sum::<usize>(),
+            )
+        })
+        .unwrap();
+    for _ in 0..200 {
+        window
+            .update(visual, |shell, window, cx| {
+                shell.open(session, window, cx);
+                let tab = shell.workspace.tab_of(session);
+                shell.workspace.close(session);
+                if let Some(tab) = tab {
+                    shell
+                        .workspace
+                        .title_order
+                        .retain(|entry| *entry != TitleTab::Session(tab));
+                }
+                shell.forget_session(session, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+    }
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(
+                !shell.session_observations.contains_key(&session),
+                "the closed session keeps no subscriptions"
+            );
+            assert!(
+                !shell.sessions.contains_key(&session),
+                "closed sessions stay forgotten"
+            );
+            let after = (
+                shell.session_observations.len(),
+                shell
+                    .session_observations
+                    .values()
+                    .map(Vec::len)
+                    .sum::<usize>(),
+            );
+            assert!(
+                after.1 <= baseline.1,
+                "subscriptions grew from {baseline:?} to {after:?} over 200 cycles"
+            );
+            let _ = cx;
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn opening_an_automation_from_a_bot_card_selects_it_in_the_automations_view(
     cx: &mut TestAppContext,
 ) {
