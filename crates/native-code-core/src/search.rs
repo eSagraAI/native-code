@@ -140,12 +140,18 @@ fn pretty_path(path: &str) -> String {
 }
 /// Port of shared/lib/fuzzy.ts. Positions are native UTF-8 byte ranges.
 pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
+    let mut ranges = Vec::new();
+    let score = fuzzy_inner(query, text, Some(&mut ranges))?;
+    Some((score, ranges))
+}
+/// Shared scoring loop: collects highlight byte ranges only when `ranges` is
+/// `Some`, so ranking thousands of file names does not allocate per candidate.
+fn fuzzy_inner(query: &str, text: &str, mut ranges: Option<&mut Vec<Range<usize>>>) -> Option<i64> {
     let chars: Vec<_> = text
         .char_indices()
         .flat_map(|(at, ch)| ch.to_lowercase().map(move |lower| (at, ch, lower)))
         .collect();
     let mut score = 0;
-    let mut ranges = Vec::new();
     for token in query.split_whitespace() {
         let needle: Vec<_> = token.chars().flat_map(char::to_lowercase).collect();
         let mut qi = 0;
@@ -165,7 +171,9 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
             } else if ch.is_ascii_uppercase() && !chars[ix - 1].1.is_ascii_uppercase() {
                 score += 10;
             }
-            ranges.push(at..at + ch.len_utf8());
+            if let Some(ranges) = ranges.as_deref_mut() {
+                ranges.push(at..at + ch.len_utf8());
+            }
             qi += 1;
         }
         if qi != needle.len() {
@@ -173,9 +181,11 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<Range<usize>>)> {
         }
         score -= chars.len() as i64 - needle.len() as i64;
     }
-    ranges.sort_by_key(|r| r.start);
-    ranges.dedup();
-    Some((score, ranges))
+    if let Some(ranges) = ranges {
+        ranges.sort_by_key(|r| r.start);
+        ranges.dedup();
+    }
+    Some(score)
 }
 pub fn titles(rows: &[Session], query: &str) -> Vec<Hit> {
     if query.trim().is_empty() {
@@ -224,38 +234,7 @@ pub fn projects(paths: &[String], query: &str) -> Vec<Hit> {
 /// Like [`fuzzy`], without collecting highlight ranges or allocating for them:
 /// the scoring loop used to rank thousands of file names before keeping 40.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
-    let chars: Vec<_> = text
-        .char_indices()
-        .flat_map(|(_, ch)| ch.to_lowercase().map(move |lower| (ch, lower)))
-        .collect();
-    let mut score = 0;
-    for token in query.split_whitespace() {
-        let needle: Vec<_> = token.chars().flat_map(char::to_lowercase).collect();
-        let mut qi = 0;
-        let mut consecutive = 0;
-        for (ix, &(ch, lower)) in chars.iter().enumerate() {
-            if qi == needle.len() {
-                break;
-            }
-            if lower != needle[qi] {
-                consecutive = 0;
-                continue;
-            }
-            consecutive += 1;
-            score += 1 + consecutive * 4;
-            if ix == 0 || "/\\-_. ".contains(chars[ix - 1].0) {
-                score += 14;
-            } else if ch.is_ascii_uppercase() && !chars[ix - 1].0.is_ascii_uppercase() {
-                score += 10;
-            }
-            qi += 1;
-        }
-        if qi != needle.len() {
-            return None;
-        }
-        score -= chars.len() as i64 - needle.len() as i64;
-    }
-    Some(score)
+    fuzzy_inner(query, text, None)
 }
 
 pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<Hit> {
