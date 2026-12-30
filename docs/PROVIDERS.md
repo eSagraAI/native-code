@@ -218,7 +218,11 @@ CLI configuration or API key copy-paste.
 - **Device sign-in (RFC 8628).** **Connect with browser** calls
   `POST https://api.malibu.tech/v1/auth/device/start` with
   `client_name: "native-code"`, displays the returned `user_code` and opens
-  `verification_uri_complete` (on `https://malibu.tech/console/connect`).
+  `verification_uri_complete` (on `https://malibu.tech/console/connect`) with
+  the Native Code referral parameter `ref=nativecode` appended
+  (`?code=…&ref=nativecode`; existing query parameters and any fragment are
+  preserved, and an existing `ref` is replaced). The **Malibu Console ↗**
+  upgrade link uses `https://malibu.tech/console/keys/?ref=nativecode`.
   A background worker polls `POST /v1/auth/device/poll` using the server's
   `interval` (clamped 2–30 s, with `slow_down` backoff), stops on cancel or
   code expiry (`expires_in`, default 600 s) and retries transient network,
@@ -243,9 +247,10 @@ CLI configuration or API key copy-paste.
   Pro & Up, alongside the legacy 1M tokens/day community-pool quota).
   - Default selection is tier-aware from the winning poll's optional
     `account_status` (`funded`, `plan_tier`, `unlimited_active`): new verified
-    signups and unknown tiers prefer `glm-5.3-flash-free`; Entry Paid and
-    higher prefer `deepseek-v4.1-flash-1214-free` when it is available and
-    unlocked. If routes rotate, the first unlocked free route (largest context
+    signups and unknown tiers prefer `gpt-6-luna-free` (the active free route,
+    25 requests/day for verified accounts; `glm-5.3-flash-free` was retired);
+    Entry Paid and higher prefer `deepseek-v4.1-flash-1214-free` when it is
+    available and unlocked. If routes rotate, the first unlocked free route (largest context
     first) is chosen; with no free routes, a paid coding model is used as the
     fallback. Choosing a free model in the card sets `default_provider = pi`
     and `default_models["pi"] = malibu/<model-id>`.

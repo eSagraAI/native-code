@@ -23,6 +23,7 @@ pub const ID: &str = "malibu";
 pub const BASE_URL: &str = "https://api.malibu.tech/v1";
 pub const CONNECT_URL: &str = "https://malibu.tech/console/connect";
 pub const CONSOLE_URL: &str = "https://malibu.tech/console/keys/";
+pub const REFERRAL_REF: &str = "nativecode";
 pub const PI_DOCS_URL: &str = "https://pi.dev/";
 pub const CLIENT_NAME: &str = "native-code";
 pub const ENV_VAR: &str = "MALIBU_API_KEY";
@@ -31,7 +32,7 @@ pub const VAULT_TAG: &str = "malibu";
 pub const STATE_FILE: &str = "malibu.json";
 pub const STATE_VERSION: u32 = 1;
 pub const HARNESS_PROVIDER: &str = "malibu";
-pub const PREFERRED_FREE_MODEL: &str = "glm-5.3-flash-free";
+pub const PREFERRED_FREE_MODEL: &str = "gpt-6-luna-free";
 pub const PAID_FREE_MODEL: &str = "deepseek-v4.1-flash-1214-free";
 pub const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
@@ -198,7 +199,6 @@ fn preferred_free_rank(id: &str) -> u8 {
         PREFERRED_FREE_MODEL => 0,
         PAID_FREE_MODEL => 1,
         "deepseek-v4.1-flash-1214-uncensored-free" => 2,
-        "gpt-6-luna-free" => 3,
         _ => 4,
     }
 }
@@ -249,7 +249,7 @@ impl Catalog {
         self.find(id)
             .is_some_and(|model| Self::is_free_usable(model, account))
     }
-    /// Tier-aware free default: new signups get `glm-5.3-flash-free`; paid
+    /// Tier-aware free default: new signups get `gpt-6-luna-free`; paid
     /// tiers get `deepseek-v4.1-flash-1214-free` when it is available.
     pub fn default_free(&self, account: Option<&AccountStatus>) -> Option<String> {
         let tier = account.map(AccountStatus::tier).unwrap_or(Tier::TestDrive);
@@ -417,6 +417,47 @@ fn error_code<'a>(value: &'a Value) -> Option<&'a str> {
         .or_else(|| value.get("code").and_then(Value::as_str))
 }
 
+/// Adds the Native Code referral parameter (`ref=nativecode`) to `url` without
+/// dropping existing query parameters or any fragment. An existing `ref`
+/// parameter is replaced so the result is idempotent.
+pub fn referral_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (head, fragment) = match trimmed.split_once('#') {
+        Some((head, fragment)) => (head, Some(fragment)),
+        None => (trimmed, None),
+    };
+    let (base, query) = match head.split_once('?') {
+        Some((base, query)) => (base, query),
+        None => (head, ""),
+    };
+    let mut params: Vec<&str> = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+        if key != "ref" {
+            params.push(pair);
+        }
+    }
+    let referral = format!("ref={REFERRAL_REF}");
+    params.push(referral.as_str());
+    let mut out = String::with_capacity(trimmed.len() + 20);
+    out.push_str(base);
+    out.push('?');
+    out.push_str(&params.join("&"));
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+/// Malibu Console URL for upgrade and billing CTAs, attributed to Native Code.
+pub fn console_url() -> String {
+    referral_url(CONSOLE_URL)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceAuth {
     pub user_code: String,
@@ -427,14 +468,15 @@ pub struct DeviceAuth {
 }
 
 impl DeviceAuth {
-    /// Browser URL opened after starting sign-in; carries the code and optional
-    /// referral/intent query parameters.
-    pub fn open_url(&self) -> &str {
-        if self.verification_uri_complete.trim().is_empty() {
+    /// Browser URL opened after starting sign-in; keeps the server's code and
+    /// query parameters and adds the Native Code referral parameter.
+    pub fn open_url(&self) -> String {
+        let base = if self.verification_uri_complete.trim().is_empty() {
             &self.verification_uri
         } else {
             &self.verification_uri_complete
-        }
+        };
+        referral_url(base)
     }
 }
 
@@ -1641,14 +1683,6 @@ mod tests {
             "object": "list",
             "data": [
                 {
-                    "id": "glm-5.3-flash-free",
-                    "object": "model",
-                    "modality": "chat",
-                    "capabilities": {"tools": true, "reasoning": true, "vision": false, "context_length": 131072, "max_output_tokens": 16384},
-                    "max_context_tokens": 131072,
-                    "free_access": {"min_tier": "test_drive", "requires": "verified_account", "paid_alternative": "glm-5.3-flash"}
-                },
-                {
                     "id": "deepseek-v4.1-flash-1214-free",
                     "object": "model",
                     "modality": "chat",
@@ -1668,7 +1702,8 @@ mod tests {
                     "object": "model",
                     "modality": "chat",
                     "capabilities": {"tools": true, "reasoning": true, "vision": false, "context_length": 131072, "max_output_tokens": 32768},
-                    "free_access": {"min_tier": "pro_plus", "requires": "pro_max_or_unlimited_subscription", "paid_alternative": "gpt-6-luna"}
+                    "max_context_tokens": 131072,
+                    "free_access": {"min_tier": "test_drive", "requires": "verified_account", "paid_alternative": "gpt-6-luna"}
                 },
                 {
                     "id": "deepseek-v4.1-flash-1214",
@@ -1736,6 +1771,7 @@ mod tests {
             events.first(),
             Some(DeviceEvent::Auth(auth)) if auth.user_code == "BCDF-GHJK"
                 && auth.open_url().contains("code=BCDF-GHJK")
+                && auth.open_url().ends_with("&ref=nativecode")
         ));
         let status = account_status.unwrap();
         assert_eq!(status.tier(), Tier::TestDrive);
@@ -1871,26 +1907,25 @@ mod tests {
     #[test]
     fn catalog_parses_free_access_and_selects_tier_defaults() {
         let catalog = catalog_fixture();
-        assert_eq!(catalog.models.len(), 6, "image models are skipped");
+        assert_eq!(catalog.models.len(), 5, "image models are skipped");
         let free = catalog.free_models();
         let ids: Vec<&str> = free.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
-                "glm-5.3-flash-free",
+                "gpt-6-luna-free",
                 "deepseek-v4.1-flash-1214-free",
-                "deepseek-v4.1-flash-1214-uncensored-free",
-                "gpt-6-luna-free"
+                "deepseek-v4.1-flash-1214-uncensored-free"
             ]
         );
-        let glm = catalog.find("glm-5.3-flash-free").unwrap();
-        let glm_free = glm.free.as_ref().unwrap();
-        assert_eq!(glm_free.min_tier, "test_drive");
-        assert_eq!(glm_free.requires, "verified_account");
-        assert_eq!(glm_free.paid_alternative.as_deref(), Some("glm-5.3-flash"));
-        assert_eq!(glm.context_window, Some(131_072));
-        assert_eq!(glm.max_output_tokens, Some(16_384));
-        assert!(glm.tools && glm.reasoning && !glm.vision);
+        let luna = catalog.find("gpt-6-luna-free").unwrap();
+        let luna_free = luna.free.as_ref().unwrap();
+        assert_eq!(luna_free.min_tier, "test_drive");
+        assert_eq!(luna_free.requires, "verified_account");
+        assert_eq!(luna_free.paid_alternative.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(luna.context_window, Some(131_072));
+        assert_eq!(luna.max_output_tokens, Some(32_768));
+        assert!(luna.tools && luna.reasoning && !luna.vision);
 
         let deepseek = catalog.find("deepseek-v4.1-flash-1214-free").unwrap();
         let deepseek_free = deepseek.free.as_ref().unwrap();
@@ -1899,7 +1934,7 @@ mod tests {
         assert!(!deepseek_free.is_available(Tier::TestDrive));
         assert!(deepseek_free.unlock_hint().contains("$5+"));
         let pro = catalog
-            .find("gpt-6-luna-free")
+            .find("deepseek-v4.1-flash-1214-uncensored-free")
             .unwrap()
             .free
             .as_ref()
@@ -1908,16 +1943,16 @@ mod tests {
         assert!(pro.unlock_hint().contains("Pro, Max or Unlimited"));
         assert!(!pro.is_available(Tier::EntryPaid));
 
-        // New verified signup / unknown tier → glm free.
+        // New verified signup / unknown tier → active gpt-6-luna-free route.
         assert_eq!(
             catalog.default_free(None).as_deref(),
-            Some("glm-5.3-flash-free")
+            Some("gpt-6-luna-free")
         );
         assert_eq!(
             catalog
                 .default_free(Some(&AccountStatus::default()))
                 .as_deref(),
-            Some("glm-5.3-flash-free")
+            Some("gpt-6-luna-free")
         );
         // Entry Paid and Pro & Up → deepseek free when available.
         let entry = AccountStatus {
@@ -1961,9 +1996,13 @@ mod tests {
         );
 
         // Availability and usability reflect the account tier.
-        assert!(catalog.is_usable("glm-5.3-flash-free", Some(&AccountStatus::default())));
+        assert!(catalog.is_usable("gpt-6-luna-free", Some(&AccountStatus::default())));
         assert!(!catalog.is_usable(
             "deepseek-v4.1-flash-1214-free",
+            Some(&AccountStatus::default())
+        ));
+        assert!(!catalog.is_usable(
+            "deepseek-v4.1-flash-1214-uncensored-free",
             Some(&AccountStatus::default())
         ));
         assert!(catalog.is_usable("deepseek-v4.1-flash-1214-free", Some(&entry)));
@@ -1978,10 +2017,9 @@ mod tests {
         assert_eq!(
             harness,
             vec![
-                "glm-5.3-flash-free",
+                "gpt-6-luna-free",
                 "deepseek-v4.1-flash-1214-free",
                 "deepseek-v4.1-flash-1214-uncensored-free",
-                "gpt-6-luna-free",
                 "deepseek-v4.1-flash-1214",
                 "glm-5.3-flash-uncensored"
             ]
@@ -1993,10 +2031,31 @@ mod tests {
         // Only a pro_plus free route exists: a Test Drive account still gets a
         // visible default (the UI marks it locked).
         let body = json!({"data": [{
-            "id": "gpt-6-luna-free",
+            "id": "deepseek-v4.1-flash-1214-uncensored-free",
             "capabilities": {"tools": true, "context_length": 131072},
             "free_access": {"min_tier": "pro_plus", "requires": "pro_max_or_unlimited_subscription"}
         }]});
+        let catalog = parse_catalog(body.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            catalog
+                .default_free(Some(&AccountStatus::default()))
+                .as_deref(),
+            Some("deepseek-v4.1-flash-1214-uncensored-free")
+        );
+        // A retired route and the active one both advertised at test_drive:
+        // the preferred offline fallback is gpt-6-luna-free regardless of order.
+        let body = json!({"data": [
+            {
+                "id": "glm-5.3-flash-free",
+                "capabilities": {"tools": true},
+                "free_access": {"min_tier": "test_drive", "requires": "verified_account"}
+            },
+            {
+                "id": "gpt-6-luna-free",
+                "capabilities": {"tools": true},
+                "free_access": {"min_tier": "test_drive", "requires": "verified_account"}
+            }
+        ]});
         let catalog = parse_catalog(body.to_string().as_bytes()).unwrap();
         assert_eq!(
             catalog
@@ -2014,7 +2073,7 @@ mod tests {
             catalog.default_model(None).as_deref(),
             Some("deepseek-v4.1-flash-1214")
         );
-        // Missing glm free but Entry Paid → deepseek free.
+        // Missing preferred free but Entry Paid → deepseek free.
         let body = json!({"data": [{
             "id": "deepseek-v4.1-flash-1214-free",
             "capabilities": {"tools": true},
@@ -2032,6 +2091,42 @@ mod tests {
     }
 
     #[test]
+    fn referral_url_keeps_query_and_fragment_and_is_idempotent() {
+        assert_eq!(
+            referral_url(&format!("{CONNECT_URL}?code=BCDF-GHJK")),
+            format!("{CONNECT_URL}?code=BCDF-GHJK&ref=nativecode")
+        );
+        assert_eq!(
+            referral_url(CONNECT_URL),
+            format!("{CONNECT_URL}?ref=nativecode")
+        );
+        assert_eq!(
+            referral_url("https://malibu.tech/console/keys/?ref=other&tab=usage"),
+            "https://malibu.tech/console/keys/?tab=usage&ref=nativecode"
+        );
+        assert_eq!(
+            referral_url("https://malibu.tech/console/connect?code=1#approve"),
+            "https://malibu.tech/console/connect?code=1&ref=nativecode#approve"
+        );
+        let once = referral_url(CONNECT_URL);
+        assert_eq!(referral_url(&once), once, "idempotent");
+        assert_eq!(referral_url("   "), "");
+        assert_eq!(console_url(), format!("{CONSOLE_URL}?ref=nativecode"));
+    }
+
+    #[test]
+    fn device_open_url_falls_back_to_verification_uri_with_referral() {
+        let auth = DeviceAuth {
+            user_code: "BCDF-GHJK".into(),
+            verification_uri: CONNECT_URL.into(),
+            verification_uri_complete: String::new(),
+            expires_in: 600,
+            interval: 5,
+        };
+        assert_eq!(auth.open_url(), format!("{CONNECT_URL}?ref=nativecode"));
+    }
+
+    #[test]
     fn fetch_catalog_sends_bearer_and_reports_errors_without_key() {
         let mock = Mock::start(|_index, method, path, _body| {
             assert_eq!(method, "GET");
@@ -2039,7 +2134,7 @@ mod tests {
             (
                 200,
                 json!({"data": [{
-                    "id": "glm-5.3-flash-free",
+                    "id": "gpt-6-luna-free",
                     "capabilities": {"tools": true, "context_length": 131072},
                     "free_access": {"min_tier": "test_drive", "requires": "verified_account"}
                 }]})
@@ -2120,19 +2215,18 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "glm-5.3-flash-free",
+                "gpt-6-luna-free",
                 "deepseek-v4.1-flash-1214-free",
                 "deepseek-v4.1-flash-1214-uncensored-free",
-                "gpt-6-luna-free",
                 "deepseek-v4.1-flash-1214",
                 "glm-5.3-flash-uncensored"
             ]
         );
-        let glm = &models[0];
-        assert_eq!(glm["contextWindow"], 131_072);
-        assert_eq!(glm["maxTokens"], 16_384);
-        assert_eq!(glm["cost"]["input"], 0.0);
-        assert_eq!(glm["input"], json!(["text"]));
+        let luna = &models[0];
+        assert_eq!(luna["contextWindow"], 131_072);
+        assert_eq!(luna["maxTokens"], 32_768);
+        assert_eq!(luna["cost"]["input"], 0.0);
+        assert_eq!(luna["input"], json!(["text"]));
         let deepseek = &models[1];
         assert_eq!(deepseek["input"], json!(["text", "image"]));
 
@@ -2186,7 +2280,7 @@ mod tests {
             .collect();
         assert!(ids.contains(&"my-custom-model"));
         assert!(!ids.contains(&"retired-model-free"));
-        assert!(ids.contains(&"glm-5.3-flash-free"));
+        assert!(ids.contains(&"gpt-6-luna-free"));
         // A second write is a no-op and never overwrites the original backup.
         let again = write_pi_config(&path, &catalog).unwrap();
         assert!(!again.changed);
@@ -2222,7 +2316,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = ConnectionState {
             vault_entry_id: Some("ent_fixture".into()),
-            selected_model: Some("glm-5.3-flash-free".into()),
+            selected_model: Some("gpt-6-luna-free".into()),
             account_status: Some(AccountStatus {
                 funded: true,
                 plan_tier: "builder".into(),
@@ -2238,9 +2332,9 @@ mod tests {
         assert!(!raw.contains("mp_"));
         let loaded = load_state(dir.path()).unwrap();
         assert_eq!(loaded.vault_entry_id.as_deref(), Some("ent_fixture"));
-        assert_eq!(loaded.selected_model.as_deref(), Some("glm-5.3-flash-free"));
+        assert_eq!(loaded.selected_model.as_deref(), Some("gpt-6-luna-free"));
         assert_eq!(loaded.account_status.unwrap().tier(), Tier::EntryPaid);
-        assert_eq!(loaded.catalog.unwrap().free_models().len(), 4);
+        assert_eq!(loaded.catalog.unwrap().free_models().len(), 3);
         assert!(loaded.pi_config_initialized);
         assert!(loaded.updated_ms > 0);
         std::fs::write(state_path(dir.path()), "{bad").unwrap();

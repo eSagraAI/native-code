@@ -1914,7 +1914,7 @@ mod engine_form_tests {
                     true,
                     Some(test_account(Tier::TestDrive)),
                     Some(test_catalog()),
-                    Some("glm-5.3-flash-free".into()),
+                    Some("gpt-6-luna-free".into()),
                 );
                 cx.notify();
             })
@@ -1933,7 +1933,7 @@ mod engine_form_tests {
         assert!(visual.debug_bounds("malibu-card").is_some());
         assert!(
             visual
-                .debug_bounds("malibu-model-glm-5.3-flash-free")
+                .debug_bounds("malibu-model-gpt-6-luna-free")
                 .is_some()
         );
         assert!(
@@ -1961,17 +1961,15 @@ mod engine_form_tests {
             .unwrap();
 
         // Picking the free default updates the default provider/model.
-        let glm = visual
-            .debug_bounds("malibu-model-glm-5.3-flash-free")
-            .unwrap();
-        visual.simulate_click(glm.center(), Default::default());
+        let luna = visual.debug_bounds("malibu-model-gpt-6-luna-free").unwrap();
+        visual.simulate_click(luna.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |view, _, _| {
                 assert_eq!(view.prefs.default_provider.as_deref(), Some("pi"));
                 assert_eq!(
                     view.prefs.default_models.get("pi").map(String::as_str),
-                    Some("malibu/glm-5.3-flash-free")
+                    Some("malibu/gpt-6-luna-free")
                 );
             })
             .unwrap();
@@ -1979,7 +1977,7 @@ mod engine_form_tests {
             changes.borrow().iter().any(|prefs| {
                 prefs.default_provider.as_deref() == Some("pi")
                     && prefs.default_models.get("pi").map(String::as_str)
-                        == Some("malibu/glm-5.3-flash-free")
+                        == Some("malibu/gpt-6-luna-free")
             }),
             "Settings must persist the new default through SettingsEvent::Changed"
         );
