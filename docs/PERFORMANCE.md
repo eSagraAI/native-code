@@ -57,6 +57,10 @@ esta rama.
   conversación para el chequeo de cuenta y el recibo de turno; el bloque de
   contexto del guardado usa un solo candado. Paridad nativa/compartida/remota
   probada, incluso con `blocks_json` ilegible.
+- P1-4 parcial: `Conversation::new` registra la suscripción de cambios de
+  planes/tareas en segundo plano (sin candado en el hilo de interfaz) y
+  `Conversation::load` lee ajustes, historial, contexto, follow-ups, cursor de
+  historial, capacidad de sandbox, backdrop y chat meta bajo un solo candado.
 - `projects_threads.rs` toma el candado una vez por hilo al pedir extractos y
   lee extractos cacheados por `updated_at` desde el sidecar en una sola pasada;
   los hilos sin extracto o con `updated_at` nuevo se cargan y guardan su

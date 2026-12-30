@@ -109,7 +109,7 @@ calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
 | GPUI: `runtime::stream_coalesce_tests` | OK — 2 pasan |
 | GPUI: `transcript::` | 220 pasan, 1 falla: `a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, fallo preexistente en `dev` ya documentado arriba |
 | GPUI: `transcript::user_links::tests::hover_card_caches_stay_bounded_after_a_thousand_links` | OK — 1 pasa |
-| `cargo fmt --all -- --check` y `cargo check --locked --all-targets --profile native-dev` tras el último cambio de código (`shell.rs`) | OK |
+| `cargo fmt --all -- --check` y `cargo check --locked --all-targets --profile native-dev` tras el último cambio de código (`conversation.rs`) | OK |
 
 **No ejecutado / pendiente.** No se compiló para Linux ni macOS en esta rama
 (solo Windows; los cambios nuevos de plataforma están bajo `cfg(windows)` y
@@ -121,7 +121,11 @@ El resto de partidas de la lista de la auditoría (P0-1 pasos 3-5, P0-3 pasos
 en `docs/PERFORMANCE.md`. P2-6 tiene debounce de 250 ms sin medir el
 redimensionado de 5 s con el candado ocupado; P1-1 tiene extractos cacheados
 pero no se midió el tiempo de 120 hilos; P0-3 paso 2 tiene caché de bloques
-pero aún codifica y escribe el blob completo dentro del candado.
+pero aún codifica y escribe el blob completo dentro del candado. P1-4 queda
+parcial: suscripción de plan y carga de conversación salen del hilo de interfaz,
+pero `active_capabilities`, `budget_block_for_send` y el resto de accesos
+siguen pendientes; no se ejecutó el test de «candado retenido 2 s» para abrir,
+cambiar y enviar.
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 
