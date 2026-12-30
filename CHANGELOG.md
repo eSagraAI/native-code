@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-30
+
 ### Added
 
 - **On-device speech-to-text dictation (TinyASR).** A microphone button in the
