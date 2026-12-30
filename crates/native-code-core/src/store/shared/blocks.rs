@@ -563,11 +563,17 @@ fn project_block_firsts(block: &Value) -> Result<Vec<bool>, String> {
 /// Apply a row delta to owned source blocks. Untouched history before the
 /// delta is counted without projecting its text or tool outputs, and the
 /// affected tail is projected once and moved without cloning.
-pub(crate) fn merge(
+pub(crate) fn merge(blocks: Vec<Value>, start: usize, delta: &[Row]) -> Result<Vec<Value>, String> {
+    merge_tracked(blocks, start, delta).map(|(blocks, _)| blocks)
+}
+
+/// Like `merge`, and returns the first block index whose value changed or was
+/// appended (`blocks.len()` when nothing changed). Row storage uses it to
+/// rewrite only that suffix.
+pub(crate) fn merge_tracked(
     mut blocks: Vec<Value>,
     start: usize,
     delta: &[Row],
-) -> Result<Vec<Value>, String> {
 ) -> Result<(Vec<Value>, usize), String> {
     let mut first_change = blocks.len();
     let mut spans = Vec::with_capacity(blocks.len());

@@ -92,6 +92,23 @@ fn prepared_blob_write_rejects_stale_tickets_and_external_edits() {
     transcript.begin("user");
     transcript.append("first");
     writer.write_rows(id, 0, &transcript.rows).unwrap();
+    // Keep one legacy blob session to exercise the prepared-write path.
+    let blocks = writer.shared_blocks(id).unwrap();
+    let original = writer.persisted_session_id(id).unwrap();
+    writer
+        .conn
+        .execute(
+            "DELETE FROM bot_transcripts WHERE session_id=?1",
+            [&original],
+        )
+        .unwrap();
+    writer
+        .conn
+        .execute(
+            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+            params![original, encode(&blocks).unwrap()],
+        )
+        .unwrap();
     let _ = writer.load(id).unwrap();
     let reader = writer.open_reader().unwrap();
     let start = transcript.rows.len();
@@ -319,7 +336,10 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
         let original = store.persisted_session_id(id).unwrap();
         store
             .conn
-            .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
+            .execute(
+                "INSERT OR REPLACE INTO bot_transcripts(session_id,window) VALUES(?1,1)",
+                [&original],
+            )
             .unwrap();
         store.shared_store_blocks(id, &blocks, &[]).unwrap();
         let mut loaded = store.load(id).unwrap();
@@ -359,7 +379,10 @@ fn indexed_bot(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
     let original = store.persisted_session_id(id).unwrap();
     store
         .conn
-        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
+        .execute(
+            "INSERT OR REPLACE INTO bot_transcripts(session_id,window) VALUES(?1,1)",
+            [&original],
+        )
         .unwrap();
     store.shared_store_blocks(id, &blocks, &[]).unwrap();
     // As a newly opened store would: no window or revision chosen yet.
@@ -622,10 +645,18 @@ fn original_desktop_schema_opens_preserving_history_and_ensuring_artifacts() {
         )
         .unwrap();
     assert_eq!(title, "Old title");
-    assert_eq!(
-        blocks,
-        "[{\"id\":\"u\",\"role\":\"user\",\"text\":\"Old history\"}]"
-    );
+    assert_eq!(blocks, "[]");
+    let stored: String = conn
+        .query_row(
+            "SELECT block_json FROM bot_blocks WHERE session_id='old-string-id'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stored.contains("Old history"), "{stored}");
+    assert!(path
+        .with_file_name("native-code.db.pre-row-blocks.bak")
+        .exists());
     let artifacts_tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('artifacts','artifact_versions')",
@@ -647,7 +678,10 @@ fn indexed_bot_history_stays_in_its_desktop_tables_with_block_ids_intact() {
         .unwrap();
     store
         .conn
-        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&source])
+        .execute(
+            "INSERT OR REPLACE INTO bot_transcripts(session_id,window) VALUES(?1,1)",
+            [&source],
+        )
         .unwrap();
     let blocks = vec![
         json!({"id":"bot-prompt","role":"user","text":"Bot history","future":"keep"}),
@@ -1361,7 +1395,10 @@ fn indexed_bot_turn_receipts_restore_and_save_in_the_original_block_table() {
         .unwrap();
     store
         .conn
-        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
+        .execute(
+            "INSERT OR REPLACE INTO bot_transcripts(session_id,window) VALUES(?1,1)",
+            [&original],
+        )
         .unwrap();
     let source = vec![
         json!({"id":"bot-prompt","role":"user","text":"Saved Bot","startedAt":100,"durationMs":7000,

@@ -251,6 +251,166 @@ fn started_caller<'a>(id: &'a str, ids: &HashSet<String>) -> Option<&'a str> {
 pub(super) fn encode<T: serde::Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
 }
+/// What a block contributes to the row-store full-text search column.
+pub(super) fn block_search_text(block: &Value) -> String {
+    [
+        block["text"].as_str(),
+        block["tool"]["title"].as_str(),
+        block["tool"]["detail"].as_str(),
+        block["image"]["name"].as_str(),
+        block["image"]["alt"].as_str(),
+        block["tool"]["preview"]["path"].as_str(),
+        block["tool"]["preview"]["query"].as_str(),
+        block["tool"]["preview"]["output"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n")
+    .to_lowercase()
+}
+/// Cheap change detector for a stored block row: 64-bit FNV-1a over the
+/// encoded JSON. Revision guards only need equality, not cryptographic strength.
+pub(super) fn block_content_hash(raw: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+const ROW_BLOCKS_MIGRATION: &str = "row-blocks-v1";
+fn ensure_row_tables(conn: &Connection) -> Result<(), String> {
+    sql(conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bot_transcripts (
+           session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+           window INTEGER NOT NULL DEFAULT 1,
+           revision INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS bot_turns (
+           session_id TEXT NOT NULL REFERENCES bot_transcripts(session_id) ON DELETE CASCADE,
+           seq INTEGER NOT NULL,
+           PRIMARY KEY (session_id, seq)
+         );
+         CREATE TABLE IF NOT EXISTS bot_blocks (
+           session_id TEXT NOT NULL REFERENCES bot_transcripts(session_id) ON DELETE CASCADE,
+           seq INTEGER NOT NULL,
+           block_id TEXT NOT NULL,
+           block_json TEXT NOT NULL,
+           search_text TEXT NOT NULL DEFAULT '',
+           is_user INTEGER NOT NULL DEFAULT 0,
+           is_draft INTEGER NOT NULL DEFAULT 0,
+           content_hash TEXT NOT NULL DEFAULT '',
+           PRIMARY KEY (session_id, seq),
+           UNIQUE (session_id, block_id)
+         );
+         CREATE INDEX IF NOT EXISTS bot_blocks_user ON bot_blocks(session_id, is_user, is_draft);",
+    ))?;
+    if !table_has_column(conn, "bot_transcripts", "window")? {
+        sql(conn.execute_batch(
+            "ALTER TABLE bot_transcripts ADD COLUMN window INTEGER NOT NULL DEFAULT 1;",
+        ))?;
+    }
+    if !table_has_column(conn, "bot_blocks", "content_hash")? {
+        sql(conn.execute_batch(
+            "ALTER TABLE bot_blocks ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';",
+        ))?;
+    }
+    if !table_has_column(conn, "bot_transcripts", "revision")? {
+        sql(conn.execute_batch(
+            "ALTER TABLE bot_transcripts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
+        ))?;
+    }
+    sql(conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS bot_blocks_meta ON bot_blocks(session_id, seq, block_id, content_hash);
+         CREATE TRIGGER IF NOT EXISTS bot_blocks_rev_insert AFTER INSERT ON bot_blocks
+         BEGIN UPDATE bot_transcripts SET revision=revision+1 WHERE session_id=NEW.session_id; END;
+         CREATE TRIGGER IF NOT EXISTS bot_blocks_rev_update AFTER UPDATE OF block_json ON bot_blocks
+         BEGIN UPDATE bot_transcripts SET revision=revision+1 WHERE session_id=NEW.session_id; END;
+         CREATE TRIGGER IF NOT EXISTS bot_blocks_rev_delete AFTER DELETE ON bot_blocks
+         BEGIN UPDATE bot_transcripts SET revision=revision+1 WHERE session_id=OLD.session_id; END;",
+    ))?;
+    Ok(())
+}
+/// Copies each blob session into row storage once, after a consistent backup.
+/// Re-running it skips rows that already have a `bot_transcripts` marker, so an
+/// interrupted or repeated open converges to the same state.
+fn migrate_sessions_to_row_blocks(conn: &Connection, path: &Path) -> Result<(), String> {
+    ensure_row_tables(conn)?;
+    let pending: Vec<(String, String)> = {
+        let mut query = sql(conn.prepare(
+            "SELECT s.id,s.blocks_json FROM sessions s
+             WHERE NOT EXISTS (SELECT 1 FROM bot_transcripts t WHERE t.session_id=s.id)",
+        ))?;
+        let rows = sql(query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }))?;
+        sql(rows.collect())?
+    };
+    if pending.is_empty() {
+        if !migration_applied(conn, ROW_BLOCKS_MIGRATION)? {
+            record_migration(conn, ROW_BLOCKS_MIGRATION)?;
+        }
+        return Ok(());
+    }
+    if path != Path::new(":memory:") && path.exists() {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".pre-row-blocks.bak");
+        let backup = PathBuf::from(backup);
+        if !backup.exists() {
+            let target = backup.to_string_lossy().into_owned();
+            sql(conn.execute("VACUUM INTO ?1", [&target]))?;
+        }
+    }
+    let tx = sql(conn.unchecked_transaction())?;
+    for (session, raw) in pending {
+        let mut blocks: Vec<Value> = match parse(&raw) {
+            Ok(blocks) => blocks,
+            Err(_) => continue,
+        };
+        let mut seen = HashSet::new();
+        for (ix, block) in blocks.iter_mut().enumerate() {
+            let mut id = block["id"].as_str().unwrap_or("").to_owned();
+            if id.is_empty() || seen.contains(&id) {
+                id = format!("migrated-{}-{}", session, ix + 1);
+                if let Some(object) = block.as_object_mut() {
+                    object.insert("id".into(), Value::String(id.clone()));
+                }
+            }
+            seen.insert(id);
+        }
+        sql(tx.execute(
+            "INSERT OR IGNORE INTO bot_transcripts(session_id,window) VALUES(?1,0)",
+            [&session],
+        ))?;
+        sql(tx.execute("DELETE FROM bot_blocks WHERE session_id=?1", [&session]))?;
+        for (ix, block) in blocks.iter().enumerate() {
+            let id = block["id"].as_str().unwrap_or("");
+            let encoded = encode(block)?;
+            sql(tx.execute(
+                "INSERT INTO bot_blocks(session_id,seq,block_id,block_json,search_text,is_user,is_draft,content_hash)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    session,
+                    ix as i64 + 1,
+                    id,
+                    encoded,
+                    block_search_text(block),
+                    block["role"] == "user",
+                    block["draft"] == true,
+                    block_content_hash(&encoded),
+                ],
+            ))?;
+        }
+        sql(tx.execute(
+            "UPDATE sessions SET blocks_json='[]' WHERE id=?1",
+            [&session],
+        ))?;
+    }
+    sql(tx.commit())?;
+    record_migration(conn, ROW_BLOCKS_MIGRATION)?;
+    Ok(())
+}
 pub(crate) fn handle(id: &str) -> i64 {
     let bytes = Sha256::digest(id.as_bytes());
     (i64::from_le_bytes(bytes[..8].try_into().unwrap()) & ((1_i64 << 53) - 1)).max(1)
@@ -1562,6 +1722,31 @@ impl Store {
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get(0)))
     }
+    fn shared_indexed_revision_number(&self, original: &str) -> Result<i64, String> {
+        sql(self.conn.query_row(
+            "SELECT coalesce((SELECT revision FROM bot_transcripts WHERE session_id=?1),0)",
+            [original],
+            |row| row.get(0),
+        ))
+    }
+    fn shared_indexed_revision(&self, original: &str) -> Result<HistoryRevision, String> {
+        let revision = self.shared_indexed_revision_number(original)?;
+        let mut digest = HistoryRevision::start_row();
+        digest.update(revision.to_le_bytes());
+        Ok(HistoryRevision::finish_row(digest))
+    }
+    /// Revision used for guards and snapshots: the trigger-maintained row-store
+    /// revision for indexed sessions, the full block digest for blobs.
+    fn shared_revision(&self, id: i64, blocks: &[Value]) -> HistoryRevision {
+        if let Ok(original) = self.persisted_session_id(id) {
+            if self.shared_window(id, &original).ok().flatten().is_some() {
+                if let Ok(revision) = self.shared_indexed_revision(&original) {
+                    return revision;
+                }
+            }
+        }
+        HistoryRevision::of(blocks)
+    }
     pub(super) fn shared_blocks(&self, id: i64) -> Result<Vec<Value>, String> {
         let original = self.persisted_session_id(id)?;
         if let Some(from) = self.shared_window(id, &original)? {
@@ -1619,6 +1804,26 @@ impl Store {
                     cached.push(block);
                 }
             }
+            if let Some(blocks) = cached {
+                self.shared
+                    .as_ref()
+                    .unwrap()
+                    .blocks_cache
+                    .borrow_mut()
+                    .insert(
+                        id,
+                        CachedBlocks {
+                            blocks,
+                            version,
+                            row_counts: counts,
+                            indexed_revision: self.shared_indexed_revision_number(&original).ok(),
+                        },
+                    );
+            }
+            let revision = match digest {
+                Some(digest) => HistoryRevision(digest.finalize().into()),
+                None => self.shared_indexed_revision(&original)?,
+            };
             self.shared
                 .as_ref()
                 .unwrap()
@@ -2138,7 +2343,33 @@ impl Store {
                 next[ix]["appRequestId"] = json!(message);
                 changed_from = changed_from.min(ix);
             }
-            next.retain(|b| !(b["draft"] == true && b["id"].as_str() == Some(message)));
+            if next
+                .iter()
+                .any(|b| b["draft"] == true && b["id"].as_str() == Some(message))
+            {
+                let before = next.len();
+                let mut first_removed = changed_from;
+                let mut index = 0;
+                let mut removed = Vec::new();
+                next.retain(|b| {
+                    let drop = b["draft"] == true && b["id"].as_str() == Some(message);
+                    if drop {
+                        first_removed = first_removed.min(index);
+                        removed.push(index);
+                    }
+                    index += 1;
+                    !drop
+                });
+                assert!(next.len() < before);
+                if let Some(counts) = next_counts.as_mut() {
+                    for index in removed.into_iter().rev() {
+                        if index < counts.len() {
+                            counts.remove(index);
+                        }
+                    }
+                }
+                changed_from = first_removed;
+            }
         }
         let mut also = Vec::new();
         if !rows.is_empty() {

@@ -340,7 +340,10 @@ mod tests {
                 store.conn.execute_batch("CREATE TABLE bot_transcripts(session_id TEXT PRIMARY KEY); CREATE TABLE bot_blocks(session_id TEXT,seq INTEGER,block_json TEXT);").unwrap();
                 store
                     .conn
-                    .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
+                    .execute(
+                        "INSERT INTO bot_transcripts(session_id) VALUES(?1)",
+                        [&original],
+                    )
                     .unwrap();
                 for (seq, block) in blocks.as_array().unwrap().iter().enumerate() {
                     store

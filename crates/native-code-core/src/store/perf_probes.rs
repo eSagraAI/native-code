@@ -295,7 +295,11 @@ fn probe_prepared_write_of_a_long_thread() {
         let mut commit_ms = Vec::new();
         for step in 0..6 {
             let at = transcript.append(&format!("streamed delta {step} "));
-            let ticket = store.write_ticket(id).unwrap();
+            let ticket = if step == 0 {
+                ticket
+            } else {
+                store.write_ticket(id).unwrap()
+            };
             let started = Instant::now();
             let plan = reader
                 .prepare_shared_write(id, at, &transcript.rows[at..], None, ticket)
