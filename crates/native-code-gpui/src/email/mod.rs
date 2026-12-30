@@ -40,6 +40,8 @@ pub(crate) struct Email {
     folders: Vec<FolderView>,
     selection: Selection,
     messages: Vec<MessageSummary>,
+    #[cfg(test)]
+    rows_built: std::cell::Cell<usize>,
     selected: Option<i64>,
     detail: Option<MessageDetail>,
     rules: Vec<Rule>,
@@ -101,6 +103,8 @@ impl Email {
             folders: Vec::new(),
             selection: Selection::Smart(SmartFolder::Inbox),
             messages: Vec::new(),
+            #[cfg(test)]
+            rows_built: std::cell::Cell::new(0),
             selected: None,
             detail: None,
             rules: Vec::new(),

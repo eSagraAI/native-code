@@ -1023,6 +1023,8 @@ impl Email {
     }
 
     fn message_row(&self, message: &MessageSummary, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        self.rows_built.set(self.rows_built.get().saturating_add(1));
         let id = message.id;
         let selected = self.selected == Some(id);
         let unread = message.is_unread();
@@ -2347,6 +2349,77 @@ mod tests {
             has_remote_images: true,
             attachments: Vec::new(),
         }
+    }
+
+    #[gpui::test]
+    fn email_list_virtualizes_two_hundred_messages(cx: &mut TestAppContext) {
+        use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1100.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = Email::new(cx);
+                        view.messages = (0..200)
+                            .map(|ix| MessageSummary {
+                                id: ix as i64 + 1,
+                                account_id: "account".into(),
+                                folder_id: 1,
+                                folder_name: "INBOX".into(),
+                                uid: ix as u32 + 1,
+                                thread_id: format!("thread-{ix}"),
+                                subject: format!("Subject {ix}"),
+                                from_name: "Sender".into(),
+                                from_addr: "sender@example.com".into(),
+                                to_addrs: vec!["me@example.com".into()],
+                                date_ms: 1_700_000_000_000 + ix as i64,
+                                preview: "Hello".into(),
+                                flags: 0,
+                                has_attachments: false,
+                                size: 10,
+                                labels: Vec::new(),
+                            })
+                            .collect();
+                        view.list.reset(200);
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |view: &mut Email, _, _| view.rows_built.set(0))
+            .unwrap();
+        let mut total = 0.0f64;
+        let mut worst = 0.0f64;
+        for _ in 0..5 {
+            let frame = std::time::Instant::now();
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            visual.refresh().unwrap();
+            cx.run_until_parked();
+            let ms = frame.elapsed().as_secs_f64() * 1000.;
+            total += ms;
+            worst = worst.max(ms);
+        }
+        let built = window
+            .update(cx, |view, _, _| view.rows_built.get())
+            .unwrap();
+        println!(
+            "PROBE email::list(200 messages) refresh: worst {worst:.2} ms/frame, average {:.2} ms, rows built: {built}",
+            total / 5.
+        );
+        assert!(built > 0, "visible rows render");
+        assert!(built < 100, "only visible rows materialize, built {built}");
     }
 
     #[gpui::test]

@@ -50,6 +50,63 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **On-demand Windows vsync frames (P2-4):** the GPUI Windows vsync thread
+  now waits for a frame request instead of flushing and invalidating every
+  visible window at display refresh forever, cutting release idle CPU from
+  2.19 % to 0.08 % empty and from 1.56–2.06 % to 0.16 % with 10 chats, while
+  frame-triggered animations and input keep redrawing. Release startup CPU in
+  the first 6 s dropped from 4.39 s to 2.25–2.31 s (still above the 1.5 s target).
+- **Row-block transcript storage with backup and repeatable migration
+  (P0-3 step 3 / P1-14):** shared conversations now move from one
+  `blocks_json` blob to indexed `bot_blocks` rows after a
+  `.pre-row-blocks.bak` backup. Tail saves update only changed rows and use a
+  trigger-maintained revision guard; a legacy `blocks_json` written by an older
+  reader still falls back to the blob path. 15 MB streaming saves measured
+  0.3 ms median / 0.4 ms max in `native-dev` (previously 175.8 ms baseline).
+- **Fewer idle wakes with loaded chats (P2-4/P2-5):** Ask and Vault requests
+  now wake conversations through a bounded notification channel instead of
+  polling every 450 ms/2 s (2 s visible / 30 s hidden safety timer); machines
+  only invalidate the UI when their paired picture changes; the Bot scheduler
+  tick no longer redraws Bot views for its transient busy flag. Added a
+  regression test asserting session subscriptions return to baseline after
+  200 open/close cycles.
+- **Virtualized Inbox list and list measurements (P2-2):** `Inbox::list_view`
+  now renders items through `ListState`/`list` (only visible rows are built),
+  matching Email. Probe tests with 200 messages and 1,000 items assert bounded
+  row building and measure worst frame times of 1.89 ms (Email) and 2.75 ms
+  (Inbox) in the test window.
+- **Hidden browser polling stopped (P2-4):** `BrowserView` and `BrowserPip` wake
+  their 16 ms polling task with a bounded channel when shown and park it while
+  hidden instead of waking every 500 ms.
+- **Incremental Bot chat updates (P1-7):** Bot transcripts now take the tail
+  rebuild path for streaming tool bursts and continuation prose. A tail update
+  rebuilds the previous source message together with the new one, replacing
+  transient actions/activity rows instead of duplicating them, and Bot tool rows
+  stay in the activity trail with bounded display rows; Bot prose and attachment
+  manifests keep the full group rebuild. `NATIVE_CODE_PERF_BOT`
+  opens a Bot chat at launch for replay profiling; `NATIVE_CODE_PERF_BOT_FULL`
+  forces the previous full-turn rebuild as the comparison baseline in debug
+  builds.
+- **Serialized room and card row writes (P1-3):** Bot rooms and Bot chat cards
+  apply updates in memory and commit through per-session background write queues
+  (`runtime/row_queue.rs`). Jobs run in order, failed jobs stay at the queue head
+  and retry while the error is shown in the room or chat, and room session
+  creation, transcript loading and card reconciliation no longer take the store
+  lock on the interface thread. `append_room_row` uses the in-memory rows.
+- **Remaining UI-thread store access and development warning (P1-5):** To-dos
+  writes, Inbox view-state saves, room session deletion and conversation
+  capability/backdrop updates move off the interface thread; the Thread tools
+  menu reads capability overrides cached on the conversation. Development
+  builds log a once-per-site warning when `locked()` runs on the UI thread
+  outside a shrinking allowlist.
+- **Incremental transcript phases and turn caches (P0-1 steps 3-5):** the chat
+  transcript keeps a cached phase scan (`Activity`) that extends only the tail
+  message on streaming patches, plus per-turn aggregates (`TurnCache`) and an
+  incremental phase summary, so tool bursts no longer rebuild the whole tool
+  group or rescan the turn on every update. Tail-only patches rebuild just the
+  changed message and refresh the phase header and rail tail in place; reveal
+  frames reuse the same tail path. The replay CLI accepts `REPLAY_TOOLS` and
+  `REPLAY_TOOL_KB` to generate 16 KB tool bursts for profiling.
 - **Background job cards redesigned.** A running job and its result now share one
   card: an icon for the kind of work (shell, build, checks, tests, search, Git,
   JavaScript, process, agent) with its live state on the corner, a title, one

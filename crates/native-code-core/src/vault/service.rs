@@ -1099,6 +1099,7 @@ impl VaultService {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|request| request.view.id != id);
         }
+        crate::interact::pending_changed();
         if let Ok(mut responders) = self.responders.lock() {
             if let Some(sender) = responders.remove(id) {
                 let _ = sender.send(RequestReply::Failed(message.to_owned()));
@@ -1171,6 +1172,7 @@ impl VaultService {
                 wait_deadline: Instant::now() + wait,
             });
         }
+        crate::interact::pending_changed();
         {
             let mut responders = self
                 .responders
@@ -1186,6 +1188,7 @@ impl VaultService {
         if let Ok(mut responders) = self.responders.lock() {
             responders.remove(&id);
         }
+        crate::interact::pending_changed();
         match reply {
             Ok(RequestReply::Decision(RequestDecision::Deny)) => {
                 Err("The user denied the secret request in Native Code.".into())
@@ -1351,6 +1354,7 @@ impl VaultService {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|request| request.view.id != id);
         }
+        crate::interact::pending_changed();
         sender
             .send(RequestReply::Decision(decision))
             .map_err(|_| "The requesting agent is no longer waiting.".to_owned())

@@ -70,6 +70,8 @@ pub(crate) struct Todos {
     loading: bool,
     error: Option<String>,
     debounce: Option<Task<()>>,
+    /// Serializes store writes for this board so edits and moves land in order.
+    writes: Option<Task<()>>,
     blurs_bound: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -177,6 +179,7 @@ impl Todos {
             loading: true,
             error: None,
             debounce: None,
+            writes: None,
             blurs_bound: false,
             _subscriptions: subscriptions,
         };
@@ -205,6 +208,34 @@ impl Todos {
             }
         }
         cx.notify();
+    }
+
+    /// Runs a store write off the UI thread, chained behind earlier writes so
+    /// rapid edits land in order, then applies its result on the UI thread.
+    fn run_store<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut native_code_core::store::Store) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) {
+        let store = self.store.clone();
+        let previous = self.writes.take();
+        self.writes = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut db = locked(&store)?;
+                    work(&mut db)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                done(this, result, cx);
+                cx.notify();
+            });
+        }));
     }
 
     /// Open To-dos for the sidebar counter, once loaded.
@@ -336,24 +367,38 @@ impl Todos {
             body: Some(draft.body.clone()),
             ..Default::default()
         };
-        let result = locked(&self.store).and_then(|store| store.update_todo(&draft.id, &patch));
-        match result {
-            Ok(saved) => {
-                self.revision = self.revision.wrapping_add(1);
-                if finalize {
-                    self.title.update(cx, |input, cx| {
-                        input.set_text(saved.title.clone(), cx);
-                        input.select_range(0..0, cx);
-                    });
+        let todo_id = draft.id.clone();
+        let start_revision = self.revision;
+        // Closing and navigation proceed with the local draft; the store write
+        // is confirmed off the UI thread.
+        self.dirty = false;
+        self.run_store(
+            cx,
+            {
+                let id = todo_id.clone();
+                move |store| store.update_todo(&id, &patch)
+            },
+            move |this, result, cx| match result {
+                Ok(saved) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    if finalize && this.selected.as_deref() == Some(todo_id.as_str()) {
+                        this.title.update(cx, |input, cx| {
+                            input.set_text(saved.title.clone(), cx);
+                            input.select_range(0..0, cx);
+                        });
+                    }
+                    this.replace(saved);
+                    this.error = None;
+                    cx.emit(Event::Changed);
                 }
-                self.replace(saved);
-                self.dirty = false;
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not save to-do: {error}")),
-        }
-        cx.notify();
+                Err(error) => {
+                    if this.revision == start_revision {
+                        this.dirty = true;
+                    }
+                    this.error = Some(format!("Could not save to-do: {error}"));
+                }
+            },
+        );
     }
 
     fn replace(&mut self, saved: Todo) {
@@ -425,81 +470,93 @@ impl Todos {
             Some(project) => project.clone(),
             None => Some(self.cwd.clone()).filter(|cwd| native_code_core::notes::is_project(cwd)),
         };
-        let result = locked(&self.store).and_then(|store| {
-            store.create_todo(&TodoCreate {
-                title,
-                status: self.quick_status,
-                project,
-                ..Default::default()
-            })
-        });
-        match result {
-            Ok(todo) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.todos.push(todo);
-                self.quick_add
-                    .update(cx, |input, cx| input.set_text(String::new(), cx));
-                self.quick_status = TodoStatus::Todo;
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not add to-do: {error}")),
-        }
-        cx.notify();
+        let status = self.quick_status;
+        self.run_store(
+            cx,
+            move |store| {
+                store.create_todo(&TodoCreate {
+                    title,
+                    status,
+                    project,
+                    ..Default::default()
+                })
+            },
+            |this, result, cx| match result {
+                Ok(todo) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.todos.push(todo);
+                    this.quick_add
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    this.quick_status = TodoStatus::Todo;
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not add to-do: {error}")),
+            },
+        );
     }
 
     fn toggle_complete(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(existing) = self.todos.iter().find(|todo| todo.id == id).cloned() else {
             return;
         };
-        let result = locked(&self.store)
-            .and_then(|store| store.complete_todo(id, !existing.status.is_done()));
-        match result {
-            Ok(saved) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.replace(saved);
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not update to-do: {error}")),
-        }
-        cx.notify();
+        let id = id.to_owned();
+        let done = !existing.status.is_done();
+        self.run_store(
+            cx,
+            move |store| store.complete_todo(&id, done),
+            |this, result, cx| match result {
+                Ok(saved) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.replace(saved);
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not update to-do: {error}")),
+            },
+        );
     }
 
     fn set_status(&mut self, id: &str, status: TodoStatus, cx: &mut Context<Self>) {
-        let result = locked(&self.store).and_then(|store| store.move_todo(id, status, None));
-        match result {
-            Ok(saved) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.replace(saved);
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not move to-do: {error}")),
-        }
-        cx.notify();
+        let id = id.to_owned();
+        self.run_store(
+            cx,
+            move |store| store.move_todo(&id, status, None),
+            |this, result, cx| match result {
+                Ok(saved) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.replace(saved);
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not move to-do: {error}")),
+            },
+        );
     }
 
     fn set_priority(&mut self, id: &str, priority: TodoPriority, cx: &mut Context<Self>) {
-        let result = locked(&self.store).and_then(|store| {
-            store.update_todo(
-                id,
-                &TodoPatch {
-                    priority: Some(priority),
-                    ..Default::default()
-                },
-            )
-        });
-        match result {
-            Ok(saved) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.replace(saved);
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not update priority: {error}")),
-        }
-        cx.notify();
+        let id = id.to_owned();
+        self.run_store(
+            cx,
+            move |store| {
+                store.update_todo(
+                    &id,
+                    &TodoPatch {
+                        priority: Some(priority),
+                        ..Default::default()
+                    },
+                )
+            },
+            |this, result, cx| match result {
+                Ok(saved) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.replace(saved);
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not update priority: {error}")),
+            },
+        );
     }
 
     fn move_todo_drop(
@@ -509,27 +566,30 @@ impl Todos {
         before: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let result =
-            locked(&self.store).and_then(|store| store.move_todo(&drag.id, status, before));
-        match result {
-            Ok(saved) => {
-                let changed = self
-                    .todos
-                    .iter()
-                    .find(|todo| todo.id == saved.id)
-                    .is_none_or(|todo| {
-                        todo.status != saved.status || todo.position != saved.position
-                    });
-                if changed {
-                    self.revision = self.revision.wrapping_add(1);
-                    self.replace(saved);
-                    self.error = None;
-                    cx.emit(Event::Changed);
+        let id = drag.id.clone();
+        let before = before.map(str::to_owned);
+        self.run_store(
+            cx,
+            move |store| store.move_todo(&id, status, before.as_deref()),
+            |this, result, cx| match result {
+                Ok(saved) => {
+                    let changed = this
+                        .todos
+                        .iter()
+                        .find(|todo| todo.id == saved.id)
+                        .is_none_or(|todo| {
+                            todo.status != saved.status || todo.position != saved.position
+                        });
+                    if changed {
+                        this.revision = this.revision.wrapping_add(1);
+                        this.replace(saved);
+                        this.error = None;
+                        cx.emit(Event::Changed);
+                    }
                 }
-            }
-            Err(error) => self.error = Some(format!("Could not move to-do: {error}")),
-        }
-        cx.notify();
+                Err(error) => this.error = Some(format!("Could not move to-do: {error}")),
+            },
+        );
     }
 
     fn add_tag(&mut self, cx: &mut Context<Self>) {
@@ -590,17 +650,20 @@ impl Todos {
     }
 
     fn apply_patch(&mut self, id: &str, patch: TodoPatch, cx: &mut Context<Self>) {
-        let result = locked(&self.store).and_then(|store| store.update_todo(id, &patch));
-        match result {
-            Ok(saved) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.replace(saved);
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not update to-do: {error}")),
-        }
-        cx.notify();
+        let id = id.to_owned();
+        self.run_store(
+            cx,
+            move |store| store.update_todo(&id, &patch),
+            |this, result, cx| match result {
+                Ok(saved) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.replace(saved);
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not update to-do: {error}")),
+            },
+        );
     }
 
     fn choose_project(
@@ -644,20 +707,25 @@ impl Todos {
             return;
         }
         self.debounce = None;
-        let result = locked(&self.store).and_then(|store| store.delete_todo(&id));
-        match result {
-            Ok(_) => {
-                self.revision = self.revision.wrapping_add(1);
-                self.todos.retain(|todo| todo.id != id);
-                self.selected = None;
-                self.delete_confirm = None;
-                self.dirty = false;
-                self.error = None;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(format!("Could not delete to-do: {error}")),
-        }
-        cx.notify();
+        self.run_store(
+            cx,
+            {
+                let id = id.clone();
+                move |store| store.delete_todo(&id)
+            },
+            move |this, result, cx| match result {
+                Ok(_) => {
+                    this.revision = this.revision.wrapping_add(1);
+                    this.todos.retain(|todo| todo.id != id);
+                    this.selected = None;
+                    this.delete_confirm = None;
+                    this.dirty = false;
+                    this.error = None;
+                    cx.emit(Event::Changed);
+                }
+                Err(error) => this.error = Some(format!("Could not delete to-do: {error}")),
+            },
+        );
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {

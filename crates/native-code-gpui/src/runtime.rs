@@ -24,6 +24,8 @@ mod handoff_tests;
 mod note_tests;
 mod persistence;
 pub(crate) mod remote;
+mod row_queue;
+pub(crate) use row_queue::{RowWriteQueue, RowWriters};
 #[cfg(test)]
 mod removed_notes_tests;
 mod visual_discovery;
@@ -447,6 +449,91 @@ const SLOW_HOLD: Duration = Duration::from_millis(100);
 static STORE_HOLDER: std::sync::Mutex<Option<&'static std::panic::Location<'static>>> =
     std::sync::Mutex::new(None);
 
+/// The UI thread, once `main` has marked it. Used only by development builds
+/// to report store access from the interface thread.
+static UI_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+pub(crate) fn mark_ui_thread() {
+    let _ = UI_THREAD.set(std::thread::current().id());
+}
+
+/// Remaining synchronous store accesses allowed on the UI thread. Anything
+/// outside this list is a bug; the list may only shrink.
+#[cfg(debug_assertions)]
+const MAIN_THREAD_DB_EXCEPTIONS: &[(&str, u32)] = &[
+    // Startup builds the shell and its services before the first frame.
+    ("src/runtime.rs", 85),
+    ("src/shell.rs", 1068),
+    ("src/bots/mod.rs", 449),
+    ("src/bots/mod.rs", 456),
+    ("src/bots/mod.rs", 475),
+    ("src/bots/mod.rs", 496),
+    ("src/bots/mod.rs", 504),
+    ("src/shell/external_commands.rs", 67),
+    ("src/shell/mobile_host.rs", 216),
+    ("src/shell/onboarding.rs", 22),
+    ("src/shell/onboarding.rs", 40),
+    ("src/shell/onboarding.rs", 43),
+    ("src/shell/onboarding.rs", 75),
+    // Existing UI paths outside this checklist pass; shrink as they move off
+    // the interface thread.
+    ("src/shell.rs", 2234),
+    ("src/shell.rs", 2263),
+    ("src/bots/mod.rs", 869),
+    ("src/bots/mod.rs", 1131),
+    ("src/bots/proactivity.rs", 62),
+    ("src/bots/proactivity.rs", 177),
+    ("src/bots/host.rs", 478),
+    ("src/conversation/follow_up.rs", 109),
+    ("src/conversation.rs", 3237),
+    ("src/settings/pages/usage.rs", 59),
+    ("src/settings/pages/usage.rs", 86),
+    ("src/shell/app_views.rs", 997),
+    ("src/shell/ask_screen.rs", 240),
+    ("src/shell/automation_runs.rs", 78),
+    ("src/shell/automation_runs.rs", 80),
+    ("src/shell/automation_runs.rs", 86),
+    ("src/shell/automation_runs.rs", 403),
+    ("src/shell/automation_runs.rs", 420),
+    ("src/shell/session_groups.rs", 572),
+];
+
+#[cfg(debug_assertions)]
+fn main_thread_db_exception(caller: &'static std::panic::Location<'static>) -> bool {
+    let file = caller.file().replace('\\', "/");
+    MAIN_THREAD_DB_EXCEPTIONS
+        .iter()
+        .any(|(allowed, line)| file.ends_with(allowed) && caller.line() == *line)
+}
+
+/// Warns once per call site when a development build locks the store from the
+/// UI thread and the site is not an explicit exception.
+#[cfg(debug_assertions)]
+fn warn_if_ui_thread_db(caller: &'static std::panic::Location<'static>) {
+    use std::sync::OnceLock;
+    if !UI_THREAD
+        .get()
+        .is_some_and(|id| *id == std::thread::current().id())
+        || main_thread_db_exception(caller)
+    {
+        return;
+    }
+    static LOGGED: OnceLock<std::sync::Mutex<std::collections::HashSet<(&'static str, u32)>>> =
+        OnceLock::new();
+    let mut logged = LOGGED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if logged.insert((caller.file(), caller.line())) {
+        log::warn!(
+            target: "native_code_gpui::main_thread_db",
+            "Session store accessed on the UI thread at {}:{} (move it off the interface thread, or shrink MAIN_THREAD_DB_EXCEPTIONS)",
+            caller.file(),
+            caller.line(),
+        );
+    }
+}
+
 /// Limits slow-hold reports to one per caller every ten seconds.
 fn slow_hold_due(at: &'static std::panic::Location<'static>) -> bool {
     use std::sync::OnceLock;
@@ -512,6 +599,8 @@ const SLOW_STORE: Duration = Duration::from_millis(250);
 pub(crate) fn locked(store: &Database) -> Result<StoreGuard<'_>, String> {
     let unavailable = || "Native session store unavailable".to_string();
     let caller = std::panic::Location::caller();
+    #[cfg(debug_assertions)]
+    warn_if_ui_thread_db(caller);
     let guard = match store.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(_)) => return Err(unavailable()),

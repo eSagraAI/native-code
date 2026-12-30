@@ -563,11 +563,19 @@ fn project_block_firsts(block: &Value) -> Result<Vec<bool>, String> {
 /// Apply a row delta to owned source blocks. Untouched history before the
 /// delta is counted without projecting its text or tool outputs, and the
 /// affected tail is projected once and moved without cloning.
-pub(crate) fn merge(
+pub(crate) fn merge(blocks: Vec<Value>, start: usize, delta: &[Row]) -> Result<Vec<Value>, String> {
+    merge_tracked(blocks, start, delta).map(|(blocks, _)| blocks)
+}
+
+/// Like `merge`, and returns the first block index whose value changed or was
+/// appended (`blocks.len()` when nothing changed). Row storage uses it to
+/// rewrite only that suffix.
+pub(crate) fn merge_tracked(
     mut blocks: Vec<Value>,
     start: usize,
     delta: &[Row],
-) -> Result<Vec<Value>, String> {
+) -> Result<(Vec<Value>, usize), String> {
+    let mut first_change = blocks.len();
     let mut spans = Vec::with_capacity(blocks.len());
     let mut firsts: Vec<bool> = Vec::new();
     let mut total = 0usize;
@@ -713,6 +721,7 @@ pub(crate) fn merge(
         }
         if let Some(value) = changed {
             blocks[ix] = value;
+            first_change = first_change.min(ix);
         }
     }
     for (slot, &boundary) in group_starts.iter().enumerate() {
@@ -725,21 +734,24 @@ pub(crate) fn merge(
         let end = group_starts.get(slot + 1).copied().unwrap_or(final_len);
         let rows = rows_between(boundary, end);
         if rows[0].role == crate::transcript::attachments::ROLE {
-            let prompt = blocks
-                .last_mut()
-                .filter(|block| block["role"] == "user")
+            let prompt_ix = blocks
+                .iter()
+                .rposition(|block| block["role"] == "user")
                 .ok_or("Attachment manifest has no user message; history was preserved")?;
             let files: Value =
                 super::parse(&rows.iter().map(|r| r.text.as_str()).collect::<String>())?;
             if !files.is_array() {
                 return Err("Invalid attachment manifest; history was preserved".into());
             }
-            prompt["attachments"] = files;
+            blocks[prompt_ix]["attachments"] = files;
+            first_change = first_change.min(prompt_ix);
         } else {
+            let ix = blocks.len();
             blocks.push(update(None, &rows)?);
+            first_change = first_change.min(ix);
         }
     }
-    Ok(blocks)
+    Ok((blocks, first_change))
 }
 
 #[cfg(test)]

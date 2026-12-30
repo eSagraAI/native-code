@@ -234,6 +234,7 @@ fn plist_data_mode(plist: &str) -> Option<bool> {
 }
 fn main() {
     frame_log::mark_process_start();
+    runtime::mark_ui_thread();
     if let Some(code) = native_code_core::remote::ssh_askpass::maybe_run() {
         std::process::exit(code);
     }

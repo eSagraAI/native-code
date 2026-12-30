@@ -319,6 +319,22 @@ impl Machines {
         self.listing = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
+                let before = (
+                    this.loaded,
+                    this.error.clone(),
+                    this.paired
+                        .iter()
+                        .map(|paired| {
+                            (
+                                paired.machine.id.clone(),
+                                paired.machine.endpoint.clone(),
+                                paired.machine.environment_id.clone(),
+                                paired.host.clone(),
+                                paired.error.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
                 this.listing = None;
                 this.loaded = true;
                 match result {
@@ -352,7 +368,25 @@ impl Machines {
                     }
                     Err(error) => this.error = Some(error),
                 }
-                cx.notify();
+                let after = (
+                    this.loaded,
+                    this.error.clone(),
+                    this.paired
+                        .iter()
+                        .map(|paired| {
+                            (
+                                paired.machine.id.clone(),
+                                paired.machine.endpoint.clone(),
+                                paired.machine.environment_id.clone(),
+                                paired.host.clone(),
+                                paired.error.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                if after != before {
+                    cx.notify();
+                }
             });
         }));
     }

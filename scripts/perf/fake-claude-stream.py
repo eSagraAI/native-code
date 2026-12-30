@@ -71,7 +71,19 @@ def reply_text():
     return "".join(parts)[:total]
 
 
+def emit_tools():
+    n = int(os.environ.get("REPLAY_TOOLS", "0"))
+    kb = int(os.environ.get("REPLAY_TOOL_KB", "4"))
+    out = ("   Compiling crate v0.1.0 (C:\\work\\crate)\n\"quoted\" output line\n" * 400)[: kb * 1024]
+    for i in range(n):
+        tid = f"toolu_{i:05d}"
+        emit({"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None, "message": {"id": f"m{i}", "model": MODEL, "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": f"cargo check --step {i}", "description": f"Check step {i}"}}]}})
+        emit({"type": "user", "session_id": SESSION, "parent_tool_use_id": None, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out, "is_error": False}]}})
+        time.sleep(0.01)
+
+
 def stream_reply():
+    emit_tools()
     text = reply_text()
     mark = os.environ.get("REPLAY_MARK")
     if mark:

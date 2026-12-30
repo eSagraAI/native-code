@@ -39,7 +39,7 @@ use crate::{
         menu_popover, popover,
     },
     response_actions::{Request as ResponseRequest, Transfer},
-    runtime::{Database, locked, read_store, run_turn},
+    runtime::{Database, RowWriteQueue, locked, read_store, run_turn},
     theme::*,
     transcript::TranscriptView,
 };
@@ -179,6 +179,10 @@ pub(crate) struct Conversation {
     remote_state: remote::State,
     remote_plans: remote_plans::State,
     store: Database,
+    /// Serializes card row updates for this conversation off the UI thread.
+    card_writes: RowWriteQueue,
+    /// The last card persistence failure, shown until a retry succeeds.
+    card_save_error: Option<String>,
     pub(crate) transcript: Entity<TranscriptView>,
     chat_meta: native_code_core::transcript::ChatMeta,
     _chat_meta_changed: Subscription,
@@ -298,6 +302,9 @@ pub(crate) struct Conversation {
     sandbox_offer: bool,
     /// Cloud sandbox tools are on for this thread.
     sandbox_capable: bool,
+    /// This thread's capability overrides, loaded with the session and kept
+    /// current from the Thread tools menu so rendering never reads the store.
+    thread_capabilities: native_code_core::capabilities::CapabilityOverrides,
     /// This thread's ambient backdrop override; empty fields inherit the
     /// global Appearance default. Loaded with the session, saved from the
     /// thread menu.
@@ -869,6 +876,7 @@ impl Conversation {
         });
         perf_prompt(cx);
         let interaction_session = summary.id;
+        let interaction_changes = native_code_core::interact::watch_pending_changes();
         let interaction_poll = cx.spawn(async move |this, cx| {
             loop {
                 let visible = this
@@ -886,11 +894,14 @@ impl Conversation {
                 {
                     break;
                 }
-                // Hidden chats keep catching approvals/questions, just far less
-                // often than the foreground one.
-                cx.background_executor()
-                    .timer(Duration::from_millis(if visible { 450 } else { 2000 }))
-                    .await;
+                // Ask/Vault requests wake every conversation immediately; the
+                // timer is only the safety net for other pending changes.
+                interaction::wait_for_changes(
+                    &interaction_changes,
+                    Duration::from_millis(if visible { 2_000 } else { 30_000 }),
+                    cx.background_executor(),
+                )
+                .await;
             }
         });
         let plan_store = store.clone();
@@ -941,6 +952,8 @@ impl Conversation {
             btw: None,
             btw_home: (AnchorSlot::default(), 1.),
             _btw_observer: None,
+            card_writes: RowWriteQueue::new(store.clone()),
+            card_save_error: None,
             store,
             bot_turn: 0,
             submission_generation: 0,
@@ -1050,6 +1063,7 @@ impl Conversation {
             sandbox_error: None,
             sandbox_offer: false,
             sandbox_capable: false,
+            thread_capabilities: Default::default(),
             backdrop_override: Default::default(),
             backdrop_image_missing: false,
             session_edits: Vec::new(),
@@ -1142,11 +1156,15 @@ impl Conversation {
                     let context = store.context_usage(id);
                     let follow_ups = store.follow_ups(id);
                     let before = store.history_before(id);
+                    let thread_capabilities = store.session_capabilities(id).unwrap_or_default();
                     let sandbox_capable = {
                         use native_code_core::capabilities::{Capability, resolve};
-                        let thread = store.session_capabilities(id).unwrap_or_default();
-                        resolve(native_code_core::capabilities::global(), thread, bot_caps)
-                            .get(Capability::Sandbox)
+                        resolve(
+                            native_code_core::capabilities::global(),
+                            thread_capabilities,
+                            bot_caps,
+                        )
+                        .get(Capability::Sandbox)
                     };
                     let backdrop = store.session_backdrop(id).unwrap_or_default();
                     let meta = store.chat_meta(id).unwrap_or_default();
@@ -1158,6 +1176,7 @@ impl Conversation {
                         before,
                         sandbox_offer,
                         sandbox_capable,
+                        thread_capabilities,
                         backdrop,
                         meta,
                     )
@@ -1172,6 +1191,7 @@ impl Conversation {
                     false,
                     Default::default(),
                     Default::default(),
+                    Default::default(),
                 ),
             }
         });
@@ -1184,6 +1204,7 @@ impl Conversation {
                 before,
                 sandbox_offer,
                 sandbox_capable,
+                thread_capabilities,
                 backdrop,
                 meta,
             ) = work.await;
@@ -1191,6 +1212,7 @@ impl Conversation {
                 this.loading = false;
                 this.sandbox_offer = sandbox_offer;
                 this.sandbox_capable = sandbox_capable;
+                this.thread_capabilities = thread_capabilities;
                 this.backdrop_override = backdrop;
                 this.chat_meta = meta.clone();
                 this.transcript
@@ -2871,15 +2893,19 @@ impl Conversation {
                 && parts[0] == "thread"
                 && let Some(capability) = Capability::from_id(parts[1])
             {
-                let result = crate::runtime::locked(&self.store).and_then(|store| {
-                    let mut caps = store.session_capabilities(self.summary.id)?;
-                    // A switch flips the effective state; a named value sets it.
-                    let value = if parts[2] == "toggle" {
-                        let bot = self
-                            .settings
-                            .bot
-                            .as_ref()
-                            .map(|context| context.bot.capabilities);
+                let store = self.store.clone();
+                let session = self.summary.id;
+                let bot = self
+                    .settings
+                    .bot
+                    .as_ref()
+                    .map(|context| context.bot.capabilities);
+                // A switch flips the effective state; a named value sets it.
+                let choice = parts[2].to_owned();
+                let work = cx.background_executor().spawn(async move {
+                    let store = crate::runtime::locked(&store)?;
+                    let mut caps = store.session_capabilities(session)?;
+                    let value = if choice == "toggle" {
                         let effective =
                             resolve(native_code_core::capabilities::global(), caps, bot);
                         if effective.get(capability) {
@@ -2888,17 +2914,25 @@ impl Conversation {
                             CapabilityOverride::On
                         }
                     } else {
-                        CapabilityOverride::from_id(parts[2])
+                        CapabilityOverride::from_id(&choice)
                     };
                     caps.set(capability, value);
-                    store.save_session_capabilities(self.summary.id, &caps)
+                    store.save_session_capabilities(session, &caps)?;
+                    Ok::<_, String>(caps)
                 });
-                if let Err(error) = result {
-                    self.status = error;
-                }
-                self.refresh_sandbox_capable();
-                cx.emit(SessionChanged);
-                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let result = work.await;
+                    let _ = this.update(cx, |this, cx| {
+                        match result {
+                            Ok(caps) => this.thread_capabilities = caps,
+                            Err(error) => this.status = error,
+                        }
+                        this.refresh_sandbox_capable();
+                        cx.emit(SessionChanged);
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             return;
         }
@@ -2911,13 +2945,28 @@ impl Conversation {
                 BackdropKind::from_id(rest)
             };
             if rest == "inherit" || kind.is_some() {
+                let previous = self.backdrop_override;
                 let mut override_ = self.backdrop_override;
                 override_.kind = kind;
-                let result = crate::runtime::locked(&self.store)
-                    .and_then(|store| store.save_session_backdrop(self.summary.id, &override_));
-                match result {
-                    Ok(()) => self.backdrop_override = override_,
-                    Err(error) => self.status = error,
+                if override_ != previous {
+                    self.backdrop_override = override_;
+                    let store = self.store.clone();
+                    let session = self.summary.id;
+                    let work = cx.background_executor().spawn(async move {
+                        let store = crate::runtime::locked(&store)?;
+                        store.save_session_backdrop(session, &override_)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let result = work.await;
+                        if let Err(error) = result {
+                            let _ = this.update(cx, |this, cx| {
+                                this.backdrop_override = previous;
+                                this.status = error;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 cx.emit(SessionChanged);
                 cx.notify();
@@ -3805,17 +3854,17 @@ impl Conversation {
     /// Re-reads the thread's effective cloud sandbox capability after a change.
     fn refresh_sandbox_capable(&mut self) {
         use native_code_core::capabilities::{Capability, resolve};
-        let thread = crate::runtime::read_store(&self.store)
-            .lock()
-            .and_then(|store| store.session_capabilities(self.summary.id))
-            .unwrap_or_default();
         let bot = self
             .settings
             .bot
             .as_ref()
             .map(|context| context.bot.capabilities);
-        self.sandbox_capable =
-            resolve(native_code_core::capabilities::global(), thread, bot).get(Capability::Sandbox);
+        self.sandbox_capable = resolve(
+            native_code_core::capabilities::global(),
+            self.thread_capabilities,
+            bot,
+        )
+        .get(Capability::Sandbox);
     }
 
     fn sandbox_offer_from(providers: &[native_code_core::sandbox::ProviderView]) -> bool {
@@ -3882,16 +3931,12 @@ impl Conversation {
     fn capability_menu_items(&self) -> Vec<MenuItem> {
         use native_code_core::capabilities::{Capability, resolve};
         let global = native_code_core::capabilities::global();
-        let thread = crate::runtime::read_store(&self.store)
-            .lock()
-            .and_then(|store| store.session_capabilities(self.summary.id))
-            .unwrap_or_default();
         let bot = self
             .settings
             .bot
             .as_ref()
             .map(|context| context.bot.capabilities);
-        let effective = resolve(global, thread, bot);
+        let effective = resolve(global, self.thread_capabilities, bot);
         let mut items = vec![MenuItem::Header("This thread".into())];
         for capability in Capability::THREAD {
             let on = effective.get(capability);
@@ -4624,6 +4669,20 @@ impl Conversation {
                             )
                         },
                     )
+                    .when_some(self.card_save_error.clone(), |d, error| {
+                        d.child(
+                            div()
+                                .id("card-save-error")
+                                .debug_selector(|| "card-save-error".into())
+                                .role(Role::Status)
+                                .aria_label(error.clone())
+                                .max_w(px(220.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(content(0.45))
+                                .child(error),
+                        )
+                    })
                     .when(show_context, |d| {
                         d.child(
                             div()
@@ -6726,12 +6785,23 @@ mod menu_tests {
                 // Picking a kind saves the thread override and checks its row.
                 c.menu_choice("backdrop:thread:starfield", cx);
                 assert_eq!(c.backdrop_override.kind, Some(BackdropKind::Starfield));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
                 let saved = crate::runtime::locked(&c.store)
                     .unwrap()
                     .session_backdrop(c.summary.id)
                     .unwrap();
                 assert_eq!(saved.kind, Some(BackdropKind::Starfield));
                 let items = c.thread_tools_menu_items();
+                let backdrop_header = items
+                    .iter()
+                    .position(|item| {
+                        matches!(item, MenuItem::Header(label) if label.as_ref() == "Chat backdrop")
+                    })
+                    .expect("the backdrop section header");
                 let MenuItem::Action(inherit) = &items[backdrop_header + 1] else {
                     panic!("inherit row");
                 };
@@ -6740,6 +6810,11 @@ mod menu_tests {
                 // Inherit clears the override back to the global default.
                 c.menu_choice("backdrop:thread:inherit", cx);
                 assert_eq!(c.backdrop_override.kind, None);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
                 let saved = crate::runtime::locked(&c.store)
                     .unwrap()
                     .session_backdrop(c.summary.id)
@@ -6803,14 +6878,23 @@ mod menu_tests {
         };
         set_global(GlobalCapabilities::default());
         let window = conversation(cx);
+        let saved = |c: &Conversation| {
+            let store = crate::runtime::locked(&c.store).unwrap();
+            store.session_capabilities(c.summary.id).unwrap()
+        };
+        // Browser defaults on: the switch overrides it off for this thread.
         window
             .update(cx, |c, _, cx| {
-                let saved = |c: &Conversation| {
-                    let store = crate::runtime::locked(&c.store).unwrap();
-                    store.session_capabilities(c.summary.id).unwrap()
-                };
-                // Browser defaults on: the switch overrides it off for this thread.
                 c.menu_choice("capability:thread:browser:toggle", cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
+                assert_eq!(
+                    c.thread_capabilities.get(Capability::Browser),
+                    CapabilityOverride::Off
+                );
                 assert_eq!(saved(c).get(Capability::Browser), CapabilityOverride::Off);
                 let items = c.capability_menu_items();
                 let MenuItem::Action(action) = &items[1] else {
@@ -6820,6 +6904,15 @@ mod menu_tests {
                 assert_eq!(action.value.as_deref(), Some("Off · thread"));
                 // Flipping again pins it on, still as a thread override.
                 c.menu_choice("capability:thread:browser:toggle", cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
+                assert_eq!(
+                    c.thread_capabilities.get(Capability::Browser),
+                    CapabilityOverride::On
+                );
                 assert_eq!(saved(c).get(Capability::Browser), CapabilityOverride::On);
                 let items = c.capability_menu_items();
                 let MenuItem::Action(action) = &items[1] else {
@@ -6833,11 +6926,21 @@ mod menu_tests {
                 assert_eq!(saved(c), before_computer);
                 // The sandbox pill follows the override without reopening the thread.
                 c.menu_choice("capability:thread:sandbox:toggle", cx);
-                assert!(!c.sandbox_capable);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
                 assert_eq!(saved(c).get(Capability::Sandbox), CapabilityOverride::Off);
+                assert!(!c.sandbox_capable);
                 c.menu_choice("capability:thread:sandbox:toggle", cx);
-                assert!(c.sandbox_capable);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |c, _, cx| {
                 assert_eq!(saved(c).get(Capability::Sandbox), CapabilityOverride::On);
+                assert!(c.sandbox_capable);
                 // Unknown scopes and capabilities are ignored.
                 c.menu_choice("capability:bot:browser:off", cx);
                 c.menu_choice("capability:thread:nope:toggle", cx);
