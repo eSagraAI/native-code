@@ -542,7 +542,7 @@ pub enum PollStatus {
 pub fn device_start_at(base_url: &str, client_name: &str) -> Result<DeviceStart, String> {
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/auth/device/start");
-    let body = json!({ "client_name": client_name }).to_string();
+    let body = json!({ "client_name": client_name, "ref": REFERRAL_REF }).to_string();
     let agent = http_agent(Duration::from_secs(20));
     let response = match agent
         .post(&url)
@@ -1657,7 +1657,7 @@ mod tests {
                 "device_code": "mdc_fixture_device_code",
                 "user_code": "BCDF-GHJK",
                 "verification_uri": CONNECT_URL,
-                "verification_uri_complete": format!("{CONNECT_URL}?code=BCDF-GHJK"),
+                "verification_uri_complete": format!("{CONNECT_URL}?code=BCDF-GHJK&ref={REFERRAL_REF}"),
                 "expires_in": 600,
                 "interval": interval
             })
@@ -1737,6 +1737,7 @@ mod tests {
                 assert_eq!(method, "POST");
                 let value: Value = serde_json::from_str(body).unwrap();
                 assert_eq!(value["client_name"], CLIENT_NAME);
+                assert_eq!(value["ref"], REFERRAL_REF);
                 device_start_reply(0)
             }
             "/v1/auth/device/poll" => {
