@@ -967,6 +967,8 @@ pub(crate) struct Shell {
     observations: Vec<Subscription>,
     generation: Arc<AtomicU64>,
     latest_state: Arc<Mutex<String>>,
+    /// Pending debounced workspace-state save (window resize/move).
+    save_state_task: Option<gpui::Task<()>>,
     pub(crate) render_passes: usize,
 }
 /// The desktop the live preview shows: the one it is on while a turn keeps
@@ -1523,6 +1525,7 @@ impl Shell {
             ],
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
+            save_state_task: None,
             render_passes: 0,
         };
         if !cfg!(test) {
@@ -5257,6 +5260,36 @@ impl Shell {
         let state = serde_json::to_string(&self.workspace).unwrap();
         *self.latest_state.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
         let revision = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Window moves and resizes arrive in bursts. Production coalesces them
+        // into one background write 250 ms after the last change; quitting
+        // still flushes the latest state synchronously via on_app_quit.
+        if !cfg!(test) {
+            if self.save_state_task.is_some() {
+                return;
+            }
+            let latest = self.latest_state.clone();
+            let store = self.store.clone();
+            self.save_state_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let snapshot = latest.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let work = cx.background_executor().spawn(async move {
+                    locked(&store)?.save_ui_state(&snapshot)?;
+                    Ok::<_, String>(())
+                });
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.save_state_task = None;
+                    if let Err(error) = result {
+                        log::error!("Could not save workspace: {error}");
+                        this.error = Some(format!("Could not save workspace: {error}"));
+                        cx.notify();
+                    }
+                });
+            }));
+            return;
+        }
         let generation = self.generation.clone();
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
