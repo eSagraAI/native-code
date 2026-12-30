@@ -12,7 +12,7 @@ pub use export::{
     ConversationExport, ExportAttachment, ExportMessage, ExportSession, EXPORT_FORMAT,
     EXPORT_VERSION,
 };
-pub use notice::{NoticeCard, NoticeKind, NoticeStatus};
+pub use notice::{readable_command, JobLaunch, NoticeCard, NoticeKind, NoticeStatus};
 
 pub const ROW_BYTES: usize = 2048;
 

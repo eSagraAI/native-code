@@ -245,47 +245,12 @@ pub(crate) fn launch(
     aria.push_str("Open thread");
     let card = json!({"type":"session","sessionId":id});
     let key_card = card.clone();
-    let border_color = if status_flash > 0.01 {
-        semantic.tone().opacity(0.24 + 0.4 * status_flash)
-    } else if running {
-        semantic.tone().opacity(0.22)
-    } else {
-        content(if crate::theme::is_light() { 0.1 } else { 0.09 })
-    };
-    let shadow = vec![gpui::BoxShadow {
-        color: black((if crate::theme::is_light() { 0.07 } else { 0.22 }) * entered),
-        offset: gpui::point(px(0.), px(1. + 3. * entered)),
-        blur_radius: px(4. + 10. * entered),
-        spread_radius: px(-4.),
-        inset: false,
-    }];
-    let progress: Option<AnyElement> = if running && !reduced {
-        Some(
-            crate::pulse::looping(
-                SharedString::from(format!("launch-sweep-{id}")),
-                std::time::Duration::from_millis(1_800),
-                crate::pulse::Rate::Half,
-                move |phase| {
-                    let position = (phase.fract() * 1.4 - 0.2) * 100.;
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(gpui::relative(position / 100.))
-                        .h_full()
-                        .w(px(140.))
-                        .bg(gpui::linear_gradient(
-                            90.,
-                            gpui::linear_color_stop(semantic.tone().opacity(0.), 0.),
-                            gpui::linear_color_stop(semantic.tone().opacity(0.6), 1.),
-                        ))
-                },
-            )
-            .into_any_element(),
-        )
-    } else {
-        None
-    };
-    div()
+    let edge = (status_flash > 0.01)
+        .then(|| semantic.tone().opacity(0.24 + 0.4 * status_flash))
+        .or_else(|| {
+            (semantic == crate::status::State::Failed).then(|| semantic.tone().opacity(0.3))
+        });
+    crate::transcript::job_card::surface(None)
         .id(SharedString::from(format!("bot-launch-card-{id}")))
         .debug_selector(move || format!("bot-launch-card-{id}"))
         .role(Role::Button)
@@ -293,30 +258,15 @@ pub(crate) fn launch(
         .group("bot-launch")
         .focusable()
         .tab_stop(true)
-        .focus_visible(|style| style.shadow(vec![crate::primitives::focus_ring_shadow()]))
         .cursor_pointer()
         .opacity(0.35 + 0.65 * entered)
-        .overflow_hidden()
-        .w_full()
         .max_w(px(384.))
-        .min_w(px(0.))
-        .rounded(px(15.))
-        .border_1()
-        .border_color(border_color)
-        .bg(content(if crate::theme::is_light() {
-            0.024
-        } else {
-            0.03
-        }))
-        .shadow(shadow)
+        .when_some(edge, |d, edge| d.border_color(edge))
         .hover(|s| {
-            s.border_color(if running {
-                semantic.tone().opacity(0.4)
-            } else {
-                content(0.22)
-            })
-            .bg(content(0.05))
+            s.border_color(content(0.2))
+                .bg(content(if crate::theme::is_light() { 0.03 } else { 0.05 }))
         })
+        .focus_visible(|style| style.shadow(vec![crate::primitives::focus_ring_shadow()]))
         .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 cx.emit(CardAction(key_card.clone()));
@@ -324,18 +274,12 @@ pub(crate) fn launch(
             }
         }))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone()))))
-        .when_some(progress, |d, progress| {
-            d.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(2.))
-                    .overflow_hidden()
-                    .bg(content(0.04))
-                    .child(progress),
-            )
+        .when(running, |d| {
+            d.child(crate::transcript::job_card::sweep(
+                format!("launch-sweep-{id}").into(),
+                semantic.tone(),
+                reduced,
+            ))
         })
         .child(
             div()
@@ -344,8 +288,8 @@ pub(crate) fn launch(
                 .gap(px(8.))
                 .min_w(px(0.))
                 .px(px(12.))
-                .pt(px(10.))
-                .pb(px(9.))
+                .pt(px(11.))
+                .pb(px(10.))
                 .child(
                     div()
                         .flex()
@@ -371,17 +315,13 @@ pub(crate) fn launch(
                                     )
                                     .into_any_element(),
                                 })
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(-1.))
-                                        .right(px(-1.))
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .bg(semantic.tone())
-                                        .border_2()
-                                        .border_color(pane_fill()),
-                                ),
+                                .when(!state_label.is_empty(), |d| {
+                                    d.child(crate::transcript::job_card::badge(
+                                        format!("launch-badge-{id}").into(),
+                                        semantic,
+                                        reduced,
+                                    ))
+                                }),
                         )
                         .child(
                             div()
@@ -394,19 +334,6 @@ pub(crate) fn launch(
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(content(0.58))
                                 .child(header),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .size(px(22.))
-                                .rounded(px(7.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(content(0.05))
-                                .text_color(content(0.45))
-                                .group_hover("bot-launch", |s| s.text_color(content(0.9)))
-                                .child(icon("chevron-right", 12.)),
                         ),
                 )
                 .child(
@@ -487,9 +414,9 @@ pub(crate) fn launch(
                                         .flex_shrink_0()
                                         .text_size(px(11.))
                                         .line_height(px(16.))
-                                        .text_color(content(0.42))
+                                        .text_color(content(0.6))
                                         .font_features(crate::status::tabular())
-                                        .child(format!("· {elapsed}")),
+                                        .child(elapsed),
                                 )
                             })
                             .when_some(error, |d, error| {
@@ -515,10 +442,11 @@ pub(crate) fn launch(
                                     .flex()
                                     .items_center()
                                     .gap(px(3.))
-                                    .text_size(px(11.))
-                                    .text_color(content(0.38))
+                                    .text_size(px(11.5))
+                                    .text_color(content(0.6))
+                                    .group_hover("bot-launch", |s| s.text_color(content(0.95)))
                                     .child("Open")
-                                    .child(icon("external-link", 10.)),
+                                    .child(icon("external-link", 11.)),
                             ),
                     )
                 }),

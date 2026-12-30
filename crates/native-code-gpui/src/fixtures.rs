@@ -365,6 +365,209 @@ pub(crate) fn activity() -> Vec<(&'static str, Transcript)> {
         ("Activity · Connectors", apps),
     ]
 }
+/// Background jobs, a thread followed up after a steer and searches split by
+/// other work: every state of the cards those leave in a chat.
+pub(crate) fn jobs(db: &mut native_code_core::store::Store, cwd: &str) {
+    use ToolState::Completed;
+    use serde_json::json;
+    let now = native_code_core::time::now_ms();
+    let mut serial = 0;
+    // Rows carry the time they happened, `ago` seconds back.
+    let mut tool =
+        |t: &mut Transcript, ago: u64, name: &str, input: serde_json::Value, output: &str| {
+            serial += 1;
+            let mut call = ToolCall::new(&format!("jobs-fixture-{serial}"), name);
+            call.input = input.to_string();
+            call.output = output.into();
+            call.state = Completed;
+            t.begin("tool");
+            let row = t.rows.last_mut().unwrap();
+            row.text = serde_json::to_string(&call).unwrap();
+            row.sent_at = Some(now - ago * 1_000);
+        };
+    let say = |t: &mut Transcript, role: &str, text: &str| {
+        t.begin(role);
+        t.append(text);
+    };
+    let job = |t: &mut Transcript, ago: u64, text: &str| {
+        let note = native_code_core::transcript::Interjection {
+            text: format!("<system-notice>\n{text}\n</system-notice>"),
+            custom_type: "async-result".into(),
+            severity: None,
+        };
+        let at = t.begin("interjection");
+        t.append(&serde_json::to_string(&note).unwrap());
+        t.rows[at].sent_at = Some(now - ago * 1_000);
+    };
+    let yielded = |name: &str| {
+        format!(
+            "[backgrounded as {name}, deadline 600s total; result arrives as follow-up; never poll]"
+        )
+    };
+    let mut save = |title: &str, transcript: &Transcript| {
+        let session = db.create("codex", cwd).expect("create jobs fixture");
+        db.title(session.id, title).unwrap();
+        db.write_rows(session.id, 0, &transcript.rows).unwrap();
+        session.id
+    };
+
+    let mut results = Transcript::default();
+    let t = &mut results;
+    say(t, "user", "Run every check and tell me what breaks.");
+    say(t, "assistant", "Everything is running in the background.");
+    let check = "export PATH=\"$USERPROFILE/.cargo/bin:$PATH\"\ncd /work/app && cargo check --locked --all-targets --profile native-dev";
+    tool(
+        t,
+        700,
+        "bash",
+        json!({"command": check}),
+        &yielded("cargo-check"),
+    );
+    tool(
+        t,
+        690,
+        "eval",
+        json!({"language": "js", "title": "Capture the settings window", "code": "const shot = await computer.screenshot();\nlog(shot.width, shot.height);"}),
+        &yielded("eval-js"),
+    );
+    let test = "cargo test -p native-code-gpui -- --test-threads=1 2>&1";
+    tool(
+        t,
+        680,
+        "bash",
+        json!({"command": test}),
+        &yielded("cargo-test"),
+    );
+    tool(
+        t,
+        670,
+        "bash",
+        json!({"command": "npm run dev"}),
+        &yielded("npm-dev"),
+    );
+    job(
+        t,
+        659,
+        &format!(
+            "Background job cargo-check ({check}) has completed.\nResume your work using the result below.\n    Checking app v0.9.1\n    Finished `native-dev` profile in 41.20s\n\nexit=0"
+        ),
+    );
+    job(
+        t,
+        655,
+        "Background job eval-js has completed.\nResume your work using the result below.\nlog():\n1159 902",
+    );
+    job(
+        t,
+        553,
+        &format!(
+            "Background job cargo-test ({test}) has completed.\nResume your work using the result below.\n   Compiling app v0.9.1\nwarning: unused variable: `width`\nerror[E0425]: cannot find value `channel` in this scope\n  --> src/transcript.rs:2714:22\nerror: could not compile `app` (bin \"app\" test) due to 1 previous error\n\nexit=101"
+        ),
+    );
+    job(t, 500, "Background job npm-dev (npm run dev) was stopped.");
+    say(
+        t,
+        "assistant",
+        "The build is clean. The tests don't compile: `channel` is missing in `transcript.rs`.",
+    );
+    save("Jobs · Results", &results);
+
+    let mut running = Transcript::default();
+    let t = &mut running;
+    say(
+        t,
+        "user",
+        "Run the tests while you review the release plan.",
+    );
+    say(
+        t,
+        "assistant",
+        "Both are running. I'll report when they finish.",
+    );
+    save("Jobs · Running", &running);
+
+    let mut child = Transcript::default();
+    say(
+        &mut child,
+        "user",
+        "Work through the remaining audit items.",
+    );
+    say(&mut child, "assistant", "Items 4 to 10 are done.");
+    let thread = save(
+        "Performance: remaining audit checklist (items 4, 10 and 12)",
+        &child,
+    );
+    let receipt =
+        json!({"ok": true, "result": {"sessionId": thread, "accepted": true, "submitted": true}})
+            .to_string();
+    let mut steered = Transcript::default();
+    let t = &mut steered;
+    say(t, "user", "Start a thread for the remaining audit items.");
+    tool(
+        t,
+        2_100,
+        "bash",
+        json!({"command": "native-code app sessions.start --input payload.json"}),
+        &receipt,
+    );
+    say(t, "assistant", "It is working on the checklist.");
+    say(t, "user", "Tell it to leave item 12 for later.");
+    tool(
+        t,
+        900,
+        "bash",
+        json!({"command": "native-code app sessions.send --input steer.json"}),
+        &receipt,
+    );
+    say(t, "assistant", "Done: the thread skips item 12 for now.");
+    save("Threads · Steered", &steered);
+
+    let found = |query: &str, count: usize| {
+        let results: Vec<_> = (1..=count)
+            .map(|n| {
+                json!({"title": format!("{query}: result {n}"), "url": format!("https://example.com/{n}"),
+                    "snippet": "What changed, who it affects and how to move to it.", "position": n})
+            })
+            .collect();
+        json!({"query": query, "provider": "duckduckgo", "results": results}).to_string()
+    };
+    let mut searches = Transcript::default();
+    let t = &mut searches;
+    say(t, "user", "What is new in Rust for native apps?");
+    let gui = json!({"query": "rust native gui 2026"});
+    let release = json!({"query": "rust 1.94 release notes"});
+    tool(
+        t,
+        90,
+        "web_search",
+        gui.clone(),
+        &found("rust native gui 2026", 4),
+    );
+    job(
+        t,
+        80,
+        "Background job cargo-fmt (cargo fmt --all -- --check) has completed.\nResume your work using the result below.\nexit=0",
+    );
+    tool(
+        t,
+        70,
+        "web_search",
+        release,
+        &found("rust 1.94 release notes", 3),
+    );
+    say(
+        t,
+        "assistant",
+        "I'll look the first one up again with fresher results.",
+    );
+    tool(t, 60, "web_search", gui, &found("rust native gui 2026", 4));
+    say(
+        t,
+        "assistant",
+        "Native GUI work centres on GPU renderers, and 1.94 speeds up incremental builds.",
+    );
+    save("Web · Split searches", &searches);
+}
 
 /// Web search/fetch/docs cards in every state, with core-shaped outputs.
 pub(crate) fn web() -> Vec<(&'static str, Transcript)> {

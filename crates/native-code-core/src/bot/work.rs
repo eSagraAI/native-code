@@ -701,7 +701,15 @@ impl super::Bot {
                 launch.thread = thread.clone();
             }
             documents.extend(found);
-            launches.extend(started);
+            // A session one thread started and another followed up is one launch.
+            for launch in started {
+                if !launches
+                    .iter()
+                    .any(|known: &super::Launch| known.session_id == launch.session_id)
+                {
+                    launches.push(launch);
+                }
+            }
         }
         self.apply_work(documents, launches)
     }
@@ -722,6 +730,14 @@ impl super::Bot {
                 launch.notify_on_complete = previous.notify_on_complete;
                 launch.completed = previous.completed;
                 launch.dismissed = previous.dismissed;
+                // The chat only records that it started; when it ran and how it
+                // ended was learned from the live session.
+                if launch.started_at == 0 {
+                    launch.started_at = previous.started_at;
+                }
+                launch.completed_at = launch.completed_at.or(previous.completed_at);
+                launch.failed |= previous.failed;
+                launch.error = launch.error.take().or_else(|| previous.error.clone());
                 launch.thread.clone_from(&previous.thread);
             }
         }
@@ -888,5 +904,46 @@ mod tests {
         bot.apply_work(Vec::new(), Vec::new()).unwrap();
         assert_eq!(bot.documents.len(), 1);
         assert_eq!(bot.documents[0].id, "native");
+    }
+
+    #[test]
+    fn a_session_two_threads_worked_with_is_launched_once() {
+        let started = |title: &str, completed: bool| super::super::Launch {
+            session_id: 7,
+            cwd: "/repo".into(),
+            title: title.into(),
+            harness: "codex".into(),
+            model: None,
+            origin_turn: 0,
+            notify_on_complete: false,
+            completed,
+            dismissed: false,
+            started_at: 0,
+            completed_at: None,
+            failed: false,
+            error: None,
+            thread: None,
+        };
+        let mut bot = super::super::Bot {
+            session_id: Some(1),
+            ..Default::default()
+        };
+        // One thread started the session, another one followed it up.
+        let work = || {
+            vec![
+                (1, (Vec::new(), vec![started("Audit", true)])),
+                (2, (Vec::new(), vec![started("Agent session", true)])),
+            ]
+        };
+        bot.apply_thread_work(work()).unwrap();
+        assert_eq!(bot.launches.len(), 1);
+        assert_eq!(bot.launches[0].title, "Audit");
+        // What the roster learned about it survives the next reconciliation.
+        bot.launches[0].notify_on_complete = true;
+        bot.launches[0].started_at = 42;
+        bot.apply_thread_work(work()).unwrap();
+        assert_eq!(bot.launches.len(), 1);
+        assert!(bot.launches[0].notify_on_complete);
+        assert_eq!(bot.launches[0].started_at, 42);
     }
 }

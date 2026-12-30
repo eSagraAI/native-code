@@ -33,6 +33,32 @@ impl Phases {
     pub fn at(&self, message: usize) -> Option<&Group> {
         self.messages.get(&message).map(|&i| &self.groups[i])
     }
+    /// Takes a step out of its phase once a card outside the phase shows it,
+    /// so the phase only counts what it still holds.
+    pub fn absorb(&mut self, message: usize, call: &str) {
+        let Some(group) = self.messages.remove(&message) else {
+            return;
+        };
+        let rest = self
+            .messages
+            .iter()
+            .filter_map(|(&at, &other)| (other == group).then_some(at));
+        let (first, last) = rest.fold((None, None), |(first, last), at| {
+            (
+                Some(first.map_or(at, |first: usize| first.min(at))),
+                last.max(Some(at)),
+            )
+        });
+        let group = &mut self.groups[group];
+        group.steps -= 1;
+        if let Some(index) = group.calls.iter().position(|other| other.id == call) {
+            group.calls.remove(index);
+        }
+        if let (Some(first), Some(last)) = (first, last) {
+            group.start = first;
+            group.last = last;
+        }
+    }
 }
 
 /// Consecutive calls to one connected app, shown as a single row.

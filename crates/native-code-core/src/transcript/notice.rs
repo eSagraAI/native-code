@@ -46,6 +46,86 @@ pub struct NoticeCard {
     pub meta: Option<String>,
 }
 
+/// The call that sent a job to the background. A job's report only carries
+/// its name, so this is where an evaluated script keeps its title and code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobLaunch {
+    /// The job's name, as its later report repeats it.
+    pub name: String,
+    pub title: Option<String>,
+    pub command: String,
+    /// Set for an evaluated script, `None` for a shell command.
+    pub language: Option<String>,
+}
+
+impl JobLaunch {
+    pub fn read(call: &ToolCall) -> Option<Self> {
+        let receipt = call
+            .output
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())?
+            .trim()
+            .strip_prefix("[backgrounded as ")?;
+        let end = [",", " (", "]"]
+            .iter()
+            .filter_map(|mark| receipt.find(mark))
+            .min()?;
+        let name = receipt[..end].trim();
+        let input: serde_json::Value = serde_json::from_str(&call.input).ok()?;
+        let text = |key: &str| {
+            input[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let (command, language) = match text("command") {
+            Some(command) => (command, None),
+            None => (text("code")?, text("language")),
+        };
+        (!name.is_empty()).then(|| Self {
+            name: name.to_owned(),
+            title: text("title"),
+            command,
+            language,
+        })
+    }
+}
+
+/// The part of a script that says what it does, on one line: the first
+/// command after the directory changes, exports and shell options.
+pub fn readable_command(command: &str) -> Option<String> {
+    const MAX_CHARS: usize = 200;
+    let mut fallback = None;
+    for raw in command.lines() {
+        let mut rest = raw.trim();
+        if rest.is_empty() || rest.starts_with('#') {
+            continue;
+        }
+        fallback.get_or_insert(rest);
+        while !rest.is_empty() {
+            let segment = first_simple_segment(rest);
+            let tokens = command_tokens(&segment);
+            let setup = tokens.iter().all(|token| is_env_assignment(token))
+                || matches!(
+                    tokens[0].as_str(),
+                    "cd" | "export" | "set" | "source" | "pushd"
+                );
+            if !setup {
+                return Some(shorten(rest, MAX_CHARS));
+            }
+            let after = &rest[segment.len()..];
+            // A pipe or an alternative belongs to the command before it.
+            let Some(next) = after.strip_prefix("&&").or_else(|| after.strip_prefix(';')) else {
+                break;
+            };
+            rest = next.trim_start();
+        }
+    }
+    fallback.map(|line| shorten(line, MAX_CHARS))
+}
+
 pub fn interpret(note: &Interjection) -> NoticeCard {
     let stripped = unwrap_system_tags(&note.text);
     let unwrapped = stripped != note.text;
@@ -180,30 +260,26 @@ fn match_job_phrase(rest: &str) -> Option<(Phrase, &str)> {
 
 fn parse_job(inner: &str, custom_type: &str) -> Option<NoticeCard> {
     let after = inner.strip_prefix("Background job ")?;
-    let mut split: Option<(usize, Phrase, &str)> = None;
+    // A job without a command has its status right after the name; whatever
+    // parentheses follow belong to its output.
+    let name_end = after.find(['(', '\n']).unwrap_or(after.len());
+    let mut split = after[..name_end]
+        .char_indices()
+        .filter(|(ix, ch)| *ix > 0 && ch.is_whitespace())
+        .find_map(|(ix, _)| {
+            let (status, rest) = match_job_phrase(after[ix..].trim_start())?;
+            Some((ix, status, rest))
+        });
     // The command can span several lines, so look for the status phrase after
     // its closing parenthesis anywhere before the output.
-    for (ix, ch) in after.char_indices() {
-        if ch != ')' {
-            continue;
-        }
-        let tail = after[ix + 1..].trim_start();
-        if let Some((status, rest)) = match_job_phrase(tail) {
-            split = Some((ix + 1, status, rest));
-            break;
-        }
-    }
-    if split.is_none() && !after.trim_start().contains('(') {
-        for (ix, ch) in after.char_indices() {
-            if ix == 0 || !ch.is_whitespace() {
-                continue;
-            }
-            let tail = after[ix..].trim_start();
-            if let Some((status, rest)) = match_job_phrase(tail) {
-                split = Some((ix, status, rest));
-                break;
-            }
-        }
+    if split.is_none() {
+        split = after
+            .char_indices()
+            .filter(|(_, ch)| *ch == ')')
+            .find_map(|(ix, _)| {
+                let (status, rest) = match_job_phrase(after[ix + 1..].trim_start())?;
+                Some((ix + 1, status, rest))
+            });
     }
     let (before_end, phrase_status, rest) = split?;
     let before = after[..before_end].trim_end();
@@ -458,6 +534,37 @@ impl NoticeCard {
             _ => ToolState::Completed,
         };
         call
+    }
+
+    /// What a finished job came to, in one line: its test counts, Cargo's
+    /// `Finished` line or the last thing it printed.
+    pub fn outcome(&self) -> Option<String> {
+        let lines = self.highlights();
+        if let Some(tests) = lines
+            .iter()
+            .find_map(|line| line.split_once("test result:").map(|(_, rest)| rest))
+        {
+            let counts = tests.split_once(". ").map_or(tests, |(_, counts)| counts);
+            let counts: Vec<&str> = counts
+                .split(';')
+                .map(str::trim)
+                .filter(|count| {
+                    !count.is_empty()
+                        && (count.ends_with(" passed") || !count.starts_with("0 "))
+                        && !count.ends_with(" filtered out")
+                        && !count.starts_with("finished in")
+                })
+                .collect();
+            if !counts.is_empty() {
+                return Some(counts.join(" \u{b7} "));
+            }
+        }
+        lines
+            .iter()
+            .find(|line| line.starts_with("Finished "))
+            .or(lines.last())
+            .filter(|line| !is_exit_line(line))
+            .cloned()
     }
 
     /// Key lines from the output for the collapsed preview: test summaries,
@@ -1162,6 +1269,94 @@ mod tests {
         .card();
         assert_eq!(no_command.command, None);
         assert_eq!(no_command.job_title.as_deref(), Some("Npm check 3"));
+    }
+
+    #[test]
+    fn a_backgrounded_call_keeps_what_its_report_leaves_out() {
+        let launch = |input: serde_json::Value, output: &str| {
+            let mut call = ToolCall::new("t", "eval");
+            call.input = input.to_string();
+            call.output = output.into();
+            JobLaunch::read(&call)
+        };
+        let script =
+            serde_json::json!({"language": "js", "code": "await audit()", "title": "Audit links"});
+        assert_eq!(
+            launch(
+                script.clone(),
+                "started\n[backgrounded as eval-js, deadline 600s total; result arrives as follow-up; never poll]\n",
+            ),
+            Some(JobLaunch {
+                name: "eval-js".into(),
+                title: Some("Audit links".into()),
+                command: "await audit()".into(),
+                language: Some("js".into()),
+            })
+        );
+        let shell = launch(
+            serde_json::json!({"command": "cargo check"}),
+            "[backgrounded as cargo-check (incoming message), result arrives as follow-up]",
+        )
+        .unwrap();
+        assert_eq!((shell.name.as_str(), shell.language), ("cargo-check", None));
+        // A call that finished in place, or only quotes a receipt, sent nothing.
+        assert_eq!(launch(script.clone(), "done"), None);
+        assert_eq!(
+            launch(script, "[backgrounded as x, never poll]\ndone"),
+            None
+        );
+    }
+
+    #[test]
+    fn parentheses_in_the_output_do_not_hide_a_job_without_a_command() {
+        let card = note(
+            "async-result",
+            "Background job eval-js has completed.\nResume your work using the result below.\nlog():\n1159 902",
+        )
+        .card();
+        assert_eq!(card.subject.as_deref(), Some("eval-js"));
+        assert_eq!(card.status, NoticeStatus::Completed);
+        assert_eq!(card.command, None);
+        assert_eq!(card.detail, "log():\n1159 902");
+    }
+
+    #[test]
+    fn a_command_reads_without_its_setup() {
+        let read = |command: &str| readable_command(command).unwrap_or_default();
+        assert_eq!(
+            read("export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd repo\ncargo check --locked"),
+            "cargo check --locked"
+        );
+        assert_eq!(
+            read("cd '/work/a && b' && FOO=1; cargo test 2>&1 | tail -5"),
+            "cargo test 2>&1 | tail -5"
+        );
+        assert_eq!(read("RUST_LOG=debug cargo run"), "RUST_LOG=debug cargo run");
+        assert_eq!(read("cd /work"), "cd /work");
+        assert_eq!(read("; ; &&"), "; ; &&");
+        assert_eq!(read(" \n# only a note\n"), "");
+    }
+
+    #[test]
+    fn a_finished_job_says_what_it_came_to() {
+        let outcome = |output: &str| {
+            note(
+                "async-result",
+                &format!("Background job x (run) has completed.\n{output}\n\nexit=0"),
+            )
+            .card()
+            .outcome()
+        };
+        assert_eq!(
+            outcome("test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 9 filtered out; finished in 0.42s").as_deref(),
+            Some("6 passed \u{b7} 1 ignored")
+        );
+        assert_eq!(
+            outcome("0 errors, nothing not found\n    Finished `dev` in 1.2s").as_deref(),
+            Some("Finished `dev` in 1.2s")
+        );
+        assert_eq!(outcome("one\ntwo").as_deref(), Some("two"));
+        assert_eq!(outcome(""), None);
     }
 
     #[test]

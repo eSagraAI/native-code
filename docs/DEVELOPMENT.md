@@ -61,7 +61,7 @@ Ejecuta siempre desde la raíz del repositorio, salvo que se indique lo contrari
 
 | Comando | Qué hace |
 | --- | --- |
-| `npm run dev` | Compila con el perfil `native-dev` y lanza la app con datos de desarrollo aislados. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--interactions-fixture` para sembrar en modo debug las superficies de interacción, background jobs e hilo lanzado, `--native-code-data`, etc.). En Windows lanza `crates\native-code-gpui\target\native-dev\native-code.exe`. |
+| `npm run dev` | Compila con el perfil `native-dev` y lanza la app con datos de desarrollo aislados. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--interactions-fixture` para sembrar en modo debug las superficies de interacción, background jobs e hilo lanzado, `--jobs-fixture` para los hilos de background jobs, hilos lanzados y búsquedas divididas, `--native-code-data`, etc.). En Windows lanza `crates\native-code-gpui\target\native-dev\native-code.exe`. |
 | `npm run build` | Compila en perfil `release` y no abre la app. En Windows deja `crates\native-code-gpui\target\release\native-code.exe`. |
 | `npm test` | Pruebas de los scripts Node.js (`scripts/*.test.mjs`) con `node --test`. |
 | `npm run check` | Comprobación completa: higiene, pruebas Node.js y Rust (`fmt`, `clippy` y tests). |
