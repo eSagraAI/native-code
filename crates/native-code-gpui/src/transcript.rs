@@ -53,6 +53,103 @@ use gpui::{
     px, rgb, size,
 };
 use native_code_core::tool::{ImageStep, ToolCall, ToolState, WebStep, tasks::Panel};
+
+/// Parses a tool row's JSON and counts the read in the frame stats, so work
+/// that re-reads rows on every update shows up as `transcript:tool_parse`.
+pub(super) fn parse_tool(text: &str) -> Option<ToolCall> {
+    gpui::frame_stats::count("transcript:tool_parse");
+    serde_json::from_str::<ToolCall>(text).ok()
+}
+
+/// Facts read once from a tool message's JSON and reused by every rebuild,
+/// phase scan, activity panel and card instead of parsing the payload again.
+pub(crate) struct ToolFacts {
+    pub call: Arc<ToolCall>,
+    pub panel: Option<Panel>,
+    pub web_step: Option<WebStep>,
+    pub image_step: Option<ImageStep>,
+    pub connector: Option<native_code_core::tool::ConnectorPresentation>,
+    pub failed: bool,
+    /// Session receipts of an app call: `(is_sessions_start, session_id)`.
+    pub launches: Vec<(bool, i64)>,
+}
+
+impl ToolFacts {
+    fn parse(text: &str) -> Option<Self> {
+        let call = parse_tool(text)?;
+        let panel = call.panel();
+        let web_step = call.web_step();
+        let image_step = call.image_step();
+        let connector = call.connector();
+        let failed = call.state == ToolState::Failed;
+        let launches = native_code_core::bot::work::app_session_receipts(&call)
+            .into_iter()
+            .filter_map(|(action, result)| {
+                let id = result["sessionId"]
+                    .as_i64()
+                    .or_else(|| native_code_core::bot::work::session_handle(&result["sessionId"]))
+                    .or_else(|| native_code_core::bot::work::session_handle(&result["id"]))
+                    .or_else(|| {
+                        (result["submitted"] == true)
+                            .then(|| {
+                                native_code_core::bot::work::session_handle(&result["sessionId"])
+                            })
+                            .flatten()
+                    });
+                id.map(|id| (action == "sessions.start", id))
+            })
+            .collect();
+        Some(Self {
+            call: Arc::new(call),
+            panel,
+            web_step,
+            image_step,
+            connector,
+            failed,
+            launches,
+        })
+    }
+
+    pub(super) fn is_agent_panel(&self) -> bool {
+        matches!(self.panel, Some(Panel::Agent(_)))
+    }
+
+    pub(super) fn is_image_card(&self) -> bool {
+        matches!(self.image_step, Some(ImageStep::Generate | ImageStep::Edit))
+    }
+
+    pub(super) fn is_web_card(&self) -> bool {
+        self.web_step.is_some()
+    }
+
+    pub(super) fn is_failed_plain(&self) -> bool {
+        self.failed && self.connector.is_none() && self.panel.is_none()
+    }
+}
+
+/// Facts for every tool message in `rows`, aligned row for row: `Some` at a
+/// tool message's first row, `None` elsewhere.
+pub(super) fn tool_facts_for(rows: &[Row]) -> Vec<Option<Arc<ToolFacts>>> {
+    let mut facts = vec![None; rows.len()];
+    let mut at = 0;
+    while at < rows.len() {
+        let mut end = at + 1;
+        while end < rows.len() && !rows[end].first {
+            end += 1;
+        }
+        if rows[at].first && rows[at].role == "tool" {
+            let facts_at = if end == at + 1 {
+                ToolFacts::parse(&rows[at].text)
+            } else {
+                let text: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
+                ToolFacts::parse(&text)
+            };
+            facts[at] = facts_at.map(Arc::new);
+        }
+        at = end;
+    }
+    facts
+}
 use native_code_core::transcript::Row;
 use native_code_core::user_links::{UserMessageLink, parse_user_message_link};
 use std::{
@@ -218,7 +315,7 @@ enum Body {
     /// A commit pill turn's status line, then its card.
     GitAction(Arc<git_turns::GitCard>),
     Tool {
-        call: Box<ToolCall>,
+        call: Arc<ToolCall>,
         group: Option<usize>,
         tail: bool,
         /// Its phase is still the live end of the turn.
@@ -326,6 +423,7 @@ fn flush_web_search_group(
 /// tool between them, so consecutive searches collapse into one card.
 fn collect_web_search_groups(
     source: &[Row],
+    facts: &[Option<Arc<ToolFacts>>],
     from: usize,
     phases: &phases::Phases,
 ) -> (
@@ -348,16 +446,19 @@ fn collect_web_search_groups(
             current_phase = phase;
         }
         if row.role == "tool"
-            && let Ok(call) = serde_json::from_str::<ToolCall>(&row.text)
+            && let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref())
         {
-            match call.web_step() {
-                Some(WebStep::Search) => current.push(tools::web::WebSearchItem { at, call }),
+            match facts.web_step {
+                Some(WebStep::Search) => current.push(tools::web::WebSearchItem {
+                    at,
+                    call: facts.call.clone(),
+                }),
                 Some(WebStep::Fetch | WebStep::Docs) => {
                     flush_web_search_group(&mut current, &mut groups, &mut members)
                 }
                 None => {
                     if matches!(
-                        call.image_step(),
+                        facts.image_step,
                         Some(ImageStep::Generate | ImageStep::Edit)
                     ) {
                         flush_web_search_group(&mut current, &mut groups, &mut members);
@@ -525,6 +626,42 @@ impl Follow {
     }
 }
 
+/// Like [`run_launches`], reading tool calls from cached facts instead of
+/// parsing every row again.
+pub(super) fn run_launches_with_facts(
+    source: &[Row],
+    facts: &[Option<Arc<ToolFacts>>],
+    turn: usize,
+    end: usize,
+    known: impl Fn(i64) -> bool,
+) -> Vec<i64> {
+    let mut found = Vec::new();
+    let mut at = turn;
+    while at < end {
+        let next = (at + 1..end).find(|&i| source[i].first).unwrap_or(end);
+        if source[at].role == "bot-launch" {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&source[at].text)
+                && let Some(id) = value["sessionId"]
+                    .as_i64()
+                    .or_else(|| native_code_core::bot::work::session_handle(&value["sessionId"]))
+                && !found.contains(&id)
+            {
+                found.push(id);
+            }
+        } else if source[at].role == "tool"
+            && let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref())
+        {
+            for &(started, id) in &facts.launches {
+                if (started || known(id)) && !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+        at = next;
+    }
+    found
+}
+
 /// botSpawnedSessions: sessions the run at `turn..end` started with
 /// `sessions.start`, and those `known` to be launched that it followed up with
 /// `sessions.send`.
@@ -549,7 +686,7 @@ pub(crate) fn run_launches(
             }
         } else if source[at].role == "tool" {
             let text: String = source[at..next].iter().map(|r| r.text.as_str()).collect();
-            if let Ok(tool) = serde_json::from_str::<ToolCall>(&text) {
+            if let Some(tool) = parse_tool(&text) {
                 for (action, result) in native_code_core::bot::work::app_session_receipts(&tool) {
                     let id = result["sessionId"]
                         .as_i64()
@@ -637,6 +774,20 @@ pub(crate) fn bot_continues(source: &[Row], turn: usize) -> Option<usize> {
 }
 /// botWorkStatus: a short status for the turn's latest activity.
 pub(crate) fn bot_work_label(source: &[Row], group: usize) -> String {
+    bot_work_label_with(source, group, |at| {
+        let end = (at + 1..source.len())
+            .find(|&i| source[i].first)
+            .unwrap_or(source.len());
+        let text: String = source[at..end].iter().map(|r| r.text.as_str()).collect();
+        ToolFacts::parse(&text).map(Arc::new)
+    })
+}
+
+fn bot_work_label_with(
+    source: &[Row],
+    group: usize,
+    mut tool_at: impl FnMut(usize) -> Option<Arc<ToolFacts>>,
+) -> String {
     let turn = source[group.min(source.len())..]
         .iter()
         .rposition(|r| r.is_prompt())
@@ -685,10 +836,10 @@ pub(crate) fn bot_work_label(source: &[Row], group: usize) -> String {
     if let Some(heading) = reasoning.and_then(|at| reasoning_heading(&message(at))) {
         return format!("{heading}…");
     }
-    let Some(tool) = latest.and_then(|at| serde_json::from_str::<ToolCall>(&message(at)).ok())
-    else {
+    let Some(facts) = latest.and_then(&mut tool_at) else {
         return THINKING[thought.saturating_sub(1) % THINKING.len()].into();
     };
+    let tool = &facts.call;
     if tool.is_milestone() {
         return if tool.state != ToolState::Running {
             "Thinking…".into()
@@ -698,7 +849,7 @@ pub(crate) fn bot_work_label(source: &[Row], group: usize) -> String {
             "Compacting context…".into()
         };
     }
-    tool_status(&tool)
+    tool_status(tool)
 }
 /// A reasoning summary's heading, as Codex writes them (`**Finding the repo**`),
 /// when it is short enough for a status line.
@@ -825,6 +976,9 @@ pub(crate) struct TranscriptView {
     links: links::State,
     work_item_cards: user_links::Cards,
     source: Vec<Row>,
+    /// Parsed tool-call facts aligned with `source`, kept in sync by
+    /// `patch_view`, history loads and `stop_streaming`.
+    facts: Vec<Option<Arc<ToolFacts>>>,
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
@@ -1262,18 +1416,9 @@ impl TranscriptView {
         let tool = (turn..self.source.len())
             .rev()
             .find(|&at| self.source[at].first && self.source[at].role == "tool")
-            .and_then(|at| {
-                let end = (at + 1..self.source.len())
-                    .find(|&i| self.source[i].first)
-                    .unwrap_or(self.source.len());
-                let text: String = self.source[at..end]
-                    .iter()
-                    .map(|r| r.text.as_str())
-                    .collect();
-                serde_json::from_str::<ToolCall>(&text).ok()
-            })
-            .map(|tool| {
-                let shown = tool.presentation_in(Some(cwd));
+            .and_then(|at| self.facts.get(at).and_then(|facts| facts.as_deref()))
+            .map(|facts| {
+                let shown = facts.call.presentation_in(Some(cwd));
                 [shown.action, shown.target]
                     .into_iter()
                     .filter(|part| !part.is_empty())
@@ -1588,6 +1733,11 @@ impl TranscriptView {
     }
     /// The latest live activity, without relabeling a completed turn before
     /// the next prompt arrives.
+    fn bot_work_label_cached(&self, group: usize) -> String {
+        bot_work_label_with(&self.source, group, |at| {
+            self.facts.get(at).and_then(Clone::clone)
+        })
+    }
     fn bot_activity(&self) -> Option<(usize, String)> {
         if !self.bot || !self.streaming || self.source.len() <= self.live_start {
             return None;
@@ -1616,7 +1766,7 @@ impl TranscriptView {
             if typing {
                 "Typing…".into()
             } else {
-                bot_work_label(&self.source, group)
+                self.bot_work_label_cached(group)
             },
         ))
     }
@@ -2546,7 +2696,7 @@ impl TranscriptView {
     }
     /// botSpawnedSessions: sessions a run's `sessions.start` calls accepted.
     fn run_launches(&self, turn: usize, end: usize) -> Vec<i64> {
-        run_launches(&self.source, turn, end, |id| {
+        run_launches_with_facts(&self.source, &self.facts, turn, end, |id| {
             self.launches.contains_key(&id)
         })
     }
@@ -3019,16 +3169,13 @@ impl TranscriptView {
             .iter()
             .rposition(Row::is_prompt)
             .map_or(0, |at| at + 1);
-        let tool = self
-            .source
-            .iter()
-            .skip(turn)
+        let tool = (turn..self.source.len())
             .rev()
-            .find(|row| row.first && row.role == "tool")
-            .and_then(|row| serde_json::from_str::<ToolCall>(&row.text).ok());
+            .find(|&at| self.source[at].first && self.source[at].role == "tool")
+            .and_then(|at| self.facts.get(at).and_then(|facts| facts.as_deref()));
         match tool {
-            Some(call) if call.state == ToolState::Running => {
-                let status = tool_status(&call);
+            Some(facts) if facts.call.state == ToolState::Running => {
+                let status = tool_status(&facts.call);
                 if status.ends_with('…') {
                     status
                 } else {
@@ -3397,6 +3544,7 @@ impl TranscriptView {
             links: Default::default(),
             work_item_cards: Default::default(),
             source: Vec::new(),
+            facts: Vec::new(),
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
@@ -3600,26 +3748,29 @@ impl TranscriptView {
             .iter()
             .rposition(Row::is_prompt)
             .map_or(0, |at| at + 1);
-        for row in self
-            .source
-            .iter_mut()
-            .skip(start)
-            .filter(|row| row.role == "tool")
-        {
-            if let Ok(mut tool) = serde_json::from_str::<ToolCall>(&row.text)
-                && tool.state == ToolState::Running
-            {
-                tool.state = ToolState::Cancelled;
-                if tool.output.is_empty() {
-                    tool.output = "Cancelled".into();
-                }
-                let previous_bytes = row.text.len();
-                row.text = serde_json::to_string(&tool).unwrap_or_else(|_| row.text.clone());
-                self.source_bytes = self
-                    .source_bytes
-                    .saturating_sub(previous_bytes)
-                    .saturating_add(row.text.len());
+        for ix in start..self.source.len() {
+            let running = self
+                .facts
+                .get(ix)
+                .and_then(|facts| facts.as_deref())
+                .filter(|facts| facts.call.state == ToolState::Running);
+            let Some(facts) = running else {
+                continue;
+            };
+            let mut tool = (*facts.call).clone();
+            tool.state = ToolState::Cancelled;
+            if tool.output.is_empty() {
+                tool.output = "Cancelled".into();
             }
+            let previous_bytes = self.source[ix].text.len();
+            let text =
+                serde_json::to_string(&tool).unwrap_or_else(|_| self.source[ix].text.clone());
+            self.source[ix].text = text;
+            self.source_bytes = self
+                .source_bytes
+                .saturating_sub(previous_bytes)
+                .saturating_add(self.source[ix].text.len());
+            self.facts[ix] = ToolFacts::parse(&self.source[ix].text).map(Arc::new);
         }
         let now = Instant::now();
         for reveal in self.reveals.values_mut() {
@@ -3732,6 +3883,9 @@ impl TranscriptView {
         } else {
             cx.notify();
         }
+    }
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
     }
     pub(crate) fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
@@ -3906,9 +4060,61 @@ impl TranscriptView {
         self.patch_view(self.base + start, rows, cx);
     }
     fn patch_view(&mut self, start: usize, rows: Vec<Row>, cx: &mut Context<Self>) {
+        self.patch_view_inner(start, rows, None, cx);
+    }
+    /// Like [`Self::patch_view`], with tool facts already computed on a worker.
+    pub(super) fn patch_view_with_facts(
+        &mut self,
+        start: usize,
+        rows: Vec<Row>,
+        facts: Vec<Option<Arc<ToolFacts>>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.patch_view_inner(start, rows, Some(facts), cx);
+    }
+    /// Recomputes cached tool facts for tool messages starting at `start_at`
+    /// whose first row is before `through`.
+    pub(super) fn refresh_facts(&mut self, start_at: usize, through: usize) {
+        let len = self.source.len();
+        self.facts.resize(len, None);
+        if len == 0 {
+            return;
+        }
+        let mut at = start_at.min(len - 1);
+        while at < len && at < through.max(start_at + 1) {
+            let mut end = at + 1;
+            while end < len && !self.source[end].first {
+                end += 1;
+            }
+            for slot in &mut self.facts[at..end] {
+                *slot = None;
+            }
+            if self.source[at].role == "tool" {
+                let parsed = if end == at + 1 {
+                    ToolFacts::parse(&self.source[at].text)
+                } else {
+                    let text: String = self.source[at..end]
+                        .iter()
+                        .map(|row| row.text.as_str())
+                        .collect();
+                    ToolFacts::parse(&text)
+                };
+                self.facts[at] = parsed.map(Arc::new);
+            }
+            at = end;
+        }
+    }
+    fn patch_view_inner(
+        &mut self,
+        start: usize,
+        rows: Vec<Row>,
+        precomputed: Option<Vec<Option<Arc<ToolFacts>>>>,
+        cx: &mut Context<Self>,
+    ) {
         if rows.is_empty() {
             return;
         }
+        crate::hang_watchdog::mark_ui_op("transcript:patch");
         if start > self.source.len() {
             // A stale or parallel turn can publish rows past the window this
             // view received (a skipped update, another writer, a replaced
@@ -3922,6 +4128,7 @@ impl TranscriptView {
             return;
         }
         let known = self.source.len();
+        let rows_len = rows.len();
         let old_has_visual =
             start < known && self.source[start..].iter().any(|row| row.role == "visual");
         let new_has_visual = rows.iter().any(|row| row.role == "visual");
@@ -3944,6 +4151,27 @@ impl TranscriptView {
                 self.source.push(row);
             }
             self.source_bytes = self.source_bytes.saturating_add(bytes);
+        }
+        match precomputed {
+            Some(facts) => {
+                self.facts.resize(self.source.len(), None);
+                let from = start.min(self.facts.len());
+                let to = (start + facts.len()).min(self.facts.len());
+                if from < to {
+                    self.facts[from..to].clone_from_slice(&facts[..to - from]);
+                }
+            }
+            None => {
+                if self.source.is_empty() {
+                    self.facts.clear();
+                } else {
+                    let mut enclosing = start.min(self.source.len() - 1);
+                    while enclosing > 0 && !self.source[enclosing].first {
+                        enclosing -= 1;
+                    }
+                    self.refresh_facts(enclosing, start + rows_len);
+                }
+            }
         }
         // New publications (updates or tombstones) change which row of an id
         // renders: refresh the caches and rebuild from the earliest row that
@@ -4019,22 +4247,16 @@ impl TranscriptView {
                 .is_some_and(|row| row.role == native_code_core::artifacts::ROLE)
         });
         self.image_cards.retain(|&start, _| {
-            self.source.get(start).is_some_and(|row| {
-                row.role == "tool"
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
-                        .and_then(|call| call.image_step())
-                        .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
-            })
+            self.facts
+                .get(start)
+                .and_then(|facts| facts.as_deref())
+                .is_some_and(ToolFacts::is_image_card)
         });
         self.web_cards.retain(|&start, _| {
-            self.source.get(start).is_some_and(|row| {
-                row.role == "tool"
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .ok()
-                        .and_then(|call| call.web_step())
-                        .is_some()
-            })
+            self.facts
+                .get(start)
+                .and_then(|facts| facts.as_deref())
+                .is_some_and(ToolFacts::is_web_card)
         });
         if start == 0 {
             self.placed.clear();
@@ -4211,6 +4433,7 @@ impl TranscriptView {
     }
     /// `rebuild` for a caller that notifies itself.
     fn rebuild_rows(&mut self, start: usize, cx: &mut Context<Self>) {
+        crate::hang_watchdog::mark_ui_op("transcript:rebuild");
         self.sync_activity_panels(cx);
         #[cfg(test)]
         {
@@ -4312,20 +4535,21 @@ impl TranscriptView {
             })
         };
         if !self.bot
-            && (self.source[current_turn..current_end].iter().any(|row| {
-                row.role == "tool"
-                    && row.first
-                    && serde_json::from_str::<ToolCall>(&row.text)
-                        .is_ok_and(|call| matches!(call.panel(), Some(Panel::Agent(_))))
-            }) || self.rows[current_turn_rows..].iter().any(|row| {
-                self.messages
-                    .get(row.message)
-                    .is_some_and(|message| message.turn == current_turn)
-                    && matches!(
-                        &row.body,
-                        Body::Tool { call, .. } if matches!(call.panel(), Some(Panel::Agent(_)))
-                    )
-            }))
+            && (self.facts[current_turn..current_end.min(self.facts.len())]
+                .iter()
+                .flatten()
+                .any(|facts| facts.is_agent_panel())
+                || self.rows[current_turn_rows..].iter().any(|row| {
+                    self.messages
+                        .get(row.message)
+                        .is_some_and(|message| message.turn == current_turn)
+                        && matches!(&row.body, Body::Tool { .. })
+                        && self
+                            .facts
+                            .get(row.key.0)
+                            .and_then(|facts| facts.as_deref())
+                            .is_some_and(ToolFacts::is_agent_panel)
+                }))
         {
             // Pinned runs sit below the fold's work rather than at their
             // original source offset. Rebuild the whole turn so a suffix
@@ -4386,9 +4610,10 @@ impl TranscriptView {
             .map(|m| (m.start, m))
             .collect();
         self.rows.truncate(display_start);
-        let mut activity = phases::collect(&self.source, source_start, self.streaming);
+        let mut activity =
+            phases::collect_with_facts(&self.source, &self.facts, source_start, self.streaming);
         let (web_groups, web_group_member) =
-            collect_web_search_groups(&self.source, source_start, &activity);
+            collect_web_search_groups(&self.source, &self.facts, source_start, &activity);
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4477,7 +4702,13 @@ impl TranscriptView {
                     // With the rest of the work out of sight, one row per app
                     // says what the turn did in it.
                     phases::ShownRuns::new(phases::runs_by_app(
-                        phases::collect(&self.source[..turn_end], turn, false).runs,
+                        phases::collect_with_facts(
+                            &self.source[..turn_end],
+                            &self.facts[..turn_end.min(self.facts.len())],
+                            turn,
+                            false,
+                        )
+                        .runs,
                     ))
                 } else {
                     phases::ShownRuns::default()
@@ -4499,16 +4730,15 @@ impl TranscriptView {
             let job = (role == "interjection")
                 .then(|| phases::job(&self.source[at]))
                 .flatten();
-            let image_card_tool = role == "tool"
-                && serde_json::from_str::<ToolCall>(&text)
-                    .ok()
-                    .and_then(|call| call.image_step())
-                    .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit));
-            let web_card_tool = role == "tool"
-                && serde_json::from_str::<ToolCall>(&text)
-                    .ok()
-                    .and_then(|call| call.web_step())
-                    .is_some();
+            let parsed_tool: Option<Arc<ToolFacts>> = (role == "tool")
+                .then(|| self.facts.get(at).and_then(Clone::clone))
+                .flatten();
+            let image_card_tool = parsed_tool
+                .as_ref()
+                .is_some_and(|facts| facts.is_image_card());
+            let web_card_tool = parsed_tool
+                .as_ref()
+                .is_some_and(|facts| facts.is_web_card());
             // Image and web cards always stay visible inline, never folded.
             let card_tool = image_card_tool || web_card_tool;
             let folded = self.fold_work
@@ -4857,9 +5087,7 @@ impl TranscriptView {
                     self.seen_steps.insert(at);
                 }
                 // WorkFoldLine puts earlier commentary and work behind its receipt.
-            } else if role == "tool"
-                && let Ok(tool) = serde_json::from_str::<ToolCall>(&text)
-            {
+            } else if let Some(facts) = parsed_tool {
                 if web_group_member
                     .get(&at)
                     .is_some_and(|leader| *leader != at)
@@ -4870,7 +5098,7 @@ impl TranscriptView {
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::Tool {
-                            call: Box::new(tool),
+                            call: facts.call.clone(),
                             group: if card_tool {
                                 None
                             } else {
@@ -6138,15 +6366,12 @@ impl TranscriptView {
     /// Failed steps of a turn that its closed fold hides. Connector work and
     /// failed jobs keep rows of their own.
     fn failed_steps(&self, turn: usize, end: usize) -> usize {
-        self.source[turn..end]
+        self.facts
+            .get(turn..end.min(self.facts.len()))
+            .unwrap_or(&[])
             .iter()
-            .filter(|row| row.role == "tool" && row.first)
-            .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
-            .filter(|call| {
-                call.state == ToolState::Failed
-                    && call.connector().is_none()
-                    && call.panel().is_none()
-            })
+            .flatten()
+            .filter(|facts| facts.is_failed_plain())
             .count()
     }
     /// The row of the job reported at `source_start`, when it is on screen.
@@ -6705,7 +6930,7 @@ impl TranscriptView {
                             .child(if let Some(summary) = web_group {
                                 self.web_group_card(summary, message_start, cx)
                             } else {
-                                self.tool(*call, message_start, tiled, cx)
+                                self.tool(call, message_start, tiled, cx)
                             }),
                     )
                     .into_any_element()

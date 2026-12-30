@@ -14,7 +14,9 @@ impl Shell {
         id: i64,
         cx: &mut Context<Self>,
     ) {
-        self.observations
+        self.session_observations
+            .entry(id)
+            .or_default()
             .push(cx.subscribe(view, move |_, _, event: &MoveThread, cx| {
                 let place = event.0.clone();
                 // The menu that asked closes first, so focus lands on the thread.

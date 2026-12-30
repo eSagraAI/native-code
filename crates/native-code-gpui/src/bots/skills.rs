@@ -67,7 +67,8 @@ impl Bots {
     /// for the lightweight profile/settings panels. Settings has its own
     /// background-loaded state.
     pub(super) fn refresh_skill_library(&mut self) {
-        match crate::runtime::locked(&self.store)
+        match crate::runtime::read_store(&self.store)
+            .lock()
             .map_err(|error| error.to_string())
             .and_then(|db| {
                 db.data_dir()

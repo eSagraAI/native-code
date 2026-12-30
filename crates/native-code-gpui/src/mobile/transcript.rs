@@ -191,6 +191,22 @@ pub(crate) fn build(source: &Source, range: std::ops::Range<usize>) -> Vec<Value
         .collect()
 }
 
+/// The last user or assistant message, scanning from the end instead of
+/// grouping the whole transcript; same shape as one `messages` entry.
+pub(crate) fn last_message(rows: &[Row]) -> Option<Value> {
+    let at = rows
+        .iter()
+        .rposition(|row| row.first && matches!(row.role.as_str(), "user" | "assistant"))?;
+    let end = (at + 1..rows.len())
+        .find(|&index| rows[index].first)
+        .unwrap_or(rows.len());
+    Some(json!({
+        "id": format!("r{at}"),
+        "role": rows[at].role,
+        "text": joined(&rows[at..end]),
+    }))
+}
+
 /// mobileMessages: the last 200 user and assistant messages.
 pub(crate) fn messages(rows: &[Row]) -> Vec<Value> {
     let mut out: Vec<Value> = messages_in(rows, 0, rows.len())

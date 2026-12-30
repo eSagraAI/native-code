@@ -403,13 +403,16 @@ impl Shell {
                     todos::Event::OpenThread(id) => {
                         let id = *id;
                         if !this.session_summaries.contains_key(&id) {
-                            let summary = locked(&this.store).ok().and_then(|store| {
-                                store
-                                    .sessions()
-                                    .ok()?
-                                    .into_iter()
-                                    .find(|summary| summary.id == id)
-                            });
+                            let summary = crate::runtime::read_store(&this.store)
+                                .lock()
+                                .ok()
+                                .and_then(|store| {
+                                    store
+                                        .sessions()
+                                        .ok()?
+                                        .into_iter()
+                                        .find(|summary| summary.id == id)
+                                });
                             if let Some(summary) = summary {
                                 this.add(summary, cx);
                             }
@@ -734,7 +737,8 @@ impl Shell {
                 }
             }
             "copy-id" => {
-                let text = locked(&self.store)
+                let text = crate::runtime::read_store(&self.store)
+                    .lock()
                     .and_then(|store| store.persisted_session_id(id))
                     .ok()
                     .or_else(|| {
@@ -833,7 +837,8 @@ impl Shell {
         self.prepare_app_view(window, cx);
         let cwd = self.workspace.project.clone();
         let data_dir = self.settings_data_dir.get().cloned().or_else(|| {
-            locked(&self.store)
+            crate::runtime::read_store(&self.store)
+                .lock()
                 .ok()
                 .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
         });

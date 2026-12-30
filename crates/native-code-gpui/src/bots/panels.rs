@@ -2741,7 +2741,8 @@ impl Bots {
             .into_any_element()
     }
     fn bot_tool_controls(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
-        let effective = locked(&self.store)
+        let effective = crate::runtime::read_store(&self.store)
+            .lock()
             .map(|store| store.resolve_bot_capabilities(bot))
             .unwrap_or_else(|_| {
                 native_code_core::capabilities::resolve(

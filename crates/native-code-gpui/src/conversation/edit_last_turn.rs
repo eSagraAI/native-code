@@ -157,8 +157,9 @@ impl Conversation {
         if self.editing_last_turn.active || self.editing_last_turn.blocked {
             return true;
         }
-        let recovery =
-            locked(&self.store).and_then(|store| store.edit_recovery_reason(self.summary.id));
+        let recovery = read_store(&self.store)
+            .lock()
+            .and_then(|store| store.edit_recovery_reason(self.summary.id));
         match recovery {
             Ok(Some(reason)) => {
                 self.editing_last_turn.blocked = true;

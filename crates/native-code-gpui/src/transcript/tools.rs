@@ -65,7 +65,7 @@ impl TranscriptView {
     /// inline logo a Native Code tool would otherwise carry.
     pub(super) fn tool(
         &mut self,
-        tool: ToolCall,
+        tool: std::sync::Arc<ToolCall>,
         start: usize,
         tiled: bool,
         cx: &mut Context<Self>,
@@ -75,7 +75,7 @@ impl TranscriptView {
 
     pub(super) fn tool_in(
         &mut self,
-        tool: ToolCall,
+        tool: std::sync::Arc<ToolCall>,
         start: usize,
         scope: Option<&str>,
         width: Option<gpui::Pixels>,
@@ -86,7 +86,7 @@ impl TranscriptView {
 
     fn tool_line(
         &mut self,
-        tool: ToolCall,
+        tool: std::sync::Arc<ToolCall>,
         start: usize,
         scope: Option<&str>,
         width: Option<gpui::Pixels>,

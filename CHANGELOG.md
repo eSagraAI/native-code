@@ -26,6 +26,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Performance audit follow-up (P0-1, P0-2, P0-3, P1-1, P1-2, P1-4, P1-5, P1-6, P1-8, P2-2, P2-4, P2-5, P2-6, P3-2, P3-3):**
+  the transcript caches parsed tool facts (`ToolFacts`, `Arc<ToolCall>`) and reuses them
+  across rebuilds, phases, web groups, activity panels, launch cards and git turns;
+  streaming updates coalesce into one patch per frame without crossing finish,
+  approval, question, delivery, config or worktree boundaries. Bots read spending
+  budgets from the in-memory overview, refresh after usage is recorded, notify only
+  when a tick changes state and re-check budgets in the background before launching
+  a scheduled run. Projects & threads releases the store between snippet loads and
+  caches turn snippets by `updated_at` in the settings sidecar; turn receipts update
+  only that sidecar (`session_account_id` / `save_turn_info`), and the command
+  palette ranks file matches with a top-40 heap on a background worker. A dedicated
+  read-only SQLite connection serves history, paging, snippets, budgets and other
+  reads; capabilities are cached per focused thread/Bot and the send budget gate
+  reads an in-memory overview; blob transcript saves merge and encode off the writer
+  lock with a ticket checked before `BEGIN IMMEDIATE` commit. Per-session
+  subscriptions are dropped when a session closes, hidden Browser/PiP/chat polling
+  backs off, Email's message list is virtualized, Inbox caches its filtered rows,
+  and diagnostics now log silent busy seconds, the last UI operation on stalls,
+  slow store holders/waiters and tool-row parse counts; host CPU/memory pressure
+  works on Windows and Linux, Linux file watches skip ignored trees, hover/health
+  caches are bounded to 256 entries, SQLite writers use WAL with
+  `synchronous=NORMAL` and a 64 MiB page cache and reuse decoded blocks while
+  `PRAGMA data_version` is unchanged, and window-state saves coalesce over 250 ms
+  in production.
 - **macOS packaging metadata and entitlements:** `assets/branding/Entitlements.plist`
   no longer requests `com.apple.security.cs.allow-jit` or
   `com.apple.security.cs.allow-unsigned-executable-memory`; hardened-runtime

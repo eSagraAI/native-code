@@ -58,6 +58,119 @@ model is selected; Settings exposes a search entry for the preset.
 
 Not executed: full core/GPUI suites, macOS/Linux builds, a real Malibu
 device approval, or a live Pi chat turn against Malibu.
+## Arreglos de rendimiento de la auditoría: transcripción, presupuestos y persistencia (2026-12-30)
+
+Rama `nc/native-3600006428066497-1798600252098` sobre `dev` (`bcb7860`),
+Windows 11 x64, Rust 1.100.1. Datos y binarios aislados en el directorio de
+trabajo temporal del worktree; no se tocó la app abierta del usuario, `dev` ni
+`main`. La lista completa de cambios y lo pendiente está en
+[`docs/PERFORMANCE.md`](PERFORMANCE.md).
+
+**Implementado.** P0-1 (pasos 1-2 y 6): caché `ToolFacts`/`Arc<ToolCall>` en la
+transcripción, fases, grupos web, paneles de actividad, tarjetas y turnos Git;
+agrupación de actualizaciones de streaming en un parche por frame (sin cruzar
+`finished`, aprobaciones, preguntas, entrega, configuración, worktree,
+background ni título). P0-2: presupuestos de Bots desde `budget_overview` en
+memoria, tick sin candado, refresco tras registrar gasto y recomprobación en
+segundo plano antes de lanzar. P1-1: un candado por hilo al leer extractos en
+Projects & threads. P1-2: `Store::session_account_id` y
+`Store::save_turn_info` ligeros, con paridad nativa/compartida/remota. P1-6:
+`fuzzy_score` y montículo top-40 en core; nombres de fichero puntuados en
+segundo plano en la paleta. P1-8: segundos sin frames con hilo principal >50 %,
+última operación de interfaz en el watchdog, retenedores/esperas lentas del
+almacén, contador `transcript:tool_parse` y resumen de arranque en `info`.
+P3-2/P3-3 y P0-3 paso 4 parcial: CPU/memoria en Windows/Linux, vigilantes Linux
+sin directorios ignorados, cachés acotadas a 256 y pragmas SQLite
+(`WAL`, `synchronous=NORMAL`, `cache_size=-65536`).
+
+**Medido (replay de `scripts/perf/fake-claude-stream.py`, 8 s tras 3 s de
+calentamiento, `REPLAY_TOOLS` a 16 KB, binario `native-dev` de esta rama):**
+
+| Escenario | Antes (informe de auditoría) | Después (esta rama) |
+| --- | --- | --- |
+| 300 herramientas de 16 KB + texto | Principal 70-85 %; 1 fps | 36 fps de media (mín. 26), principal 18,1 % de media (máx. 28,1 %), `transcript:tool_parse=0` en régimen |
+| 800 herramientas de 16 KB + texto | 0 fps desde el segundo 6; congelada | 34,9 fps de media (mín. 25), principal 16,1 % de media (máx. 21,7 %), ningún segundo sin frames, `transcript:tool_parse=0` |
+
+**Comprobaciones ejecutadas.**
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | OK |
+| `cargo check --locked --all-targets --profile native-dev` | OK |
+| `npm run check:fast` | OK — 29 pasan, 0 fallan, 3 omitidas (32) |
+| Core: `usage_ledger::budget` (incluye `overview_blocks_from_memory_like_the_store_query`) | OK — 4 pasan |
+| Core: `search::tests` (incluye paridad del montículo top-40) + `store::tests::session_account_id_and_turn_info_match_full_agent_settings` | OK — 9 pasan |
+| Core: `store::shared::tests::light_account_and_receipt_never_decode_blocks` | OK — 1 pasa |
+| Core: `store::shared::tests::writer_cache_reuses_blocks_until_another_connection_writes` y `snippets_are_cached_by_session_and_updated_at` | OK — 2 pasan (reutilización de caché, rechazo de escritor obsoleto, 120 extractos filtrados por `updated_at` y persistentes al reabrir) |
+| Core: `resources::tests` (incluye `host_usage_reports_memory_pressure_and_cpu`) | OK — 2 pasan |
+| Core: `mcp_registry::tests::health_cache_stays_bounded_after_a_thousand_servers` | OK — 1 pasa |
+| GPUI: `bots::tests::scheduler_tick_returns_while_the_store_lock_is_held` | OK — termina en <5 ms con el candado retenido en otro hilo |
+| GPUI: `search::tests::app_search_debounce_scope_keyboard_and_stale_results` | OK — 1 pasa |
+| GPUI: `runtime::stream_coalesce_tests` | OK — 2 pasan |
+| GPUI: `transcript::` | 220 pasan, 1 falla: `a_failed_job_stands_out_once_and_routine_ones_join_the_phase`, fallo preexistente en `dev` ya documentado arriba |
+| GPUI: `transcript::user_links::tests::hover_card_caches_stay_bounded_after_a_thousand_links` | OK — 1 pasa |
+| `cargo fmt --all -- --check` y `cargo check --locked --all-targets --profile native-dev` tras el último cambio de código (`conversation.rs`) | OK |
+
+**No ejecutado / pendiente.** No se compiló para Linux ni macOS en esta rama
+(solo Windows; los cambios nuevos de plataforma están bajo `cfg(windows)` y
+`cfg(target_os = "linux")`). No se repitieron los bancos de contención de
+almacén ni las mediciones de paleta/Projects; los tiempos de `write_rows` con
+15 MB no cambian hasta la migración a bloques por fila (P1-14), que no se hizo.
+El resto de partidas de la lista de la auditoría (P0-1 pasos 3-5, P0-3 pasos
+1-3, P1-3/P1-4/P1-5/P1-7, P2-1 a P2-5, P3-1) quedan pendientes y se detallan
+en `docs/PERFORMANCE.md`. P2-6 tiene debounce de 250 ms sin medir el
+redimensionado de 5 s con el candado ocupado; P1-1 tiene extractos cacheados
+pero no se midió el tiempo de 120 hilos; P0-3 paso 2 tiene caché de bloques
+pero aún codifica y escribe el blob completo dentro del candado. P1-4 queda
+parcial: suscripción de plan y carga de conversación salen del hilo de interfaz,
+pero `active_capabilities`, `budget_block_for_send` y el resto de accesos
+siguen pendientes; no se ejecutó el test de «candado retenido 2 s» para abrir,
+cambiar y enviar.
+
+### Ronda 2: conexión de lectura, guardado preparado, capacidades y listas (2026-12-30)
+
+Rama rebasada sobre `dev` (`986a635`, tras integrar #222) y forzada con
+`--force-with-lease`; conflicto en `docs/VERIFICATION.md` resuelto conservando
+ambas entradas. Solo Windows x64; no se probó Linux/macOS.
+
+- **P0-3 paso 1 (item 8):** `Store::open_reader`/`runtime::read_store` con
+  conexión `READ_ONLY` cacheada por escritor, `snapshots` compartido, lectura
+  de historial, paginación, extractos, presupuestos, plan, uso de barra y
+  ajustes migrantes a la conexión de lectura. `main` precalienta el lector.
+- **P1-4 (item 9):** generación de capacidades e invalidación; caché en
+  `Shell::active_capabilities`; presupuesto de envío en memoria publicado por
+  Bots/Shell; carga de conversación y suscripción de plan fuera del candado;
+  comprobación de recuperación de edición por lector.
+- **P0-3 paso 2 (item 11):** `prepare_shared_write` mezcla y codifica JSON
+  fuera del candado; `commit_prepared_write` verifica ticket y escribe en
+  `BEGIN IMMEDIATE`; reintento ante ticket obsoleto. No medido el candado con
+  15 MB ni implementado bloques por fila (P1-14).
+- **P2-2 (item 15 parcial):** Email con `ListState`; Inbox con caché de
+  `visible_items` invalidada por fuente/búsqueda/filtros/equipos/revisión/minuto.
+- **P2-4/P2-5/P2-6 (item 16 parcial):** `session_observations` por sesión con
+  limpieza; Browser/PiP ocultos sin `tick`; chats ocultos cada 2 s; debounce de
+  estado de ventana de la ronda anterior.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | OK |
+| `cargo check --locked --all-targets --profile native-dev` | OK |
+| Core: `prepared_blob_write_rejects_stale_tickets_and_external_edits`, `read_connection_sees_later_writes_without_the_writer_lock`, `writer_cache_reuses_blocks...`, `snippets_are_cached...` | OK — 4 pasan |
+| Core sonda `probe_prepared_write_of_a_long_thread` (`--nocapture`, `native-dev`) | 5 MB: preparar 30,3 ms / commit con candado 29,4 ms (máx 30,3); 15 MB: preparar 91,3 ms / commit con candado 88,9 ms (máx 90,1); **objetivo <20 ms no cumplido** (UPDATE del blob; requiere P1-14) |
+| GPUI: `runtime::persistence::tests` | OK — 9 pasan |
+| GPUI: `budget_` (incluye `budget_send_gate_reads_memory_while_the_store_lock_is_held`) | OK — 5 pasan |
+| GPUI: `active_capabilities_reads_the_cache_while_the_store_lock_is_held` | OK — 1 pasa |
+| GPUI: `inbox::ui::tests` | OK — 9 pasan |
+| GPUI: `email::ui::tests::a_message_with_remote_images_draws_its_banner_blocked_and_shown` | OK — 1 pasa |
+| GPUI: `shell::needs_you_tests` (tras bajar el sondeo y el escaneo móvil) | OK — 6 pasan |
+
+Pendiente de esta ronda: peor frame de Email/Inbox con 200/1.000 elementos,
+prueba de 200 sesiones abiertas y cerradas, y el test de «candado retenido
+2 s» para abrir, cambiar y enviar en
+la app real. P0-1 pasos 3-5, P1-3, resto de P1-5, P1-7, P1-14, P2-3, P2-1 y
+P3-1 siguen abiertos; P2-4 conserva sondeos sin canales `watch`. El commit de
+guardado preparado mide ~89 ms con 15 MB en `native-dev` (no cumple <20 ms
+hasta bloques por fila).
 
 ## Tarjetas web agrupadas, dedupe de búsquedas y caché de `web_search` (2026-12-30)
 

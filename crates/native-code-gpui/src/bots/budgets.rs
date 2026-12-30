@@ -21,46 +21,32 @@ fn label(text: &'static str) -> AnyElement {
 }
 
 impl Bots {
-    /// Fresh gate check for a Bot (global cap plus its own override). With
-    /// `None`, checks only the global budget.
+    /// Gate check from the in-memory budget overview refreshed every 30 s and
+    /// on budget edits: a Bot's global cap first, then its own override. With
+    /// `None`, checks only the global budget. Never touches the store, so the
+    /// UI thread does not wait for a save in progress.
     pub(crate) fn budget_block_for(&self, bot_id: Option<&str>) -> Option<BudgetBlock> {
-        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        let db = locked(&self.store).ok()?;
-        match bot_id {
-            Some(id) => {
-                let name = self.roster.get(id).map(Bot::label).unwrap_or_default();
-                db.usage_budget_block(Some((id, name.as_str())), now)
-                    .ok()
-                    .flatten()
-            }
-            None => db.usage_budget_block(None, now).ok().flatten(),
-        }
+        self.budget_overview.block_for(bot_id)
     }
 
     /// Bots blocked by either the global cap or their own override (used to
     /// keep habits and heartbeats from starting while paused).
     pub(crate) fn blocked_bot_ids(&self) -> HashSet<String> {
-        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        let bots = budget_bots(&self.roster);
-        locked(&self.store)
-            .ok()
-            .and_then(|db| db.usage_budget_overview(&bots, now).ok())
-            .map(|overview| {
-                overview
-                    .bot_effective
-                    .values()
-                    .filter(|view| view.block().is_some())
-                    .map(|view| view.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.budget_overview
+            .bot_effective
+            .values()
+            .filter(|view| view.block().is_some())
+            .map(|view| view.id.clone())
+            .collect()
     }
 
     pub(crate) fn refresh_budgets(&mut self, cx: &mut Context<Self>) {
         let bots = budget_bots(&self.roster);
         let store = self.store.clone();
+        let epoch = crate::runtime::usage_epoch();
         let work = cx.background_executor().spawn(async move {
-            let db = locked(&store)?;
+            let reader = crate::runtime::read_store(&store);
+            let db = reader.lock()?;
             let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
             db.usage_budget_overview(&bots, now)
         });
@@ -69,6 +55,10 @@ impl Bots {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(overview) => {
                     this.budget_error = None;
+                    // Only record the epoch the refresh was based on; if usage
+                    // was recorded meanwhile, the next tick refreshes again.
+                    this.budget_spend_epoch = epoch;
+                    crate::runtime::publish_budget_overview(&this.store, &overview);
                     if this.budget_overview != overview {
                         this.budget_overview = overview;
                         cx.notify();

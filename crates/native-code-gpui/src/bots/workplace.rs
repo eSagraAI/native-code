@@ -59,7 +59,8 @@ impl Bots {
 
     /// Why something the user may expect at this place is missing.
     fn workplace_notes(&self, bot: &Bot, desktops: &Desktops, sandbox: bool) -> Vec<String> {
-        let capabilities = locked(&self.store)
+        let capabilities = crate::runtime::read_store(&self.store)
+            .lock()
             .map(|store| store.resolve_bot_capabilities(bot))
             .unwrap_or_else(|_| {
                 native_code_core::capabilities::resolve(

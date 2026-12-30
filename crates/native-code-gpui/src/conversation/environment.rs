@@ -357,7 +357,8 @@ impl Conversation {
         if self.settings.bot.is_some() {
             return;
         }
-        self.remote_projects = crate::runtime::locked(&self.store)
+        self.remote_projects = crate::runtime::read_store(&self.store)
+            .lock()
             .and_then(|store| store.remote_projects())
             .map(|projects| projects.into_values().collect())
             .unwrap_or_default();

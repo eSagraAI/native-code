@@ -11,7 +11,7 @@ use crate::{
     diff_view::{DiffEvent, DiffView},
     input::{self, Input},
     popover::AnchorSlot,
-    runtime::{Database, locked},
+    runtime::{Database, locked, read_store},
     theme::*,
 };
 use gpui::{
@@ -49,6 +49,8 @@ pub(crate) struct Inbox {
         std::collections::HashMap<String, native_code_core::project_appearance::ProjectAppearance>,
     state: ViewState,
     snapshot: Snapshot,
+    snapshot_revision: u64,
+    visible_cache: std::cell::RefCell<Option<(String, Vec<Item>)>>,
     sessions: Vec<Session>,
     focus: FocusHandle,
     search: Entity<Input>,
@@ -168,7 +170,8 @@ impl Inbox {
         if !projects.contains(&cwd) {
             projects.push(cwd.clone());
         }
-        let (mut state, data_dir) = locked(&store)
+        let (mut state, data_dir) = read_store(&store)
+            .lock()
             .map(|db| {
                 (
                     ViewState::load(&db),
@@ -254,6 +257,8 @@ impl Inbox {
             appearances: Default::default(),
             state,
             snapshot: Snapshot::default(),
+            snapshot_revision: 0,
+            visible_cache: std::cell::RefCell::new(None),
             sessions: vec![],
             focus: cx.focus_handle(),
             search,
@@ -437,7 +442,9 @@ impl Inbox {
         let store = self.store.clone();
         let task = cx.background_executor().spawn(async move {
             let snapshot = service.list(&projects, &state);
-            let sessions = locked(&store)
+            let reader = read_store(&store);
+            let sessions = reader
+                .lock()
                 .and_then(|db| db.sessions())
                 .unwrap_or_default();
             (snapshot, sessions)
@@ -470,6 +477,7 @@ impl Inbox {
                     .sort_by_key(|item| std::cmp::Reverse(item.updated_ms()));
                 this.state.seen.seed(&snapshot.items);
                 this.snapshot = snapshot;
+                this.snapshot_revision += 1;
                 this.sessions = sessions;
                 if this.active
                     && let Some(item) = this.item()
@@ -530,16 +538,38 @@ impl Inbox {
         }
     }
     fn visible_items(&self, cx: &App) -> Vec<Item> {
-        let search = self.search.read(cx).content.as_ref();
-        self.snapshot
+        let search = self.search.read(cx).content.clone();
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.state.source,
+            search,
+            serde_json::to_string(&self.state.filters).unwrap_or_default(),
+            self.state.hidden_linear_teams.join(","),
+            self.snapshot_revision,
+            self.snapshot.items.len(),
+            native_code_core::time::now_ms() / 60_000
+        );
+        if let Some((cached, items)) = self.visible_cache.borrow().as_ref()
+            && cached == &key
+        {
+            return items.clone();
+        }
+        let items: Vec<Item> = self
+            .snapshot
             .items
             .iter()
-            .filter(|item| self.state.filters.matches(item, &self.state.source, search))
+            .filter(|item| {
+                self.state
+                    .filters
+                    .matches(item, &self.state.source, search.as_ref())
+            })
             .filter(|item| {
                 item.provider != "linear" || !self.state.hidden_linear_teams.contains(&item.team_id)
             })
             .cloned()
-            .collect()
+            .collect();
+        *self.visible_cache.borrow_mut() = Some((key, items.clone()));
+        items
     }
     fn item(&self) -> Option<Item> {
         self.snapshot

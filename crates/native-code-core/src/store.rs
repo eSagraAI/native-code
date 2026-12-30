@@ -152,6 +152,14 @@ impl Store {
         self.conn.execute("INSERT INTO native_settings(key,value) VALUES('provider-accounts',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value]).map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// Opens a second, read-only connection to the same desktop database.
+    /// In-memory and prototype stores have no shared file to reopen.
+    pub fn open_reader(&self) -> Result<Self, String> {
+        if self.shared.is_none() || self.path == Path::new(":memory:") {
+            return Err("This store has no separate read-only connection".into());
+        }
+        self.shared_search_reader()
+    }
     /// Legacy prototype fixtures. Desktop launches use open_desktop, including
     /// isolated development launches, so production history needs no conversion.
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -161,7 +169,8 @@ impl Store {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+          PRAGMA cache_size=-65536; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS native_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS native_sessions(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
             provider TEXT NOT NULL, cwd TEXT NOT NULL, provider_id TEXT,
@@ -343,6 +352,179 @@ impl Store {
             .map_err(|e| e.to_string())?;
         text.map(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
             .transpose()
+    }
+    /// Last assistant snippet cached per session, keyed by the session's
+    /// `updated_at` so stale previews are ignored without decoding history.
+    pub fn session_snippets(
+        &self,
+        wanted: &[(i64, u64)],
+    ) -> Result<std::collections::HashMap<i64, String>, String> {
+        let mut found = std::collections::HashMap::new();
+        if wanted.is_empty() {
+            return Ok(found);
+        }
+        if self.shared.is_some() {
+            return self.shared_session_snippets(wanted);
+        }
+        let mut query = self
+            .conn
+            .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'session-snippet:%'")
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for (key, raw) in rows {
+            let Some(id) = key
+                .strip_prefix("session-snippet:")
+                .and_then(|id| id.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let Some(&(_, updated_at)) = wanted.iter().find(|(wanted, _)| *wanted == id) else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if value["updated_at"].as_u64() == Some(updated_at) {
+                    if let Some(text) = value["text"].as_str() {
+                        found.insert(id, text.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Saves a session's snippet for a known `updated_at`.
+    pub fn save_session_snippet(
+        &self,
+        id: i64,
+        updated_at: u64,
+        snippet: &str,
+    ) -> Result<(), String> {
+        let value = serde_json::json!({"updated_at": updated_at, "text": snippet}).to_string();
+        self.save_setting(&format!("session-snippet:{id}"), &value)
+    }
+
+    /// Saves a session's snippet stamped with its current stored `updated_at`.
+    /// Called when a turn settles so Projects & threads can read it later
+    /// without decoding the conversation.
+    pub fn update_session_snippet(&self, id: i64, snippet: &str) -> Result<(), String> {
+        use rusqlite::OptionalExtension;
+        let updated_at: Option<i64> = if self.shared.is_some() {
+            self.conn
+                .query_row(
+                    &format!(
+                        "SELECT updated_at FROM {} WHERE id=?1",
+                        self.shared_metadata()
+                    ),
+                    [self.persisted_session_id(id)?],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT updated_at FROM native_sessions WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        };
+        let Some(updated_at) = updated_at else {
+            return Ok(());
+        };
+        self.save_session_snippet(id, updated_at.max(0) as u64, snippet)
+    }
+
+    /// The provider account selected for this session, without loading its
+    /// transcript or settings. Mirrors [`Self::agent_settings`]'s priority:
+    /// remote receipts first, then the shared column (or native sidecar).
+    pub fn session_account_id(&self, id: i64) -> Result<Option<String>, String> {
+        let remote = id < 0 || self.remote_session(id)?.is_some();
+        if remote {
+            if let Some(raw) = self.setting(&format!("remote-agent:{id}"))? {
+                let settings: crate::agent::Settings = serde_json::from_str(&raw)
+                    .map_err(|e| format!("Cannot read remote settings: {e}"))?;
+                return Ok(Some(settings.account.id));
+            }
+            if id < 0 || self.shared.is_none() {
+                return Ok(None);
+            }
+        }
+        if self.shared.is_some() {
+            return self.shared_session_account_id(id);
+        }
+        use rusqlite::OptionalExtension;
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM native_settings WHERE key=?1",
+                [format!("agent:{id}")],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        text.map(|raw| {
+            serde_json::from_str::<crate::agent::Settings>(&raw)
+                .map(|settings| settings.account.id)
+                .map_err(|e| e.to_string())
+        })
+        .transpose()
+    }
+    /// Replaces one turn's receipt in the session's settings sidecar without
+    /// loading or rewriting the conversation. Other settings (model, picker
+    /// state, revision) stay untouched.
+    pub fn save_turn_info(
+        &self,
+        id: i64,
+        turn: usize,
+        info: &crate::agent::TurnInfo,
+    ) -> Result<(), String> {
+        if id < 0 || self.remote_session(id)?.is_some() {
+            let key = format!("remote-agent:{id}");
+            let mut settings: crate::agent::Settings = self
+                .setting(&key)?
+                .map(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+                .transpose()?
+                .unwrap_or_default();
+            settings.turns.insert(turn, info.clone());
+            return self.save_setting(
+                &key,
+                &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
+            );
+        }
+        if self.shared.is_some() {
+            return self.shared_save_turn_info(id, turn, info);
+        }
+        let key = format!("agent:{id}");
+        use rusqlite::OptionalExtension;
+        let mut settings: crate::agent::Settings = self
+            .conn
+            .query_row(
+                "SELECT value FROM native_settings WHERE key=?1",
+                [&key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .map(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+            .transpose()?
+            .unwrap_or_default();
+        settings.turns.insert(turn, info.clone());
+        let encoded = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, encoded],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
     /// Read workspace membership without loading every session's full agent settings.
     pub fn session_worktrees(
@@ -1284,6 +1466,60 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_account_id_and_turn_info_match_full_agent_settings() {
+        let store = super::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let session = store.create("codex", "/project").unwrap();
+        let mut settings = crate::agent::Settings {
+            revision: 7,
+            model: Some("next-model".into()),
+            ..Default::default()
+        };
+        settings.account.id = "acct-native".into();
+        store.save_agent_settings(session.id, &settings).unwrap();
+        let expected = store
+            .agent_settings(session.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .id;
+        assert_eq!(
+            store.session_account_id(session.id).unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+        let info = crate::agent::TurnInfo {
+            provider: "codex".into(),
+            model: "Turn Model".into(),
+            model_id: Some("turn-model".into()),
+            provider_turn_id: Some("turn-id".into()),
+            duration_ms: 9000,
+            duration_known: true,
+            ..Default::default()
+        };
+        store.save_turn_info(session.id, 3, &info).unwrap();
+        let saved = store.agent_settings(session.id).unwrap().unwrap();
+        assert_eq!(saved.revision, 7);
+        assert_eq!(saved.model.as_deref(), Some("next-model"));
+        assert_eq!(saved.account.id, expected);
+        assert_eq!(saved.turns[&3].model, "Turn Model");
+        assert_eq!(saved.turns[&3].duration_ms, 9000);
+        assert_eq!(saved.turns[&3].provider_turn_id.as_deref(), Some("turn-id"));
+        // A remote receipt keeps the same priority as full settings.
+        let mut remote = crate::agent::Settings::default();
+        remote.account.id = "acct-remote".into();
+        store.save_agent_settings(-42, &remote).unwrap();
+        let full = store.agent_settings(-42).unwrap().unwrap();
+        assert_eq!(full.account.id, "acct-remote");
+        assert_eq!(
+            store.session_account_id(-42).unwrap().as_deref(),
+            Some("acct-remote")
+        );
+        store.save_turn_info(-42, 1, &info).unwrap();
+        let saved = store.agent_settings(-42).unwrap().unwrap();
+        assert_eq!(saved.account.id, "acct-remote");
+        assert_eq!(saved.turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
+    }
+
     #[test]
     fn removed_worktree_keeps_history_and_requires_reattachment() {
         let mut store = super::Store::open(std::path::Path::new(":memory:")).unwrap();

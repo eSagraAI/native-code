@@ -84,6 +84,7 @@ impl Shell {
                             // tab must not be rebound to a new host conversation.
                             if this.workspace.tab_of(id).is_none() {
                                 this.session_summaries.remove(&id);
+                                this.session_observations.remove(&id);
                                 this.sessions.remove(&id);
                             }
                         }

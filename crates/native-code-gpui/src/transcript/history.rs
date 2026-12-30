@@ -12,6 +12,7 @@ pub(crate) type HistoryPager = Arc<dyn Fn(i64, bool) -> Result<HistoryPage, Stri
 pub(crate) struct PreparedHistory {
     rows: Vec<Row>,
     parsers: HashMap<usize, MarkdownParser>,
+    facts: Vec<Option<Arc<ToolFacts>>>,
 }
 impl PreparedHistory {
     /// Run on the history loader, before handing its result to the UI.
@@ -22,7 +23,12 @@ impl PreparedHistory {
             0
         };
         let parsers = prepare_parsers(&rows[start..], start, bot);
-        Self { rows, parsers }
+        let facts = tool_facts_for(&rows);
+        Self {
+            rows,
+            parsers,
+            facts,
+        }
     }
 }
 
@@ -71,7 +77,7 @@ impl TranscriptView {
             return;
         }
         self.prepared_parsers = history.parsers;
-        self.patch(0, history.rows, cx);
+        self.patch_view_with_facts(0, history.rows, history.facts, cx);
         self.settle_pending_jump(cx);
     }
 
@@ -225,9 +231,12 @@ impl TranscriptView {
         self.source_bytes = page.rows.iter().fold(self.source_bytes, |bytes, row| {
             bytes.saturating_add(row.text.capacity().saturating_add(row.role.capacity()))
         });
+        let mut facts = tool_facts_for(&page.rows);
         let mut source = page.rows;
         source.append(&mut self.source);
         self.source = source;
+        facts.append(&mut self.facts);
+        self.facts = facts;
         self.latest_visuals = visuals::latest_publications(&self.source);
         for (turn, info) in page.turns {
             self.turns.entry(turn).or_insert(info);
@@ -420,6 +429,7 @@ impl TranscriptView {
             following: self.list.is_following_tail(),
         });
         self.source = Vec::new();
+        self.facts.clear();
         self.latest_visuals.clear();
         self.source_bytes = 0;
         self.history_start = 0;
@@ -476,6 +486,7 @@ impl TranscriptView {
         self.drop_older_history();
         // Reopening also handles a source that became empty in another window.
         self.source = Vec::new();
+        self.facts.clear();
         self.latest_visuals.clear();
         self.source_bytes = 0;
         self.messages = Vec::new();

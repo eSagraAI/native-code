@@ -152,6 +152,89 @@ fn grouping_matches_react_limits_order_and_live_deduplication() {
 }
 
 #[test]
+fn filenames_keeps_the_naive_top_forty_order_and_highlights() {
+    fn naive(
+        files: &[ProjectFile],
+        query: &str,
+        recent: &[String],
+    ) -> Vec<(String, i64, Vec<Range<usize>>)> {
+        let mut hits: Vec<_> = files
+            .iter()
+            .filter_map(|f| {
+                let (mut score, highlights) = if let Some((s, h)) = fuzzy(query, &f.name) {
+                    (s + 400, h)
+                } else {
+                    (fuzzy(query, &f.relative)?.0, vec![])
+                };
+                if let Some(ix) = recent.iter().position(|p| p == &f.path) {
+                    score += (30 - ix.min(30)) as i64 * 8;
+                }
+                Some((f.relative.clone(), score, highlights))
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.0.len().cmp(&b.0.len()))
+                .then(a.0.cmp(&b.0))
+        });
+        hits.truncate(40);
+        hits
+    }
+    let mut files = Vec::new();
+    for i in 0..300 {
+        let name = match i % 5 {
+            0 => format!("Search{}.rs", i),
+            1 => format!("search_{i}.ts"),
+            2 => format!("reSearch_{i}.ts"),
+            3 => format!("component_{i}.rs"),
+            _ => format!("sidebar-search-{i}.rs"),
+        };
+        let relative = if i % 7 == 0 {
+            format!("src/search/{name}")
+        } else if i % 3 == 0 {
+            format!("crates/{name}")
+        } else {
+            name.clone()
+        };
+        files.push(ProjectFile {
+            path: format!("/repo/{relative}"),
+            relative,
+            name,
+        });
+    }
+    // Duplicate relative lengths and scores exercise every tie-break.
+    files.push(ProjectFile {
+        path: "/repo/a/search.rs".into(),
+        relative: "a/search.rs".into(),
+        name: "search.rs".into(),
+    });
+    files.push(ProjectFile {
+        path: "/repo/b/search.rs".into(),
+        relative: "b/search.rs".into(),
+        name: "search.rs".into(),
+    });
+    let recent: Vec<String> = files
+        .iter()
+        .skip(280)
+        .step_by(3)
+        .map(|f| f.path.clone())
+        .collect();
+    for (query, recent) in [
+        ("search", recent.as_slice()),
+        ("src srch", recent.as_slice()),
+        ("search.rs", &[]),
+        ("no-such-file", recent.as_slice()),
+    ] {
+        let expected = naive(&files, query, recent);
+        let actual: Vec<_> = filenames(&files, query, recent)
+            .into_iter()
+            .map(|hit| (hit.meta, hit.score, hit.highlights))
+            .collect();
+        assert_eq!(actual, expected, "query {query:?}");
+    }
+}
+
+#[test]
 fn fuzzy_tokens_filename_priority_and_utf8_ranges_match_react() {
     assert!(fuzzy("İ", "İstanbul").is_some());
     assert!(fuzzy("side srch", "Fix sidebar search").is_some());

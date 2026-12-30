@@ -32,6 +32,71 @@ mod visual_tests;
 use persistence::PendingSave;
 pub(crate) type Database = Arc<Mutex<Store>>;
 
+/// Read-only connection cache by writer identity. `Weak` entries let a dead
+/// store's reader be discarded, and the pointer check prevents reuse.
+static READ_STORES: std::sync::LazyLock<
+    std::sync::RwLock<
+        std::collections::HashMap<usize, (std::sync::Weak<Mutex<Store>>, Arc<Mutex<Store>>)>,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+/// A read connection that never waits behind a save on the writer lock.
+/// Falls back to the writer for in-memory stores or if opening fails.
+#[derive(Clone)]
+pub(crate) struct ReadStore {
+    inner: Arc<Mutex<Store>>,
+}
+impl ReadStore {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+        let started = std::time::Instant::now();
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Native session store unavailable".to_string())?;
+        let waited = started.elapsed();
+        if waited >= SLOW_STORE {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Waited {} ms for the read session store ({})",
+                waited.as_millis(),
+                std::thread::current().name().unwrap_or("worker"),
+            );
+        }
+        Ok(guard)
+    }
+}
+
+pub(crate) fn read_store(store: &Database) -> ReadStore {
+    let key = Arc::as_ptr(store) as usize;
+    if let Ok(cache) = READ_STORES.read() {
+        if let Some((weak, reader)) = cache.get(&key) {
+            if weak
+                .upgrade()
+                .is_some_and(|writer| Arc::ptr_eq(&writer, store))
+            {
+                return ReadStore {
+                    inner: reader.clone(),
+                };
+            }
+        }
+    }
+    let opened = locked(store)
+        .and_then(|db| db.open_reader())
+        .ok()
+        .map(|reader| Arc::new(Mutex::new(reader)));
+    match opened {
+        Some(reader) => {
+            if let Ok(mut cache) = READ_STORES.write() {
+                cache.insert(key, (Arc::downgrade(store), reader.clone()));
+            }
+            ReadStore { inner: reader }
+        }
+        None => ReadStore {
+            inner: store.clone(),
+        },
+    }
+}
+
 /// A project-less session stores `~` as its cwd so every surface recognizes
 /// "Sin proyecto"; provider processes still need a real directory (the user's
 /// home) to spawn in.
@@ -127,6 +192,187 @@ pub(crate) struct Update {
     pub(crate) status: String,
     pub(crate) finished: bool,
 }
+
+/// A streaming update may be folded into the next frame's update when it only
+/// carries progress: no boundary (finish, approval, question, delivery,
+/// configuration, worktree, background or title) may be crossed while merging.
+pub(super) fn can_coalesce(update: &Update) -> bool {
+    !update.finished
+        && update.worktree_cwd.is_none()
+        && update.commands.is_none()
+        && !update.turn_ready
+        && update.follow_up_delivered.is_empty()
+        && update.follow_up_errors.is_empty()
+        && update.delivered.is_none()
+        && update.config_settings.is_none()
+        && update.title.is_none()
+        && update.handoff.is_none()
+        && update.background.is_none()
+        && update.approvals.is_empty()
+        && update.approvals_resolved.is_empty()
+        && update.questions.is_empty()
+        && update.questions_resolved.is_empty()
+}
+
+/// Folds `next` into `target` as one row patch. Returns `next` back (leaving
+/// `target` untouched) when the two updates cannot be represented as one patch.
+pub(super) fn coalesce_into(target: &mut Update, next: Update) -> Result<(), Update> {
+    if !can_coalesce(&next) || next.start > target.start + target.rows.len() {
+        return Err(next);
+    }
+    if next.start <= target.start {
+        target.start = next.start;
+        target.rows = next.rows;
+    } else {
+        target.rows.truncate(next.start - target.start);
+        target.rows.extend(next.rows);
+    }
+    target.provider_turn_id = next.provider_turn_id.or(target.provider_turn_id.take());
+    target.provider_id = next.provider_id.or(target.provider_id.take());
+    target.model = next.model.or(target.model.take());
+    target.turn_identity = next.turn_identity.or(target.turn_identity.take());
+    target.config_model = next.config_model.or(target.config_model.take());
+    target.context = next.context.or(target.context.take());
+    target.metrics = next.metrics.or(target.metrics.take());
+    target.usage_limit = next.usage_limit.or(target.usage_limit.take());
+    if !next.status.is_empty() {
+        target.status = next.status;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod stream_coalesce_tests {
+    use super::*;
+
+    fn progress(start: usize, rows: Vec<Row>, status: &str) -> Update {
+        Update {
+            worktree_cwd: None,
+            commands: None,
+            provider_turn_id: None,
+            turn_ready: false,
+            follow_up_delivered: Vec::new(),
+            follow_up_errors: Vec::new(),
+            delivered: None,
+            start,
+            rows,
+            provider_id: None,
+            model: None,
+            turn_identity: None,
+            config_model: None,
+            config_settings: None,
+            title: None,
+            context: None,
+            metrics: None,
+            usage_limit: None,
+            background: None,
+            approvals: Vec::new(),
+            approvals_resolved: Vec::new(),
+            questions: Vec::new(),
+            questions_resolved: Vec::new(),
+            handoff: None,
+            status: status.into(),
+            finished: false,
+        }
+    }
+
+    fn row(text: &str) -> Row {
+        Row {
+            role: "assistant".into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
+    #[test]
+    fn coalescing_appends_suffixes_and_keeps_the_latest_progress() {
+        let mut first = progress(2, vec![row("a"), row("b")], "Working…");
+        first.model = Some("m".into());
+        let mut next = progress(4, vec![row("c")], "Streaming…");
+        next.metrics = Some(Default::default());
+        assert!(coalesce_into(&mut first, next).is_ok());
+        assert_eq!(first.start, 2);
+        let texts: Vec<_> = first.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "c"]);
+        assert_eq!(first.status, "Streaming…");
+        assert_eq!(first.model.as_deref(), Some("m"));
+        assert!(first.metrics.is_some());
+        // Replacing a row at the same start drops the superseded suffix.
+        let replacement = progress(3, vec![row("B2"), row("C2")], "");
+        assert!(coalesce_into(&mut first, replacement).is_ok());
+        let texts: Vec<_> = first.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "B2", "C2"]);
+        assert_eq!(first.status, "Streaming…");
+    }
+
+    #[test]
+    fn coalescing_stops_at_finish_approvals_questions_delivery_and_gaps() {
+        for boundary in [
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.finished = true;
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.approvals.push(native_code_core::agent::Approval {
+                    id: "approval".into(),
+                    title: String::new(),
+                    detail: String::new(),
+                    can_remember: false,
+                });
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.questions.push(native_code_core::agent::Question {
+                    id: "question".into(),
+                    title: String::new(),
+                    items: Vec::new(),
+                    auto_resolve_at: None,
+                });
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.delivered = Some("message".into());
+                update
+            },
+            {
+                let mut update = progress(4, vec![row("x")], "");
+                update.config_settings = Some(Default::default());
+                update
+            },
+            progress(9, vec![row("gap")], ""),
+        ] {
+            let mut first = progress(2, vec![row("a"), row("b")], "Working…");
+            let snapshot = format!(
+                "{:?}",
+                first
+                    .rows
+                    .iter()
+                    .map(|r| r.text.clone())
+                    .collect::<Vec<_>>()
+            );
+            let returned = coalesce_into(&mut first, boundary).expect_err("must not merge");
+            assert_eq!(returned.start == 9 || returned.start == 4, true);
+            assert_eq!(
+                snapshot,
+                format!(
+                    "{:?}",
+                    first
+                        .rows
+                        .iter()
+                        .map(|r| r.text.clone())
+                        .collect::<Vec<_>>()
+                )
+            );
+            assert_eq!(first.status, "Working…");
+        }
+    }
+}
+
 /// A progress note is one card row, like the other cards a Bot posts.
 fn append_note(transcript: &mut Transcript, note: &serde_json::Value) -> usize {
     let at = transcript.begin("bot-card");
@@ -150,32 +396,155 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
+/// Incremented whenever a settled turn records usage, so in-memory budget
+/// copies know when to refresh.
+static USAGE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn usage_epoch() -> u64 {
+    USAGE_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn note_usage_recorded() {
+    USAGE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// In-memory budget snapshots by store identity, so send/launch gates read
+/// budgets without waiting on the store lock.
+static BUDGET_OVERVIEWS: std::sync::LazyLock<
+    std::sync::RwLock<
+        std::collections::HashMap<usize, native_code_core::usage_ledger::BudgetOverview>,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+fn budget_store_key(store: &Database) -> usize {
+    Arc::as_ptr(store) as usize
+}
+
+pub(crate) fn publish_budget_overview(
+    store: &Database,
+    overview: &native_code_core::usage_ledger::BudgetOverview,
+) {
+    if let Ok(mut snapshots) = BUDGET_OVERVIEWS.write() {
+        snapshots.insert(budget_store_key(store), overview.clone());
+    }
+}
+
+/// The first active budget block for `bot_id` from the last published
+/// overview of this store, or the global cap when no Bot is named.
+pub(crate) fn budget_block_for(
+    store: &Database,
+    bot_id: Option<&str>,
+) -> Option<native_code_core::usage_ledger::BudgetBlock> {
+    let snapshots = BUDGET_OVERVIEWS.read().ok()?;
+    let overview = snapshots.get(&budget_store_key(store))?;
+    overview.block_for(bot_id)
+}
+
+/// Longer than this and whoever held the store was visibly holding others up.
+const SLOW_HOLD: Duration = Duration::from_millis(100);
+
+/// Where the store is currently held, for contention reports.
+static STORE_HOLDER: std::sync::Mutex<Option<&'static std::panic::Location<'static>>> =
+    std::sync::Mutex::new(None);
+
+/// Limits slow-hold reports to one per caller every ten seconds.
+fn slow_hold_due(at: &'static std::panic::Location<'static>) -> bool {
+    use std::sync::OnceLock;
+    static LOGGED: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(&'static str, u32), std::time::Instant>>,
+    > = OnceLock::new();
+    let now = std::time::Instant::now();
+    let mut logged = LOGGED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match logged.get(&(at.file(), at.line())) {
+        Some(last) if now.duration_since(*last) < Duration::from_secs(10) => false,
+        _ => {
+            logged.insert((at.file(), at.line()), now);
+            true
+        }
+    }
+}
+
+/// A `Store` locked by [`locked`] that names whoever waited or held it too long.
+pub(crate) struct StoreGuard<'a> {
+    guard: Option<std::sync::MutexGuard<'a, Store>>,
+    caller: &'static std::panic::Location<'static>,
+    at: std::time::Instant,
+}
+impl std::ops::Deref for StoreGuard<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        self.guard.as_ref().expect("store guard")
+    }
+}
+impl std::ops::DerefMut for StoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.guard.as_mut().expect("store guard")
+    }
+}
+impl Drop for StoreGuard<'_> {
+    fn drop(&mut self) {
+        let held = self.at.elapsed();
+        // Release the store before logging so the app log never runs inside it.
+        drop(self.guard.take());
+        if let Ok(mut holder) = STORE_HOLDER.lock() {
+            *holder = None;
+        }
+        if held >= SLOW_HOLD && slow_hold_due(self.caller) {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Held the session store for {} ms at {}:{} ({})",
+                held.as_millis(),
+                self.caller.file(),
+                self.caller.line(),
+                std::thread::current().name().unwrap_or("worker"),
+            );
+        }
+    }
+}
+
 /// Longer than this and whoever asked was visibly held up.
 const SLOW_STORE: Duration = Duration::from_millis(250);
 
 #[track_caller]
-pub(crate) fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+pub(crate) fn locked(store: &Database) -> Result<StoreGuard<'_>, String> {
     let unavailable = || "Native session store unavailable".to_string();
-    match store.try_lock() {
-        Ok(store) => return Ok(store),
+    let caller = std::panic::Location::caller();
+    let guard = match store.try_lock() {
+        Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(_)) => return Err(unavailable()),
-        Err(std::sync::TryLockError::WouldBlock) => (),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let started = std::time::Instant::now();
+            let guard = store.lock().map_err(|_| unavailable())?;
+            let waited = started.elapsed();
+            if waited >= SLOW_STORE {
+                let holder = STORE_HOLDER.lock().ok().and_then(|holder| *holder);
+                let holder = holder.map_or_else(
+                    || "unknown caller".to_string(),
+                    |at| format!("{}:{}", at.file(), at.line()),
+                );
+                log::warn!(
+                    target: "native_code_gpui::app_log",
+                    "Waited {} ms for the session store at {}:{} ({}) held by {holder}",
+                    waited.as_millis(),
+                    caller.file(),
+                    caller.line(),
+                    std::thread::current().name().unwrap_or("worker"),
+                );
+            }
+            guard
+        }
+    };
+    if let Ok(mut holder) = STORE_HOLDER.lock() {
+        *holder = Some(caller);
     }
-    let started = std::time::Instant::now();
-    let guard = store.lock().map_err(|_| unavailable())?;
-    let waited = started.elapsed();
-    if waited >= SLOW_STORE {
-        let caller = std::panic::Location::caller();
-        log::warn!(
-            target: "native_code_gpui::app_log",
-            "Waited {} ms for the session store at {}:{} ({})",
-            waited.as_millis(),
-            caller.file(),
-            caller.line(),
-            std::thread::current().name().unwrap_or("worker"),
-        );
-    }
-    Ok(guard)
+    Ok(StoreGuard {
+        guard: Some(guard),
+        caller,
+        at: std::time::Instant::now(),
+    })
 }
 
 fn display_model_name(kind: Kind, model: &str) -> String {
@@ -1921,6 +2290,14 @@ fn run_turn_using(
         );
         if let Err(error) = persistence::save_turn_receipt(&store, summary.id, turn, info) {
             status = format!("{status} · Saving turn metadata failed: {error}");
+        }
+        if let Some(snippet) = crate::preview_text::last_assistant_text(&transcript.rows, 140)
+            && let Err(error) = persistence::save_turn_snippet(&store, summary.id, &snippet)
+        {
+            log::warn!(
+                target: "native_code_gpui::app_log",
+                "Could not cache the turn snippet for Projects: {error}"
+            );
         }
         if let Err(error) = usage {
             status = format!("{status} · Saving usage failed: {error}");

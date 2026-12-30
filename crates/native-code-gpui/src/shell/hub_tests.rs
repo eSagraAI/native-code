@@ -69,6 +69,46 @@ fn computer_pip_opens_drags_resizes_and_closes_without_stealing_focus(cx: &mut T
 }
 
 #[gpui::test]
+fn active_capabilities_reads_the_cache_while_the_store_lock_is_held(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, _) = window(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (done_sender, done_receiver) = std::sync::mpsc::channel();
+    window
+        .update(visual, |shell, _, cx| {
+            let _ = shell.active_capabilities(cx);
+        })
+        .unwrap();
+    let store = window
+        .read_with(visual, |shell, _| shell.store.clone())
+        .unwrap();
+    let holder = std::thread::spawn(move || {
+        let _guard = store.lock().unwrap();
+        let _ = sender.send(());
+        let _ = done_receiver.recv_timeout(std::time::Duration::from_secs(5));
+    });
+    receiver.recv().unwrap();
+    let started = std::time::Instant::now();
+    window
+        .update(visual, |shell, _, cx| {
+            // First call may resolve once (or read the existing cached value);
+            // both calls must never wait on the held store lock.
+            let _ = shell.active_capabilities(cx);
+            let _ = shell.active_capabilities(cx);
+        })
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(16),
+        "active_capabilities waited on the held store lock: {elapsed:?}"
+    );
+    let _ = done_sender.send(());
+    holder.join().unwrap();
+}
+
+#[gpui::test]
 fn thread_capabilities_gate_browser_hub_entry_and_persist(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, a, b) = window(cx);

@@ -1,0 +1,176 @@
+# Rendimiento
+
+Registro de los arreglos de rendimiento y de lo que se midió de verdad. La
+auditoría base está resumida en las secciones A–D del informe interno de
+auditoría (referencias P0-1, P0-2, P1-1…). Lo que no se midió se indica como
+**pendiente**.
+
+## Transcripción y streaming (P0-1, pasos 1-2 y 6)
+
+- `crates/native-code-gpui/src/transcript.rs`: `TranscriptView` mantiene
+  `facts: Vec<Option<Arc<ToolFacts>>>` alineado con `source`; `ToolFacts` guarda
+  `Arc<ToolCall>`, panel, paso web/imagen, conector, fallo y recibos de sesión.
+  Se calcula solo para los mensajes modificados en `patch_view`, en
+  `PreparedHistory::new` y al recortar historial; `stop_streaming` lo refresca
+  en las filas que cancela.
+- `transcript/phases.rs`, `transcript/activity_panel.rs`,
+  `transcript/git_turns.rs`, `transcript/tools/{image,web}.rs`: rebuilds, fases,
+  grupos web, lanzamientos, pasos fallidos, estadísticas de actividad y tarjetas
+  leen `ToolFacts` / `Arc<ToolCall>` en vez de volver a parsear el JSON de cada
+  fila.
+- `conversation.rs` + `runtime.rs`: el bucle de recepción agrupa con `try_recv`
+  las actualizaciones de progreso en un único parche por frame; no cruza
+  `finished`, aprobaciones, preguntas, entrega, configuración, worktree,
+  background ni título.
+- Contador `transcript:tool_parse` (registro de frames): una lectura por fila
+  modificada; cero en régimen de streaming con herramientas ya cargadas.
+
+### Medición
+
+Ventana de 8 s tras 3 s de calentamiento, `REPLAY_TOOLS=N REPLAY_TOOL_KB=16`
+con el replay de `scripts/perf/fake-claude-stream.py`, binario **`native-dev`**
+compilado en el worktree (`%TEMP%\nc-work-target`), registro de frames con
+`NATIVE_CODE_FRAME_LOG`.
+
+| Escenario | Antes (informe de auditoría) | Después (medido ahora, `native-dev`) |
+| --- | --- | --- |
+| 300 herramientas de 16 KB + texto | Hilo principal 70-85 %; 1 fps; hasta 450-670 ms/s en `rebuild_rows` | Media 36 fps (mín. 26), hilo principal medio 18,1 % (máx. 28,1 %), `transcript:tool_parse=0` en régimen |
+| 800 herramientas de 16 KB + texto | 0 fps desde el segundo 6; 40,6 s de CPU en 45 s; congelación | Media 34,9 fps (mín. 25), hilo principal medio 16,1 % (máx. 21,7 %), ningún segundo sin frames, `transcript:tool_parse=0` |
+
+Los datos de «Antes» son los publicados por la auditoría (perfil release y A/B);
+no se reconstruyó el binario base para repetirlos. Los datos «Después» son de
+esta rama.
+
+## Presupuestos de Bots (P0-2)
+
+- `bots/budgets.rs` lee `budget_overview` en memoria (`BudgetOverview::block_for`
+  en core) sin candado del almacén.
+- `bots/scheduler.rs` calcula `blocked_bot_ids` una vez por tick, solo notifica
+  si cambia el resumen del planificador, refresca presupuestos tras registrar
+  gasto y vuelve a comprobar el límite en el trabajo de fondo antes de lanzar.
+- Test `bots::tests::scheduler_tick_returns_while_the_store_lock_is_held`: el
+  tick termina en menos de 5 ms con el candado retenido en otro hilo.
+
+## Persistencia y consultas ligeras (P1-1, P1-2, P0-3 paso 4)
+
+- `Store::session_account_id` y `Store::save_turn_info` evitan descodificar la
+  conversación para el chequeo de cuenta y el recibo de turno; el bloque de
+  contexto del guardado usa un solo candado. Paridad nativa/compartida/remota
+  probada, incluso con `blocks_json` ilegible.
+- P1-4 parcial: `Conversation::new` registra la suscripción de cambios de
+  planes/tareas en segundo plano (sin candado en el hilo de interfaz) y
+  `Conversation::load` lee ajustes, historial, contexto, follow-ups, cursor de
+  historial, capacidad de sandbox, backdrop y chat meta bajo un solo candado.
+- `projects_threads.rs` toma el candado una vez por hilo al pedir extractos y
+  lee extractos cacheados por `updated_at` desde el sidecar en una sola pasada;
+  los hilos sin extracto o con `updated_at` nuevo se cargan y guardan su
+  extracto para la siguiente vez. Al cerrar un turno, `runtime` guarda el
+  extracto de la última respuesta (`Store::update_session_snippet`).
+- Escritores SQLite: `WAL` + `synchronous=NORMAL` + `cache_size=-65536`
+  (seguro ante cierre de la app; un corte de luz puede perder el último commit).
+  El escritor compartido conserva los bloques descodificados del último
+  `load`/`write_rows` y los reutiliza mientras `PRAGMA data_version` no cambie;
+  si otra conexión confirma, recarga y mantiene la comprobación de revisión.
+- El guardado de streaming (`PendingSave::flush`) usa `prepare_shared_write`
+  sobre la conexión de lectura: mezcla los bloques y codifica el JSON fuera
+  del candado del escritor. `commit_prepared_write` abre una transacción
+  `BEGIN IMMEDIATE`, comprueba un ticket (`PRAGMA data_version` del escritor +
+  generación local por sesión) y escribe el blob ya codificado en un solo
+  `UPDATE`; si otro commit o edición externa cambió la sesión, rechaza o pide
+  reintento y conserva la comprobación de revisión. La prueba
+  `prepared_blob_write_rejects_stale_tickets_and_external_edits` cubre ticket
+  obsoleto y edición externa.
+Medido con `probe_prepared_write_of_a_long_thread` (`native-dev`, WAL,
+6 guardados tras calentar): 5 MB — preparar/codificar mediana 30,3 ms,
+commit con candado mediana 29,4 ms (máx 30,3); 15 MB — preparar/codificar
+mediana 91,3 ms, commit con candado mediana 88,9 ms (máx 90,1). La
+preparación ya queda fuera del candado, pero el `UPDATE` del blob dentro de
+`BEGIN IMMEDIATE` sigue reteniéndolo ~89 ms con 15 MB: **no cumple** el
+objetivo de <20 ms; hace falta la migración a bloques por fila (P1-14), que
+no se implementó. Tiempos de bloqueo de Projects con 120 hilos no medidos.
+
+## Paleta de comandos (P1-6)
+
+- `search::fuzzy_score` puntúa sin crear rangos; `search::filenames` conserva
+  los 40 mejores en un montículo y solo construye `Hit` para esos, con el mismo
+  orden y resaltados (test de paridad contra la implementación ingenua).
+- `SearchView` calcula nombres de fichero en segundo plano con control de
+  consulta/cancelación; títulos, proyectos y resultados conocidos siguen
+  inmediatos. **Pendiente:** medir teclas/ms con 20.000 ficheros.
+
+## Conexión de lectura, capacidades y presupuestos (P0-3 paso 1, P1-4)
+
+- `Store::open_reader` abre una conexión `SQLITE_OPEN_READ_ONLY` sobre el mismo
+  WAL; `runtime::read_store` la cachea por identidad del escritor y cae al
+  escritor en almacenes en memoria. `main` la precalienta antes de abrir la
+  primera ventana. Historial, paginación, extractos de Projects, presupuestos,
+  plan de sesión, uso de la barra, lectura de ajustes/necesidades/notificaciones
+  y comprobaciones de recuperación de edición leen por ahí. La revisión
+  (`snapshots`) se comparte entre escritor y lector (`Arc<Mutex<…>>`) para que
+  la detección de sobrescritura obsoleta siga activa; el escritor conserva su
+  caché de bloques por `PRAGMA data_version`.
+- Capacidades: `capabilities::generation()` se invalida al guardar overrides
+  globales, de hilo o de Bot; `Shell::active_capabilities` cachea el resultado
+  del Bot/hilo activo y no toca el almacén en cada actualización.
+- Envío: `runtime::publish_budget_overview` guarda el resumen en memoria por
+  almacén (publicado por Bots y por el sondeo de presupuestos) y
+  `Conversation::budget_block_for_send` lee de ahí sin candado; el trabajo de
+  fondo sigue comprobando el límite antes de lanzar. Test con candado retenido:
+  `active_capabilities` y el envío bloqueado terminan en <16 ms.
+- Suscripción de plan y carga de conversación ya no bloquean el hilo de
+  interfaz (se registran/leen en segundo plano o con la conexión de lectura).
+  **Pendiente:** `subscribe_todo_changes` sigue necesitando el candado para
+  registrarse (se hace fuera del hilo de interfaz); medir apertura, cambio de
+  pestaña y envío con el candado retenido 2 s en la app real no se hizo.
+
+## Correo, Inbox y suscripciones (P2-2, P2-4, P2-5)
+
+- `Email::message_list` usa `ListState` (lista virtualizada) en lugar de
+  construir hasta 200 filas por render; `list_scroll` pasa a `ListState` y
+  `move_selection` usa `scroll_to_reveal_item`.
+- `Inbox::visible_items` cachea la lista filtrada por fuente, búsqueda,
+  filtros serializados, equipos ocultos, revisión de snapshot y minuto; se
+  invalida al cambiar cualquiera de ellos.
+- `Shell::session_observations` guarda las suscripciones por sesión y las borra
+  al olvidar/eliminar una sesión (local o remota). Browser y PiP ocultos ya no
+  consultan al servicio (solo comprueban vida cada 500 ms; al mostrarse hacen
+  un `tick` inmediato). Los chats ocultos sondean interacción cada 2 s en vez
+  de 450 ms. `needs_you` baja de 500 ms a 2 s con ventana activa y 5 s oculta;
+  el último mensaje de un Bot para el catálogo móvil se busca desde el final
+  (`mobile::transcript::last_message`) y las lecturas de historial móvil usan
+  la conexión de lectura.
+- **Pendiente:** medir el peor frame con 200 correos / 1.000 elementos; no se
+  hizo una prueba de abrir/cerrar 200 sesiones para contar suscripciones; no se
+  hicieron canales `watch` para eliminar los sondeos restantes.
+
+## Diagnóstico y plataformas (P1-8, P3-2, P3-3)
+
+- `frame_log.rs` escribe segundos con 0 frames si el hilo principal superó el
+  50 %; `hang_watchdog.rs` registra la última operación marcada de la interfaz;
+  `runtime::locked` nombra a quien retiene y a quien espera más de 100/250 ms;
+  el resumen de arranque se registra en `info`.
+- `resources::usage` implementa CPU y presión de memoria en Windows
+  (`GetSystemTimes` / `GlobalMemoryStatusEx`) y Linux (`/proc/stat`,
+  `/proc/meminfo`), con la misma escala que macOS (1 normal, 2 aviso, 4 crítico).
+- `fs_watch.rs` en Linux registra vigilantes no recursivos solo en directorios
+  relevantes (omite `node_modules`, `target`, objetos de `.git`…).
+- Cachés de hover de GitHub y salud MCP limitadas a 256 entradas.
+- `shell.rs` agrupa los guardados de estado de ventana por mover/redimensionar
+  en un único trabajo 250 ms después del último cambio; `latest_state` se
+  actualiza al instante y `on_app_quit` guarda sin espera (los tests usan la
+  ruta inmediata).
+
+## Lo que queda fuera de esta rama
+
+Sin implementar (o solo parcial): agregados incrementales por turno y
+actualización de solo filas reveladas en `animate_frame` (P0-1 pasos 3-5),
+bloques por fila con migración/copia (P0-3 paso 3 / P1-14), cola de escritura
+de salas y tarjetas (P1-3), resto de escrituras en el hilo principal (P1-5),
+chats de Bot incrementales (P1-7), sondeos restantes sin canales de aviso
+(P2-4), shell separado del chat (P2-3), CPU de arranque (P2-1) y perfil LTO
+(P3-1). P2-2 tiene virtualización de Email y caché de Inbox sin medir el peor
+frame; P2-6
+queda con debounce sin medir el redimensionado de 5 s con el candado ocupado.
+P1-5 ya migró lecturas enumeradas, pero quedan escrituras síncronas (To-dos,
+Inbox, salas, capacidades/backdrop de conversación) y el aviso de desarrollo
+para detectar futuras llamadas en el hilo principal.
