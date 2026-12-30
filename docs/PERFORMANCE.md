@@ -174,3 +174,59 @@ queda con debounce sin medir el redimensionado de 5 s con el candado ocupado.
 P1-5 ya migró lecturas enumeradas, pero quedan escrituras síncronas (To-dos,
 Inbox, salas, capacidades/backdrop de conversación) y el aviso de desarrollo
 para detectar futuras llamadas en el hilo principal.
+
+## Remaining checklist: transcript tail caches (item 4, P0-1 steps 3-5)
+
+- `transcript/phases.rs`: `Activity` caches the phase scan for the whole
+  source. A patch confined to the last message restores the committed prefix
+  and re-processes only the tail; supported tail rows (plain tool calls,
+  reasoning, prose and passing rows) update the open phase incrementally.
+  Pinned panels, connector runs, compactions, background jobs and
+  leading-thought hiding fall back to the full collector. `Phases::Group`
+  keeps its source members and an incremental `SummaryState`, so a phase
+  header no longer re-summarises every tool call.
+- `transcript.rs`: `TurnCache` keeps each turn's assistant rows, work rows,
+  failed plain rows, connector rows and launch candidates; `turn_snapshot`
+  derives the final/awaiting answer, fold target, cached connector runs,
+  cached git card and failed-step count without rescanning the turn. Tail
+  patches refresh only the affected message's cache entries; prose-only
+  streamed updates do not invalidate the derived runs/git card.
+- Tail-only patches (a supported `Activity::sync` outside the fold transition
+  and without web/image card tools) rebuild only the changed message instead
+  of rewinding to the first tool of the group or the turn. The phase header
+  (title, counts, active state), the previous member's rail tail and the
+  windowed-phase set are refreshed in place. `animate_frame` takes the same
+  tail path when only the live assistant message reveals words.
+- `ToolFacts` stores a precomputed `SummaryItem`; `activity::summary` remains
+  as a thin wrapper over `SummaryState` for other callers.
+- `scripts/perf/fake-claude-stream.py` supports `REPLAY_TOOLS` and
+  `REPLAY_TOOL_KB` (tool calls with 10 ms spacing followed by the streamed
+  reply), as used by the measurements below.
+
+### Measurements
+
+Windows x64, `native-dev` profile from this branch, isolated `NATIVE_CODE_DATA_DIR`,
+replay run with `REPLAY_SECONDS=40`, `REPLAY_TOOLS={300,800}`,
+`REPLAY_TOOL_KB=16` (`REPLAY_MARK` is created when tool emission ends and the
+text delta stream starts). `main` is the frame log's per-second main-thread
+CPU. "Burst" covers the tool-emission seconds (3 s for 300 tools, 8 s for 800
+tools after the first app frame); "text" covers the seconds after
+`REPLAY_MARK`.
+
+| Scenario | Before (base `9109d7a`, same replay) | After (this branch) |
+| --- | --- | --- |
+| 300 tools of 16 KB, burst | up to 70–85 % in the audit profile; 24.8–35.5 % in the captured burst seconds (`fps=1` stalls) | 10.9–33.8 % (mean 23.2 %), no stall second |
+| 300 tools of 16 KB, text after tools | 24.8–45.1 % (mean 28.5 %) | 7.8–18.7 % (mean 14.0 %) |
+| 800 tools of 16 KB, burst | 43.3–93.9 %, three seconds above 50 % | 23.4–48.4 % (mean 30.9 %), no second above 50 % |
+| 800 tools of 16 KB, text after tools | 17.0–27.8 % | 15.6–24.7 % |
+
+`transcript:tool_parse` stays at one parse per modified tool row (two per tool
+call: Running and Completed) and zero during the text stream. The summary
+pass only runs when a rendered phase header exists; folded phases skip it.
+
+Checks after the last edit: `cargo fmt --manifest-path
+crates/native-code-gpui/Cargo.toml --all -- --check`; `cargo check --locked
+--manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile
+native-dev`; `cargo test ... transcript::` — 224 passed, 1 failed (the
+pre-existing `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`
+failure already documented on `dev`).

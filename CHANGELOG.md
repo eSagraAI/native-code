@@ -26,6 +26,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Incremental transcript phases and turn caches (P0-1 steps 3-5):** the chat
+  transcript keeps a cached phase scan (`Activity`) that extends only the tail
+  message on streaming patches, plus per-turn aggregates (`TurnCache`) and an
+  incremental phase summary, so tool bursts no longer rebuild the whole tool
+  group or rescan the turn on every update. Tail-only patches rebuild just the
+  changed message and refresh the phase header and rail tail in place; reveal
+  frames reuse the same tail path. The replay CLI accepts `REPLAY_TOOLS` and
+  `REPLAY_TOOL_KB` to generate 16 KB tool bursts for profiling.
 - **Performance audit follow-up (P0-1, P0-2, P0-3, P1-1, P1-2, P1-4, P1-5, P1-6, P1-8, P2-2, P2-4, P2-5, P2-6, P3-2, P3-3):**
   the transcript caches parsed tool facts (`ToolFacts`, `Arc<ToolCall>`) and reuses them
   across rebuilds, phases, web groups, activity panels, launch cards and git turns;

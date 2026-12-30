@@ -65,6 +65,7 @@ pub(super) fn parse_tool(text: &str) -> Option<ToolCall> {
 /// phase scan, activity panel and card instead of parsing the payload again.
 pub(crate) struct ToolFacts {
     pub call: Arc<ToolCall>,
+    pub summary: crate::activity::SummaryItem,
     pub panel: Option<Panel>,
     pub web_step: Option<WebStep>,
     pub image_step: Option<ImageStep>,
@@ -99,8 +100,10 @@ impl ToolFacts {
                 id.map(|id| (action == "sessions.start", id))
             })
             .collect();
+        let summary = crate::activity::SummaryItem::from_call(&call);
         Some(Self {
             call: Arc::new(call),
+            summary,
             panel,
             web_step,
             image_step,
@@ -626,42 +629,6 @@ impl Follow {
     }
 }
 
-/// Like [`run_launches`], reading tool calls from cached facts instead of
-/// parsing every row again.
-pub(super) fn run_launches_with_facts(
-    source: &[Row],
-    facts: &[Option<Arc<ToolFacts>>],
-    turn: usize,
-    end: usize,
-    known: impl Fn(i64) -> bool,
-) -> Vec<i64> {
-    let mut found = Vec::new();
-    let mut at = turn;
-    while at < end {
-        let next = (at + 1..end).find(|&i| source[i].first).unwrap_or(end);
-        if source[at].role == "bot-launch" {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&source[at].text)
-                && let Some(id) = value["sessionId"]
-                    .as_i64()
-                    .or_else(|| native_code_core::bot::work::session_handle(&value["sessionId"]))
-                && !found.contains(&id)
-            {
-                found.push(id);
-            }
-        } else if source[at].role == "tool"
-            && let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref())
-        {
-            for &(started, id) in &facts.launches {
-                if (started || known(id)) && !found.contains(&id) {
-                    found.push(id);
-                }
-            }
-        }
-        at = next;
-    }
-    found
-}
-
 /// botSpawnedSessions: sessions the run at `turn..end` started with
 /// `sessions.start`, and those `known` to be launched that it followed up with
 /// `sessions.send`.
@@ -970,6 +937,38 @@ impl PhaseLayout {
     }
 }
 
+/// Per-turn aggregates derived from source rows and cached tool facts. Tail
+/// patches update them incrementally so streaming does not rescan the turn.
+#[derive(Default)]
+struct TurnCache {
+    end: usize,
+    assistant_rows: Vec<usize>,
+    /// Tool and background-job rows, in source order.
+    work_rows: Vec<usize>,
+    failed_plain_rows: Vec<usize>,
+    connector_rows: Vec<usize>,
+    /// `(row, kind, id)`: kind 0 = bot-launch row, 1 = started, 2 = handle to look up.
+    launch_candidates: Vec<(usize, u8, i64)>,
+    version: u64,
+    runs_version: u64,
+    runs: Option<Arc<phases::ShownRuns>>,
+    git_key: Option<(u64, bool, Option<usize>)>,
+    git_card: Option<Arc<git_turns::GitCard>>,
+}
+
+struct TurnSnapshot {
+    end: usize,
+    awaiting_answer: Option<usize>,
+    final_answer: Option<usize>,
+    has_work: bool,
+    ready: bool,
+    git_card: Option<Arc<git_turns::GitCard>>,
+    turn_runs_apply: bool,
+    runs: Arc<phases::ShownRuns>,
+    failed_work: usize,
+    launches: Vec<i64>,
+}
+
 pub(crate) struct TranscriptView {
     selection: selection::Selection,
     selection_focus: Option<gpui::FocusHandle>,
@@ -979,6 +978,10 @@ pub(crate) struct TranscriptView {
     /// Parsed tool-call facts aligned with `source`, kept in sync by
     /// `patch_view`, history loads and `stop_streaming`.
     facts: Vec<Option<Arc<ToolFacts>>>,
+    /// Phase scan over the whole source, extended incrementally on tail patches.
+    activity: Option<Arc<phases::Activity>>,
+    /// Per-turn derived aggregates keyed by turn start row.
+    turn_cache: HashMap<usize, TurnCache>,
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
@@ -2694,12 +2697,6 @@ impl TranscriptView {
                         || (internal && r.role == "assistant"))
             })
     }
-    /// botSpawnedSessions: sessions a run's `sessions.start` calls accepted.
-    fn run_launches(&self, turn: usize, end: usize) -> Vec<i64> {
-        run_launches_with_facts(&self.source, &self.facts, turn, end, |id| {
-            self.launches.contains_key(&id)
-        })
-    }
     /// The live state of the sessions this Bot launched, for their cards.
     /// Entries for launch cards whose session is not tracked by a roster stay
     /// as last computed instead of dropping their live state.
@@ -3545,6 +3542,8 @@ impl TranscriptView {
             work_item_cards: Default::default(),
             source: Vec::new(),
             facts: Vec::new(),
+            activity: None,
+            turn_cache: HashMap::new(),
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
@@ -3772,6 +3771,7 @@ impl TranscriptView {
                 .saturating_add(self.source[ix].text.len());
             self.facts[ix] = ToolFacts::parse(&self.source[ix].text).map(Arc::new);
         }
+        self.invalidate_analysis();
         let now = Instant::now();
         for reveal in self.reveals.values_mut() {
             reveal.settle(now);
@@ -3800,6 +3800,7 @@ impl TranscriptView {
             HashSet::new()
         };
         self.streaming = streaming;
+        self.invalidate_analysis();
         if streaming {
             self.active_provider_turn_id = None;
             self.live_start = self.source.len();
@@ -4104,6 +4105,243 @@ impl TranscriptView {
             at = end;
         }
     }
+    /// Drops the cached phase scan and turn aggregates after source or facts
+    /// changed outside `patch_view_inner`.
+    pub(super) fn invalidate_analysis(&mut self) {
+        self.activity = None;
+        self.turn_cache.clear();
+    }
+    fn ensure_activity(&mut self) -> Arc<phases::Activity> {
+        if let Some(activity) = &self.activity {
+            return activity.clone();
+        }
+        let activity = Arc::new(phases::Activity::build(
+            &self.source,
+            &self.facts,
+            self.streaming,
+        ));
+        self.activity = Some(activity.clone());
+        activity
+    }
+    /// Updates the cached phase scan for a patch. Returns `true` when the
+    /// patch only touched the last message and was processed incrementally.
+    fn sync_activity(&mut self, first_changed: usize, old_len: usize) -> bool {
+        if let Some(mut activity) = self.activity.take()
+            && let Some(inner) = Arc::get_mut(&mut activity)
+            && inner.sync(
+                &self.source,
+                &self.facts,
+                self.streaming,
+                first_changed,
+                old_len,
+            )
+        {
+            self.activity = Some(activity);
+            return true;
+        }
+        self.activity = Some(Arc::new(phases::Activity::build(
+            &self.source,
+            &self.facts,
+            self.streaming,
+        )));
+        false
+    }
+    fn extend_turn_cache(
+        source: &[Row],
+        facts: &[Option<Arc<ToolFacts>>],
+        entry: &mut TurnCache,
+        from: usize,
+        end: usize,
+    ) {
+        let mut at = from.min(end);
+        while at < end {
+            let role = source[at].role.as_str();
+            match role {
+                "assistant" => entry.assistant_rows.push(at),
+                "tool" => {
+                    entry.work_rows.push(at);
+                    if let Some(facts) = facts.get(at).and_then(|facts| facts.as_deref()) {
+                        if facts.is_failed_plain() {
+                            entry.failed_plain_rows.push(at);
+                        }
+                        if facts.panel.is_none() && facts.connector.is_some() {
+                            entry.connector_rows.push(at);
+                        }
+                        for &(started, id) in &facts.launches {
+                            entry
+                                .launch_candidates
+                                .push((at, if started { 1 } else { 2 }, id));
+                        }
+                    }
+                }
+                "interjection" => {
+                    if phases::job(&source[at]).is_some() {
+                        entry.work_rows.push(at);
+                    }
+                }
+                "bot-launch" => {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&source[at].text)
+                        && let Some(id) = value["sessionId"].as_i64().or_else(|| {
+                            native_code_core::bot::work::session_handle(&value["sessionId"])
+                        })
+                    {
+                        entry.launch_candidates.push((at, 0, id));
+                    }
+                }
+                _ => {}
+            }
+            let mut next = at + 1;
+            while next < end && !source[next].first {
+                next += 1;
+            }
+            at = next;
+        }
+    }
+    fn build_turn_cache(&self, turn: usize) -> TurnCache {
+        let len = self.source.len();
+        let end = (turn.min(len)..len)
+            .find(|&i| self.source[i].is_prompt())
+            .unwrap_or(len);
+        let mut entry = TurnCache {
+            end,
+            version: 1,
+            ..Default::default()
+        };
+        Self::extend_turn_cache(&self.source, &self.facts, &mut entry, turn, end);
+        entry
+    }
+    fn last_turn_key(&self) -> Option<usize> {
+        let prompt = self.source.iter().rposition(Row::is_prompt)?;
+        Some(
+            (prompt..self.source.len())
+                .find(|&i| !self.source[i].is_prompt())
+                .unwrap_or(self.source.len()),
+        )
+    }
+    /// Refreshes the cached aggregates of the last turn after a tail patch.
+    fn patch_turn_cache(&mut self, affected_from: usize, text_only_assistant: bool) {
+        if self.turn_cache.is_empty() {
+            return;
+        }
+        let len = self.source.len();
+        let last_turn = match self.last_turn_key() {
+            Some(turn) => turn,
+            None => 0,
+        };
+        if affected_from < last_turn || !self.turn_cache.contains_key(&last_turn) {
+            if affected_from >= last_turn && !self.turn_cache.contains_key(&last_turn) {
+                return;
+            }
+            self.turn_cache.clear();
+            return;
+        }
+        let entry = self.turn_cache.get_mut(&last_turn).unwrap();
+        let cut = |rows: &mut Vec<usize>| {
+            let keep = rows.partition_point(|&row| row < affected_from);
+            rows.truncate(keep);
+        };
+        cut(&mut entry.assistant_rows);
+        cut(&mut entry.work_rows);
+        cut(&mut entry.failed_plain_rows);
+        cut(&mut entry.connector_rows);
+        let keep = entry
+            .launch_candidates
+            .partition_point(|&(row, _, _)| row < affected_from);
+        entry.launch_candidates.truncate(keep);
+        entry.end = len;
+        Self::extend_turn_cache(&self.source, &self.facts, entry, affected_from, len);
+        if !text_only_assistant {
+            entry.version = entry.version.wrapping_add(1);
+        }
+    }
+    /// Snapshot of a turn's derived aggregates. Reuses cached runs and git
+    /// card when only streaming text changed.
+    fn turn_snapshot(&mut self, turn: usize, activity: &phases::Activity) -> TurnSnapshot {
+        let mut entry = match self.turn_cache.remove(&turn) {
+            Some(entry) => entry,
+            None => self.build_turn_cache(turn),
+        };
+        let end = entry.end;
+        let last_assistant = entry.assistant_rows.last().copied();
+        let awaiting_answer = last_assistant.filter(|&at| !self.answer_visible(at));
+        let final_answer = entry
+            .assistant_rows
+            .iter()
+            .rev()
+            .copied()
+            .find(|&at| self.answer_visible(at));
+        let has_work = !self.bot
+            && final_answer
+                .is_some_and(|answer| entry.work_rows.first().is_some_and(|&work| work < answer));
+        let ready = final_answer.is_some_and(|answer| self.answer_visible(answer));
+        let fold_target = final_answer.filter(|_| has_work && ready);
+        self.fold_targets.insert(turn, fold_target);
+        let fold_closed = self.fold_work
+            && has_work
+            && ready
+            && !self.work_folds.get(&turn).copied().unwrap_or(false);
+        let turn_runs_apply = self.bot || fold_closed;
+        let needs_runs = if self.bot && !self.show_activity {
+            false
+        } else {
+            self.bot || fold_closed
+        };
+        let runs = if needs_runs {
+            if entry.runs_version != entry.version || entry.runs.is_none() {
+                let runs: Vec<phases::ConnectorRun> = if entry.connector_rows.is_empty() {
+                    Vec::new()
+                } else {
+                    activity
+                        .phases()
+                        .runs
+                        .iter()
+                        .filter(|run| run.start >= turn && run.start < end)
+                        .cloned()
+                        .collect()
+                };
+                entry.runs = Some(Arc::new(phases::ShownRuns::new(phases::runs_by_app(runs))));
+                entry.runs_version = entry.version;
+            }
+            entry.runs.clone().unwrap_or_default()
+        } else {
+            Arc::new(phases::ShownRuns::default())
+        };
+        let failed_work = if fold_closed {
+            let before = final_answer.unwrap_or(end);
+            entry.failed_plain_rows.partition_point(|&at| at < before)
+        } else {
+            0
+        };
+        let git_key = (entry.version, self.streaming, final_answer);
+        if entry.git_key != Some(git_key) {
+            entry.git_card = self.git_card(turn, end, final_answer);
+            entry.git_key = Some(git_key);
+        }
+        let git_card = entry.git_card.clone();
+        let mut launches = Vec::new();
+        for &(_, kind, id) in &entry.launch_candidates {
+            let include = match kind {
+                0 | 1 => true,
+                _ => self.launches.contains_key(&id),
+            };
+            if include && !launches.contains(&id) {
+                launches.push(id);
+            }
+        }
+        self.turn_cache.insert(turn, entry);
+        TurnSnapshot {
+            end,
+            awaiting_answer,
+            final_answer,
+            has_work,
+            ready,
+            git_card,
+            turn_runs_apply,
+            runs,
+            failed_work,
+            launches,
+        }
+    }
     fn patch_view_inner(
         &mut self,
         start: usize,
@@ -4129,6 +4367,16 @@ impl TranscriptView {
         }
         let known = self.source.len();
         let rows_len = rows.len();
+        let old_msg_start = if start < known {
+            let mut ix = start;
+            while ix > 0 && !self.source[ix].first {
+                ix -= 1;
+            }
+            Some(ix)
+        } else {
+            None
+        };
+        let old_role = old_msg_start.map(|ix| self.source[ix].role.clone());
         let old_has_visual =
             start < known && self.source[start..].iter().any(|row| row.role == "visual");
         let new_has_visual = rows.iter().any(|row| row.role == "visual");
@@ -4173,6 +4421,33 @@ impl TranscriptView {
                 }
             }
         }
+        let new_msg_start = {
+            let mut ix = start.min(self.source.len().saturating_sub(1));
+            while ix > 0 && !self.source[ix].first {
+                ix -= 1;
+            }
+            ix
+        };
+        let affected_from = old_msg_start.map_or(new_msg_start, |old| old.min(new_msg_start));
+        let text_only_assistant =
+            old_msg_start == Some(affected_from) && old_role.as_deref() == Some("assistant") && {
+                let mut at = affected_from;
+                let mut all = true;
+                while at < self.source.len() {
+                    if self.source[at].role != "assistant" {
+                        all = false;
+                        break;
+                    }
+                    let mut next = at + 1;
+                    while next < self.source.len() && !self.source[next].first {
+                        next += 1;
+                    }
+                    at = next;
+                }
+                all
+            };
+        let tail_ok = self.sync_activity(start, known);
+        self.patch_turn_cache(affected_from, text_only_assistant);
         // New publications (updates or tombstones) change which row of an id
         // renders: refresh the caches and rebuild from the earliest row that
         // showed the previous publication or placed it in prose.
@@ -4416,6 +4691,7 @@ impl TranscriptView {
         self.outline.patched(&self.source, start);
         // A newly placed visual leaves its own row earlier in the turn, so the
         // whole turn rebuilds rather than just the changed suffix.
+        let expanded = placed || affected_start.is_some();
         let start = if placed {
             self.source[..start]
                 .iter()
@@ -4425,7 +4701,13 @@ impl TranscriptView {
             start
         };
         let start = affected_start.map_or(start, |earlier| start.min(earlier));
-        self.rebuild(start, cx);
+        let tail_ok = tail_ok && !expanded;
+        if tail_ok {
+            self.rebuild_rows_inner(start, true, cx);
+            cx.notify();
+        } else {
+            self.rebuild(start, cx);
+        }
     }
     fn rebuild(&mut self, start: usize, cx: &mut Context<Self>) {
         self.rebuild_rows(start, cx);
@@ -4433,6 +4715,9 @@ impl TranscriptView {
     }
     /// `rebuild` for a caller that notifies itself.
     fn rebuild_rows(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.rebuild_rows_inner(start, false, cx);
+    }
+    fn rebuild_rows_inner(&mut self, start: usize, tail_ok: bool, cx: &mut Context<Self>) {
         crate::hang_watchdog::mark_ui_op("transcript:rebuild");
         self.sync_activity_panels(cx);
         #[cfg(test)]
@@ -4486,6 +4771,22 @@ impl TranscriptView {
                 .any(phases::is_work)
         });
         let layout_changed = self.fold_targets.get(&current_turn).copied().flatten() != target;
+        let tail_ok = tail_ok
+            && !self.bot
+            && !self.document
+            && !layout_changed
+            && self
+                .facts
+                .get(start.min(self.facts.len())..)
+                .is_none_or(|facts| {
+                    facts
+                        .iter()
+                        .flatten()
+                        .all(|facts| facts.web_step.is_none() && facts.image_step.is_none())
+                });
+        let activity_arc = self.ensure_activity();
+        let activity = activity_arc.phases();
+        let live_runs = activity_arc.shown_runs();
         let known_message = self.messages.iter().any(|m| {
             m.start <= start
                 && m.role == "assistant"
@@ -4494,38 +4795,46 @@ impl TranscriptView {
                     .get(start)
                     .is_some_and(|r| r.role == "assistant")
         });
-        let mut message_ix = self
-            .messages
-            .partition_point(|m| m.start <= start)
-            .saturating_sub(1);
-        while message_ix > 0
-            && matches!(
-                self.messages[message_ix].role.as_str(),
-                "tool" | "reasoning" | "interjection"
-            )
-            && matches!(
-                self.messages[message_ix - 1].role.as_str(),
-                "tool" | "reasoning" | "interjection"
-            )
-        {
-            message_ix -= 1;
-        }
-        if (layout_changed
-            || !known_message
-            || self.source.get(start).is_none_or(|r| r.role != "assistant"))
-            && self.source[..start.min(self.source.len())]
-                .iter()
-                .rev()
-                .take_while(|r| !r.is_prompt())
-                .any(phases::is_work)
-        {
+        let appending_new_message = tail_ok
+            && self.source.get(start).is_some_and(|r| r.first)
+            && self.messages.last().is_none_or(|m| m.start < start);
+        let mut message_ix = if appending_new_message {
+            self.messages.len()
+        } else {
+            self.messages
+                .partition_point(|m| m.start <= start)
+                .saturating_sub(1)
+        };
+        if !tail_ok {
             while message_ix > 0
-                && !matches!(
+                && matches!(
+                    self.messages[message_ix].role.as_str(),
+                    "tool" | "reasoning" | "interjection"
+                )
+                && matches!(
                     self.messages[message_ix - 1].role.as_str(),
-                    "user" | "bot-system"
+                    "tool" | "reasoning" | "interjection"
                 )
             {
                 message_ix -= 1;
+            }
+            if (layout_changed
+                || !known_message
+                || self.source.get(start).is_none_or(|r| r.role != "assistant"))
+                && self.source[..start.min(self.source.len())]
+                    .iter()
+                    .rev()
+                    .take_while(|r| !r.is_prompt())
+                    .any(phases::is_work)
+            {
+                while message_ix > 0
+                    && !matches!(
+                        self.messages[message_ix - 1].role.as_str(),
+                        "user" | "bot-system"
+                    )
+                {
+                    message_ix -= 1;
+                }
             }
         }
         let current_turn_rows = {
@@ -4534,7 +4843,8 @@ impl TranscriptView {
                 message.display_start.min(self.rows.len())
             })
         };
-        if !self.bot
+        if !tail_ok
+            && !self.bot
             && (self.facts[current_turn..current_end.min(self.facts.len())]
                 .iter()
                 .flatten()
@@ -4574,12 +4884,16 @@ impl TranscriptView {
                 message_ix -= 1;
             }
         }
-        let source_start = if message_ix == 0 {
+        let source_start = if appending_new_message {
+            start
+        } else if message_ix == 0 {
             self.history_start
         } else {
             self.messages[message_ix].start
         };
-        let display_start = if message_ix == 0 {
+        let display_start = if appending_new_message {
+            self.rows.len()
+        } else if message_ix == 0 {
             0
         } else {
             // A hidden opening message can inherit a pinned run's later
@@ -4605,15 +4919,13 @@ impl TranscriptView {
             .collect();
         let mut previous: HashMap<_, _> = self
             .messages
-            .split_off(message_ix)
+            .split_off(message_ix.min(self.messages.len()))
             .into_iter()
             .map(|m| (m.start, m))
             .collect();
         self.rows.truncate(display_start);
-        let mut activity =
-            phases::collect_with_facts(&self.source, &self.facts, source_start, self.streaming);
         let (web_groups, web_group_member) =
-            collect_web_search_groups(&self.source, &self.facts, source_start, &activity);
+            collect_web_search_groups(&self.source, &self.facts, source_start, activity);
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4624,10 +4936,12 @@ impl TranscriptView {
         let mut ready = false;
         let mut git_card: Option<Arc<git_turns::GitCard>> = None;
         let mut git_live_shown = false;
-        let live_runs = phases::ShownRuns::new(std::mem::take(&mut activity.runs));
-        let mut turn_runs = phases::ShownRuns::default();
+        let mut turn_runs: Arc<phases::ShownRuns> = Arc::new(phases::ShownRuns::default());
         let mut turn_runs_apply = false;
         let mut failed_work = 0;
+        let mut launches: Vec<i64> = Vec::new();
+        let mut last_awaiting: Option<usize> = None;
+        let mut touched_groups: Vec<usize> = Vec::new();
         while at < self.source.len() {
             let mut end = at + 1;
             while end < self.source.len() && !self.source[end].first {
@@ -4635,10 +4949,18 @@ impl TranscriptView {
             }
             let role = self.source[at].role.clone();
             let is_prompt = self.source[at].is_prompt();
-            let text: String = self.source[at..end]
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect();
+            let text: String = if role == "tool"
+                && !self.bot
+                && self.facts.get(at).is_some_and(|facts| facts.is_some())
+            {
+                // Tool rows render from cached facts; skip cloning their JSON.
+                String::new()
+            } else {
+                self.source[at..end]
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect()
+            };
             // Older native versions saved user cancellation as an error row.
             let stopped_notice = role == "error" && text.trim() == "Stopped";
             let (display_text, attachments) = if role == "user" {
@@ -4669,61 +4991,32 @@ impl TranscriptView {
                         .rposition(|r| r.is_prompt())
                         .map_or(0, |i| i + 1)
                 };
-                turn_end = (turn..self.source.len())
-                    .find(|&i| self.source[i].is_prompt())
-                    .unwrap_or(self.source.len());
-                awaiting_answer = (turn..turn_end)
-                    .rev()
-                    .find(|&i| self.source[i].role == "assistant" && self.source[i].first)
-                    .filter(|&i| !self.answer_visible(i));
-                final_answer = (turn..turn_end).rev().find(|&i| {
-                    self.source[i].role == "assistant"
-                        && self.source[i].first
-                        && self.answer_visible(i)
-                });
-                // A Bot's work stays in its activity panel, never folded inline.
-                has_work = !self.bot
-                    && final_answer.is_some_and(|answer| {
-                        self.source[turn..answer].iter().any(phases::is_work)
-                    });
-                ready = final_answer.is_some_and(|answer| self.answer_visible(answer));
-                self.fold_targets
-                    .insert(turn, final_answer.filter(|_| has_work && ready));
-                git_card = self.git_card(turn, turn_end, final_answer);
+                let snap = self.turn_snapshot(turn, &activity_arc);
+                turn_end = snap.end;
+                awaiting_answer = snap.awaiting_answer;
+                last_awaiting = snap.awaiting_answer;
+                final_answer = snap.final_answer;
+                has_work = snap.has_work;
+                ready = snap.ready;
+                git_card = snap.git_card;
                 git_live_shown = false;
-                let fold_closed = self.fold_work
-                    && has_work
-                    && ready
-                    && !self.work_folds.get(&turn).copied().unwrap_or(false);
-                turn_runs = if self.bot && !self.show_activity {
-                    // Bot activity is off; its connectors are part of it.
-                    phases::ShownRuns::default()
-                } else if self.bot || fold_closed {
-                    // With the rest of the work out of sight, one row per app
-                    // says what the turn did in it.
-                    phases::ShownRuns::new(phases::runs_by_app(
-                        phases::collect_with_facts(
-                            &self.source[..turn_end],
-                            &self.facts[..turn_end.min(self.facts.len())],
-                            turn,
-                            false,
-                        )
-                        .runs,
-                    ))
-                } else {
-                    phases::ShownRuns::default()
-                };
-                turn_runs_apply = self.bot || fold_closed;
-                failed_work = if fold_closed {
-                    self.failed_steps(turn, final_answer.unwrap_or(turn_end))
-                } else {
-                    0
-                };
+                turn_runs = snap.runs;
+                turn_runs_apply = snap.turn_runs_apply;
+                failed_work = snap.failed_work;
+                launches = snap.launches;
+            }
+            if tail_ok
+                && !is_prompt
+                && activity.at(at).is_none()
+                && let Some(group) = activity.group_ending_at(at)
+                && group.start < source_start
+            {
+                touched_groups.push(group.start);
             }
             let runs = if turn_runs_apply {
-                &turn_runs
+                turn_runs.as_ref()
             } else {
-                &live_runs
+                live_runs
             };
             let connector = runs.at(at).cloned();
             let in_run = runs.contains(at);
@@ -4857,7 +5150,7 @@ impl TranscriptView {
                 let (title, icon) = if group.calls.is_empty() {
                     (if active { "Thinking…" } else { "Thought" }.into(), "minus")
                 } else {
-                    crate::activity::summary(&group.calls, active)
+                    group.summary(active)
                 };
                 let done = group
                     .calls
@@ -4869,6 +5162,17 @@ impl TranscriptView {
                     .iter()
                     .filter(|call| matches!(call.state, ToolState::Failed | ToolState::Cancelled))
                     .count();
+                if tail_ok
+                    && (active
+                        || (self.phase_scrolls.contains_key(&group.start)
+                            && !self
+                                .phases
+                                .get(&group.start)
+                                .copied()
+                                .unwrap_or(self.phase_opens(active))))
+                {
+                    self.windowed_phases.insert(group.start);
+                }
                 self.rows.push(UiRow {
                     key: (0, 0),
                     body: Body::Phase {
@@ -5095,6 +5399,12 @@ impl TranscriptView {
                     self.seen_steps.insert(at);
                 } else {
                     let web_group = web_groups.get(&at).cloned();
+                    if tail_ok
+                        && let Some(group) = phase.filter(|_| grouped)
+                        && group.start < source_start
+                    {
+                        touched_groups.push(group.start);
+                    }
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::Tool {
@@ -5354,7 +5664,7 @@ impl TranscriptView {
                 }
                 // A thread the Bot opened appears at once, even while the Bot
                 // is still working, so the user can follow it live.
-                for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                for (k, id) in launches.iter().copied().enumerate() {
                     self.rows.push(UiRow {
                         key: (at, usize::MAX - 64 + k.min(60)),
                         body: Body::Launch(id),
@@ -5368,7 +5678,7 @@ impl TranscriptView {
                 }
             }
             if !self.bot && !is_prompt && end == turn_end && !self.document {
-                for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                for (k, id) in launches.iter().copied().enumerate() {
                     self.rows.push(UiRow {
                         key: (at, usize::MAX - 64 + k.min(60)),
                         body: Body::Launch(id),
@@ -5431,6 +5741,125 @@ impl TranscriptView {
                 }
             }
             at = end;
+        }
+        if tail_ok && !touched_groups.is_empty() {
+            touched_groups.sort_unstable();
+            touched_groups.dedup();
+            for group_start in touched_groups {
+                let Some(group) = activity.at(group_start) else {
+                    continue;
+                };
+                let grouped =
+                    group.steps > 1 || (group.calls.len() == 1 && !group.calls[0].is_milestone());
+                let active = self.streaming
+                    && (group.end == self.source.len() || last_awaiting == Some(group.end));
+                // The member that used to close the phase loses its rail tail.
+                let first_new = group.members().partition_point(|&at| at < source_start);
+                if first_new > 0 {
+                    let previous = group.members()[first_new - 1];
+                    if let Some(msg_ix) = self
+                        .messages
+                        .partition_point(|m| m.start <= previous)
+                        .checked_sub(1)
+                        && self.messages[msg_ix].start == previous
+                    {
+                        let start_row = self.messages[msg_ix].display_start;
+                        let end_row = self
+                            .messages
+                            .get(msg_ix + 1)
+                            .map_or(self.rows.len(), |message| message.display_start)
+                            .min(self.rows.len());
+                        for ix in start_row..end_row {
+                            if self.rows[ix].key.0 == previous
+                                && let Body::Tool { tail, .. } = &mut self.rows[ix].body
+                                && *tail
+                            {
+                                *tail = false;
+                                self.list.remeasure_items(ix..ix + 1);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !grouped {
+                    continue;
+                }
+                let expanded = self.phase_scrolls.contains_key(&group_start)
+                    && !self
+                        .phases
+                        .get(&group_start)
+                        .copied()
+                        .unwrap_or(self.phase_opens(active));
+                if active || expanded {
+                    self.windowed_phases.insert(group_start);
+                } else {
+                    self.windowed_phases.remove(&group_start);
+                }
+                // A folded or hidden phase has no header row to refresh.
+                let Some(msg_ix) = self
+                    .messages
+                    .partition_point(|m| m.start <= group_start)
+                    .checked_sub(1)
+                    .filter(|&ix| self.messages[ix].start == group_start)
+                else {
+                    continue;
+                };
+                let start_row = self.messages[msg_ix].display_start;
+                let end_row = self
+                    .messages
+                    .get(msg_ix + 1)
+                    .map_or(self.rows.len(), |message| message.display_start)
+                    .min(self.rows.len());
+                let Some(ix) = (start_row..end_row).find(|&ix| {
+                    matches!(
+                        &self.rows[ix].body,
+                        Body::Phase { group: id, .. } if *id == group_start
+                    )
+                }) else {
+                    continue;
+                };
+                let (title, icon) = if group.calls.is_empty() {
+                    (if active { "Thinking…" } else { "Thought" }.into(), "minus")
+                } else {
+                    group.summary(active)
+                };
+                let done = group
+                    .calls
+                    .iter()
+                    .filter(|call| call.state != ToolState::Running)
+                    .count();
+                let failed = group
+                    .calls
+                    .iter()
+                    .filter(|call| matches!(call.state, ToolState::Failed | ToolState::Cancelled))
+                    .count();
+                if let Body::Phase {
+                    title: old_title,
+                    icon: old_icon,
+                    active: old_active,
+                    steps,
+                    done: old_done,
+                    failed: old_failed,
+                    ..
+                } = &mut self.rows[ix].body
+                {
+                    if *old_title != title
+                        || *old_icon != icon
+                        || *old_active != active
+                        || *steps != group.steps
+                        || *old_done != done
+                        || *old_failed != failed
+                    {
+                        *old_title = title;
+                        *old_icon = icon;
+                        *old_active = active;
+                        *steps = group.steps;
+                        *old_done = done;
+                        *old_failed = failed;
+                        self.list.remeasure_items(ix..ix + 1);
+                    }
+                }
+            }
         }
         self.push_live_step();
         self.push_running_jobs();
@@ -5560,24 +5989,26 @@ impl TranscriptView {
                 self.activity_open.contains(turn) || visible_panels.contains(turn)
             });
         }
-        self.windowed_phases = self
-            .rows
-            .iter()
-            .filter_map(|row| match row.body {
-                Body::Phase { group, active, .. }
-                    if active
-                        || (self.phase_scrolls.contains_key(&group)
-                            && !self
-                                .phases
-                                .get(&group)
-                                .copied()
-                                .unwrap_or(self.phase_opens(active))) =>
-                {
-                    Some(group)
-                }
-                _ => None,
-            })
-            .collect();
+        if !tail_ok {
+            self.windowed_phases = self
+                .rows
+                .iter()
+                .filter_map(|row| match row.body {
+                    Body::Phase { group, active, .. }
+                        if active
+                            || (self.phase_scrolls.contains_key(&group)
+                                && !self
+                                    .phases
+                                    .get(&group)
+                                    .copied()
+                                    .unwrap_or(self.phase_opens(active))) =>
+                    {
+                        Some(group)
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
         // A closing live phase keeps its bounded window for the exit. Once
         // settled, an explicitly opened group returns to virtualized rows.
         let opens_running = self.phase_opens(true);
@@ -5999,7 +6430,13 @@ impl TranscriptView {
             }
         }
         if let Some(start) = changed {
-            self.rebuild_rows(start, cx);
+            let latest = self.source.iter().rposition(|row| row.first).unwrap_or(0);
+            let tail = start == latest
+                && self
+                    .source
+                    .get(start)
+                    .is_some_and(|row| row.role == "assistant");
+            self.rebuild_rows_inner(start, tail, cx);
         }
         let mut removed = Vec::new();
         let offset = self.list.logical_scroll_top();
@@ -6362,17 +6799,6 @@ impl TranscriptView {
     }
     fn windowed_phase(&self, group: usize) -> bool {
         self.windowed_phases.contains(&group)
-    }
-    /// Failed steps of a turn that its closed fold hides. Connector work and
-    /// failed jobs keep rows of their own.
-    fn failed_steps(&self, turn: usize, end: usize) -> usize {
-        self.facts
-            .get(turn..end.min(self.facts.len()))
-            .unwrap_or(&[])
-            .iter()
-            .flatten()
-            .filter(|facts| facts.is_failed_plain())
-            .count()
     }
     /// The row of the job reported at `source_start`, when it is on screen.
     fn job_row_ix(&self, source_start: usize) -> Option<usize> {
@@ -10273,6 +10699,131 @@ mod patch_gap_tests {
             view.patch(5, vec![row("assistant", "Beyond the window")], cx);
             assert_eq!(view.source.len(), 1);
             assert_eq!(view.source[0].text, "Hello");
+        });
+    }
+}
+
+#[cfg(test)]
+mod incremental_tail_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn row(role: &str, text: &str) -> Row {
+        Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
+    fn call(index: usize, state: ToolState, output: &str) -> Row {
+        let mut tool = ToolCall::new(&format!("call-{index}"), "Bash");
+        tool.input = format!(r#"{{"command":"cargo check --step {index}"}}"#);
+        tool.output = output.to_owned();
+        tool.state = state;
+        row("tool", &serde_json::to_string(&tool).unwrap())
+    }
+
+    #[gpui::test]
+    fn tool_burst_joins_the_phase_incrementally_and_folds_into_one_answer(cx: &mut TestAppContext) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.visible = false;
+            view.streaming = true;
+            view.live_steps = true;
+            view.patch(0, vec![row("user", "Run checks")], cx);
+            let mut source_len = view.source.len();
+            for index in 0..40 {
+                view.patch(source_len, vec![call(index, ToolState::Running, "")], cx);
+                source_len += 1;
+                view.patch(
+                    source_len - 1,
+                    vec![call(index, ToolState::Completed, &"ok\n".repeat(32))],
+                    cx,
+                );
+                assert_eq!(view.source.len(), source_len);
+                assert_eq!(view.messages.len(), source_len);
+                let header = view
+                    .rows
+                    .iter()
+                    .find_map(|row| match &row.body {
+                        Body::Phase {
+                            group,
+                            steps,
+                            active,
+                            ..
+                        } => Some((*group, *steps, *active)),
+                        _ => None,
+                    })
+                    .expect("phase header");
+                assert_eq!(header, (1, index + 1, true));
+                let tools: Vec<_> = view
+                    .rows
+                    .iter()
+                    .filter_map(|row| match row.body {
+                        Body::Tool {
+                            group: Some(1),
+                            tail,
+                            ..
+                        } => Some((row.key.0, tail)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(tools.len(), index + 1);
+                assert!(
+                    tools[..tools.len() - 1].iter().all(|(_, tail)| !*tail),
+                    "only the last tool closes the rail"
+                );
+                assert_eq!(tools.last(), Some(&(source_len - 1, true)));
+                let cached = view.turn_cache.get(&1).expect("turn cache");
+                assert_eq!(cached.work_rows.len(), index + 1);
+                assert_eq!(
+                    view.activity
+                        .as_ref()
+                        .and_then(|activity| activity.phases().at(1))
+                        .map(|group| group.steps),
+                    Some(index + 1)
+                );
+            }
+            // The answer folds the whole phase and the cached turn follows the
+            // streaming prose without touching the tool rows again.
+            view.patch(source_len, vec![row("assistant", "All checks pass.")], cx);
+            source_len += 1;
+            assert_eq!(
+                view.fold_targets.get(&1).copied().flatten(),
+                Some(source_len - 1)
+            );
+            assert_eq!(
+                view.rows
+                    .iter()
+                    .filter(|row| matches!(row.body, Body::Tool { .. }))
+                    .count(),
+                0
+            );
+            let work_lines: Vec<_> = view
+                .rows
+                .iter()
+                .filter_map(|row| match &row.body {
+                    Body::WorkLine { turn, failed, .. } => Some((*turn, *failed)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(work_lines, vec![(1, 0)]);
+            view.patch(
+                source_len - 1,
+                vec![row("assistant", "All checks pass. Done.")],
+                cx,
+            );
+            assert_eq!(view.messages.len(), source_len);
+            let work_lines = view
+                .rows
+                .iter()
+                .filter(|row| matches!(row.body, Body::WorkLine { .. }))
+                .count();
+            assert_eq!(work_lines, 1);
+            let cached = view.turn_cache.get(&1).expect("turn cache");
+            assert_eq!(cached.work_rows.len(), 40);
         });
     }
 }

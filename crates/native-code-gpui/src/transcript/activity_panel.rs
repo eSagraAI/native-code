@@ -299,10 +299,12 @@ impl TranscriptView {
                 {
                     self.source.truncate(rows.len());
                     self.facts.truncate(rows.len());
+                    self.invalidate_analysis();
                     self.latest_visuals = super::visuals::latest_publications(&self.source);
                 } else {
                     self.source.truncate(rows.len());
                     self.facts.truncate(rows.len());
+                    self.invalidate_analysis();
                 }
                 self.source_bytes = self
                     .source
