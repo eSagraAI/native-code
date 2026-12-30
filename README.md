@@ -123,6 +123,10 @@ npm run check   # CI local completa: fmt, clippy, tests
 [Seguridad](SECURITY.md) ·
 [Changelog](CHANGELOG.md)
 
+## Socios
+
+- **[Malibu](https://malibu.tech/?ref=nativecode)** — el primer provider free de Native Code: empieza gratis con DeepSeek V4.1 Flash, login por navegador, sin API key que pegar y sin tarjeta.
+
 ## Licencia
 
 **MIT** — ver [`LICENSE`](LICENSE). Native Code parte del motor nativo

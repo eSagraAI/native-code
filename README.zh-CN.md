@@ -107,6 +107,10 @@ npm run check   # 完整本地 CI：fmt、clippy、tests
 [安全](SECURITY.md) ·
 [Changelog](CHANGELOG.md)
 
+## 合作伙伴
+
+- **[Malibu](https://malibu.tech/?ref=nativecode)** — Native Code 的第一个免费 provider：免费使用 DeepSeek V4.1 Flash，在浏览器中登录，无需粘贴 API key，也无需绑卡。
+
 ## 许可证
 
 **MIT** — 见 [`LICENSE`](LICENSE)。Native Code 以 Monocode 的原生引擎
