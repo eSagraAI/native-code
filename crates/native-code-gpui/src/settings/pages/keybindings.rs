@@ -340,6 +340,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
         when: "editorFocus",
         fixed: false,
     },
+    Binding {
+        command: "Chat: Toggle Dictation",
+        keys: "⌘⌥V",
+        when: "Active chat or session",
+        fixed: false,
+    },
 ];
 pub(super) fn quick_composer_label(p: &Preferences) -> String {
     p.keybindings
@@ -501,7 +507,7 @@ impl SettingsView {
         );
         page
     }
-    fn shortcut_row(&self, row: Binding, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn shortcut_row(&self, row: Binding, cx: &mut Context<Self>) -> AnyElement {
         let command = row.command;
         let recording = self.recording.as_deref() == Some(command);
         let modified = self.prefs.keybindings.contains_key(command);

@@ -74,6 +74,10 @@ sesiones: no vende tokens ni requiere claves propias.
   despiertan automatizaciones con eventos de tus apps.
 - **Capa de control** — servidores MCP, skills e instrucciones propios,
   inyectados por turno en cada harness sin tocar la config de ningún CLI.
+- **Dictado de voz local** — micro en el composer para transcribir con
+  TinyASR en este PC (sin nube), detección automática de idioma, packs
+  descargables verificados por SHA-256 y atajo reasignable.
+  ([docs](docs/VOICE.md))
 - **Computer Use y navegador** — control nativo de Windows y navegador
   integrado, con capacidades por hilo y por Bot y PiP flotante.
   ([docs](docs/COMPUTER_USE.md) · [docs](docs/BROWSER.md))
@@ -114,6 +118,7 @@ npm run check   # CI local completa: fmt, clippy, tests
 [Escritorios por Bot](docs/BOT_DESKTOPS.md) ·
 [Inbox](docs/INBOX.md) ·
 [Correo](docs/EMAIL.md) ·
+[Dictado de voz](docs/VOICE.md) ·
 [Búsqueda web](docs/SEARCH.md) ·
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·

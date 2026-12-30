@@ -153,6 +153,15 @@ pub(crate) struct Preferences {
     pub favorite_models: Vec<ModelChoice>,
     pub recent_models: Vec<ModelChoice>,
     pub model_picker_tab: Option<String>,
+    /// On-device dictation (TinyASR) enabled: shows the microphone button in
+    /// the composer and listens for the dictation shortcut.
+    pub dictation: bool,
+    /// Dictation language: `"auto"` (tinylid) or a base language code of the
+    /// active speech pack.
+    pub dictation_language: String,
+    /// Active speech pack id (`en-es-it-pt`); also what the composer
+    /// downloads when dictation starts without models.
+    pub dictation_pack: String,
     /// The last access mode picked in a composer; new chats start with it.
     pub default_access: Option<String>,
     /// Last New thread selector choice: project path, `"~"` for Sin proyecto.
@@ -309,6 +318,9 @@ impl Default for Preferences {
             favorite_models: Vec::new(),
             recent_models: Vec::new(),
             model_picker_tab: None,
+            dictation: true,
+            dictation_language: "auto".into(),
+            dictation_pack: native_code_core::stt::DEFAULT_PACK.into(),
             default_access: None,
             new_thread_project: None,
             new_thread_mode: None,

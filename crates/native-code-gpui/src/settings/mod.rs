@@ -359,6 +359,7 @@ pub(crate) struct SettingsView {
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     backup: pages::BackupState,
+    voice: pages::VoiceState,
     pub(super) webhooks: pages::WebhooksState,
     pub(super) telegram: pages::TelegramState,
     runtime_data_dir: Option<std::path::PathBuf>,
@@ -535,6 +536,7 @@ impl SettingsView {
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             backup: pages::BackupState::default(),
+            voice: pages::VoiceState::default(),
             webhooks: pages::WebhooksState::default(),
             telegram: pages::TelegramState::default(),
             runtime_data_dir,
@@ -658,6 +660,10 @@ impl SettingsView {
             self.watch_telegram(cx);
             self.watch_engines(cx);
             self.watch_malibu(cx);
+            if section == Section::Voice {
+                self.voice.loaded = false;
+                self.refresh_voice(cx);
+            }
             if section == Section::Mcp {
                 self.refresh_mcp_registry(cx);
             }
