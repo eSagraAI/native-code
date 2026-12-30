@@ -384,3 +384,18 @@ Not done / not verified:
   crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` and
   browser tests. The `< 1 %` idle measurement with 10 open chats and the
   subscription-count test remain to be run; this item is not claimed complete.
+
+## Remaining checklist: Email and Inbox lists (item 15, P2-2)
+
+- `Inbox::list_view` now uses `ListState`/`list` with a lazily built row
+  (`item_row`); only the visible rows are constructed. `item_list` is reset
+  when `visible_items` changes and the old all-rows `.children(rows)` path is
+  gone. Email already used `list`.
+- Tests:
+  - `email::ui::tests::email_list_virtualizes_two_hundred_messages` (200
+    messages): 48 rows built, worst 1.89 ms/frame, average 1.68 ms.
+  - `inbox::ui::tests::inbox_list_virtualizes_a_thousand_items` (1,000 items):
+    54 rows built, worst 2.75 ms/frame, average 2.65 ms.
+- Measured in the `native-dev` GPUI test window (1100x700), five refreshes per
+  run; the target `< 8 ms` worst frame is met by both. These are test-window
+  numbers, not a release-build desktop profile.

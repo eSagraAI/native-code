@@ -51,6 +51,11 @@ pub(crate) struct Inbox {
     snapshot: Snapshot,
     snapshot_revision: u64,
     visible_cache: std::cell::RefCell<Option<(String, Vec<Item>)>>,
+    /// Virtualized Inbox item list and the count it was last reset for.
+    item_list: ListState,
+    listed_items: usize,
+    #[cfg(test)]
+    item_rows_built: std::cell::Cell<usize>,
     sessions: Vec<Session>,
     focus: FocusHandle,
     search: Entity<Input>,
@@ -266,6 +271,10 @@ impl Inbox {
             search,
             comment,
             summary_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            item_list: ListState::new(0, ListAlignment::Top, px(200.)),
+            listed_items: 0,
+            #[cfg(test)]
+            item_rows_built: std::cell::Cell::new(0),
             summary_width: Default::default(),
             activity: vec![],
             activity_revision: 0,

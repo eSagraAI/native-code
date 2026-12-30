@@ -26,6 +26,11 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Virtualized Inbox list and list measurements (P2-2):** `Inbox::list_view`
+  now renders items through `ListState`/`list` (only visible rows are built),
+  matching Email. Probe tests with 200 messages and 1,000 items assert bounded
+  row building and measure worst frame times of 1.89 ms (Email) and 2.75 ms
+  (Inbox) in the test window.
 - **Hidden browser polling stopped (P2-4):** `BrowserView` and `BrowserPip` wake
   their 16 ms polling task with a bounded channel when shown and park it while
   hidden instead of waking every 500 ms.
