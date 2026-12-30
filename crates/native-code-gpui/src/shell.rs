@@ -979,7 +979,6 @@ pub(crate) struct Shell {
     /// the target and the global capability generation are unchanged.
     capability_cache: std::cell::RefCell<Option<(CapabilityCacheKey, EffectiveCapabilities)>>,
     pub(crate) render_passes: usize,
-    #[cfg(debug_assertions)]
     perf_chats_opened: bool,
 }
 
@@ -1555,7 +1554,6 @@ impl Shell {
             save_state_task: None,
             capability_cache: std::cell::RefCell::new(None),
             render_passes: 0,
-            #[cfg(debug_assertions)]
             perf_chats_opened: false,
         };
         if !cfg!(test) {
@@ -9528,7 +9526,6 @@ impl Render for Shell {
         self.render_passes += 1;
         // Profiling hook: `NATIVE_CODE_PERF_OPEN_CHATS=N` opens the first N
         // saved chats once so an idle CPU sample exercises loaded chats.
-        #[cfg(debug_assertions)]
         if !self.perf_chats_opened {
             if let Ok(count) = std::env::var("NATIVE_CODE_PERF_OPEN_CHATS") {
                 self.perf_chats_opened = true;

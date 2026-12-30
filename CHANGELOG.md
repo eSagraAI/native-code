@@ -26,6 +26,13 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Row-block transcript storage with backup and repeatable migration
+  (P0-3 step 3 / P1-14):** shared conversations now move from one
+  `blocks_json` blob to indexed `bot_blocks` rows after a
+  `.pre-row-blocks.bak` backup. Tail saves update only changed rows and use a
+  trigger-maintained revision guard; a legacy `blocks_json` written by an older
+  reader still falls back to the blob path. 15 MB streaming saves measured
+  0.3 ms median / 0.4 ms max in `native-dev` (previously 175.8 ms baseline).
 - **Fewer idle wakes with loaded chats (P2-4/P2-5):** Ask and Vault requests
   now wake conversations through a bounded notification channel instead of
   polling every 450 ms/2 s (2 s visible / 30 s hidden safety timer); machines

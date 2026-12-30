@@ -389,19 +389,46 @@ Not done / not verified:
   post-close baseline.
 - P2-6 workspace state: saving already goes through the 250 ms background
   debounce and `on_app_quit`; no change was needed.
-- Measurement: `native-dev` Windows build, isolated data dir, 10 saved empty
-  chats opened with the debug profiling hook `NATIVE_CODE_PERF_OPEN_CHATS=10`
-  (debug builds only), 12 s warm-up then 30 s CPU sample via
+- Measurement: `native-dev` and `release` Windows builds, isolated data dir,
+  10 saved empty chats opened with the profiling hook
+  `NATIVE_CODE_PERF_OPEN_CHATS=10`, 12 s warm-up then 30 s CPU sample via
   `TotalProcessorTime`. Before the conversation/machines/Bot-scheduler changes:
-  0.44 s/30 s = 1.46 % of one core. After: four runs gave 0.38 s (1.25 %),
-  0.41 s (1.35 %), 0.64 s (2.14 %) and 0.20 s/10 s (2.03 %); the idle sample is
-  noisy and still above the `< 1 %` target in this `native-dev` build. A release
-  build measurement was not run. The frame log after the changes shows only
-  occasional account/usage and conversation frames instead of periodic 10 s
-  Shell redraws. Item 16 is not claimed complete.
+  0.44 s/30 s = 1.46 % of one core. After: four `native-dev` runs gave 0.38 s
+  (1.25 %), 0.41 s (1.35 %), 0.64 s (2.14 %) and 0.20 s/10 s (2.03 %). Release
+  with 10 chats gave 0.52 s/25 s (2.06 %), 0.48 s/25 s (1.94 %) after 8 s and
+  0.47 s/30 s (1.56 %) after 25 s warm-up; an empty profile gave 0.44 s/20 s
+  (2.19 %). The idle sample is noisy and still above the `< 1 %` target. The
+  frame log shows only occasional conversation/account/usage frames after
+  settling instead of periodic 10 s Shell redraws. A thread diff attributes the
+  remaining idle sample to one non-UI background thread (0.17 s/12 s), not
+  frames; it is not identified in this pass. Item 16 is not claimed complete.
 - Verification: `cargo fmt --check`, `cargo check --all-targets --profile
   native-dev`, targeted interaction/Bot/machine/shell tests and the two idle
   runs above.
+
+## Row-block storage (item 14, P0-3 step 3 / P1-14)
+
+- Existing shared blob transcripts migrate once at open to `bot_transcripts`
+  (`window=0`) + `bot_blocks` rows after a `VACUUM INTO` backup
+  (`<db>.pre-row-blocks.bak`, skipped when already present). The migration is
+  idempotent: sessions with a row marker are skipped, and a non-empty
+  `blocks_json` written by an older reader makes that session fall back to the
+  blob path until opened again. New sessions are marked `window=0` and write
+  rows directly; legacy Bot sessions keep `window=1` paging.
+- `bot_blocks` gained `content_hash` and a covering metadata index; triggers
+  maintain a per-session revision in `bot_transcripts` so revision guards catch
+  direct edits without re-hashing the transcript. `shared_write_rows` caches
+  the decoded blocks and per-block row counts, fast-paths tail updates, and
+  writes only changed suffix rows.
+- Measured `store::perf_probes::probe_streaming_saves_of_a_long_thread`
+  (`native-dev`, WAL, 6 saves after warmup): 1 MB median 0.3 ms; 5 MB 0.3 ms;
+  **15 MB median 0.3 ms, max 0.4 ms** under the writer lock. The old blob path
+  was 175.8 ms in the release baseline; the item 11/14 `< 5 ms` target is met.
+- Loads remain whole-history reads (15 MB load 100.6 ms in the probe); the
+  follow-up optimization is reading only the newest rows for display.
+- Tests: `store::shared::tests::row_block_migration_is_repeatable_and_keeps_one_backup`,
+  the existing shared store suite (42 passed), and the updated index/legacy
+  tests. Backup rollback is the `.pre-row-blocks.bak` file.
 
 ## Remaining checklist: Email and Inbox lists (item 15, P2-2)
 
@@ -417,3 +444,20 @@ Not done / not verified:
 - Measured in the `native-dev` GPUI test window (1100x700), five refreshes per
   run; the target `< 8 ms` worst frame is met by both. These are test-window
   numbers, not a release-build desktop profile.
+
+## Remaining checklist: shell split and startup CPU (items 17 and 18)
+
+- Item 17 (shell separated from chat) was not implemented. The session
+  observers do not notify Shell on every chat frame; the GPUI dispatch tree
+  marks ancestor views dirty when a child view paints, so `render:shell` still
+  counts each streaming frame. Splitting chrome/sidebar/right panel into cached
+  sibling views (or a root wrapper that hosts chat outside Shell) and verifying
+  accessibility remains open. No accessibility verification was run.
+- Item 18 (startup CPU): release Windows build, isolated profile, 6 s sample
+  4.39 s total CPU (first 2 s: 4.27 s); warm second run 4.00 s, 87–93 threads.
+  The first frame is presented at 621–718 ms; Shell construction is 45–79 ms.
+  The UI thread is not the top CPU consumer; the top thread spent 1.5–1.6 s
+  during startup and two more spent 0.3–0.5 s; a separate thread also consumed
+  0.17 s/12 s at idle. Threads could not be named through `GetThreadDescription`
+  (Rust thread names are not exposed on this Windows build), and no startup
+  reduction landed. The target `< 1.5 s` in 6 s is not met; measurement only.
