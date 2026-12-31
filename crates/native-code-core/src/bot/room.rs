@@ -236,7 +236,7 @@ impl BotGroup {
     pub fn normalize(&mut self) {
         self.name = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
         self.name = self.name.chars().take(MAX_GROUP_NAME_CHARS).collect();
-        self.mascot = crate::project_appearance::resolve_mascot_id(&self.mascot)
+        self.mascot = crate::project_appearance::resolve_mascot(&self.mascot)
             .unwrap_or_else(|| MASCOTS[0].into());
         if self.color > 0xffffff {
             self.color = COLORS[1];

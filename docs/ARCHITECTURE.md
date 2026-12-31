@@ -220,7 +220,7 @@
   `<datos>/monos/` y las claves legacy (`mono-roster`, `monos`, `monoCard`,
   `monoSpawnedSessions`, `monoHabit`, `monoSessionCompletion`, `monoId`) se
   migran de forma idempotente a sus nombres actuales. El popover **Perfil del Bot**
-  (`bots/profile.rs`, `bot-profile`) muestra avatar Bloub grande con estado,
+  (`bots/profile.rs`, `bot-profile`) muestra avatar grande con estado,
   edita nombre y rol en vivo (`Bot.role`, `bots.*` lo acepta), lista
   proyectos con quitar, muestra la ruta del workspace con copiar/abrir
   (`bot-profile-workspace`), modelo/harness, memoria, actividad y acciones; se
@@ -263,7 +263,7 @@
   (`dispatch_guard`).
 - **Salas de Bots (Rooms)** (`crates/native-code-core/src/bot/room.rs`,
   `bots/rooms.rs`, `bots/mod.rs`, `bots/host.rs`, `bots/external.rs`):
-  `BotGroup` se persiste en `Roster.groups` (id, nombre, avatar Bloub,
+  `BotGroup` se persiste en `Roster.groups` (id, nombre, avatar,
   `bot_ids` de 1–8 miembros no archivados, `lead_bot_id` opcional,
   `instructions` compartidas ≤4000 caracteres, `session_id` de transcript
   oculto, `created_at` y libreta `requests`). `Roster::normalize_groups`
@@ -317,9 +317,9 @@
   Uncategorized) y editar el nombre en línea.
 - Los Bots son los protagonistas de la columna, al estilo Dot:
   `Bots::rail_hero` pinta al Bot fijado en una **tarjeta hero centrada de
-  112 px** (radio 16, fondo grafito elevado) con avatar Bloub de 64 px, nombre
+  112 px** (radio 16, fondo grafito elevado) con avatar de 64 px, nombre
   y chip de rol; `Bots::rail_card` pinta el resto como **filas densas de
-  56 px** con avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de
+  56 px** con avatar a **38 px** (frente a la fila de 32 px y avatar de
   16 px del rail clásico, que sigue en `Bots::rail_row`), nombre en semibold,
   chip de rol truncado (`bot-rail-role-*`), fecha corta como «20 dic»
   (`Bots::short_date_label`) y una segunda línea con snippet limpio de la
@@ -359,7 +359,7 @@
   `identity_bubble_fill` del color del Bot (oscurecido para AA; hilos normales
   usan el acento del tema); composer en píldora flotante con botón «+», avatar
   vivo, emoji, envío circular blanco y toolbar de modelo/effort/access/tools/
-  Environment/medidor de contexto. Los avatares Bloub de las superficies
+  Environment/medidor de contexto. Los avatares de las superficies
   principales son vivos (`bots/avatar.rs`): mapeo estado→animación
   (`AvatarMotion`/`animation_for`), mirada limitada y suavizada siguiendo el
   cursor (`gaze_offset`, `smooth_gaze`), reacción hover, transiciones de
@@ -1195,21 +1195,21 @@ que el proveedor entrante no llegó a aceptar).
   forma parte del Markdown/JSON. Ramificar conversaciones remotas queda
   rechazado explícitamente; un chat de Bot ramificado abre como hilo normal
   con el contexto sembrado y sin copiar outbox/efectos del Bot.
-- **Fase P3 (UI OpenBot/MausBot-grade — avatares Bloub)**: los avatares de
-  Bots son un port nativo de Bloub. `crates/native-code-core/src/bloub.rs`
-  (sin dependencias) modela las 14 formas planas como perfiles radiales de 64
-  muestras (morphing por interpolación), las 16 expresiones, la proyección de
-  mirada 3D→2D, los estados `FlatState`/`PlushState` con su muestreo de pose,
-  los 6 personajes plush y la rampa de tinte gris→color;
-  `project_appearance::resolve_mascot_id` resuelve ids heredados/Bloub y la
-  expresión opcional `~`. `crates/native-code-gpui/src/bots/avatar.rs` pinta
-  el contorno vectorial y los ojos en cápsulas (plano) o las texturas WebP
-  reales embebidas desde `assets/bloub/` (plush, con `image` webp+png y
-  `smallvec`), con insignia de notificación, dots/Z y animaciones guiadas por
-  el reloj `pulse` (respeta `reduce_motion`). Los estados del Bot (idle,
-  thinking, working, waiting, blocked, done) se mapean a estados Bloub.
-  `bots/panels.rs` añade el selector con vista previa en vivo; el antiguo
-  generador `scripts/bot-avatars`/`assets/bots` y `bot_assets.rs` se retiraron.
+- **Avatares de Bots (Botijo)**: port nativo de Botijo 0.4.0 en dos capas.
+  `native-code-core::botijo` no conoce ventanas, relojes ni hilos: `Identity`
+  lee y escribe el `mascot` guardado, `Look` junta rasgos, acabado, estado e
+  insignia, `Puppet` avanza la pose sobre muelles y cada `Shot` es un dibujo
+  autónomo que se convierte en SVG. Los tests lo comparan con dibujos, rasgos y
+  trazas de movimiento del original (`botijo/golden.json.gz`).
+  `bots/avatar.rs` lo pinta en GPUI: el elemento `Avatar` guarda su `Puppet` en
+  el estado del elemento, lo mueve con el reloj compartido `pulse` (15 fps en
+  reposo, 30 en acción) y rasteriza con el `SvgRenderer` de GPUI en hilos de
+  fondo. Solo vuelve a dibujar si algo se ha movido más de 0,25 píxeles reales,
+  con un dibujo en curso por avatar, cuatro en total y un descanso de cuatro
+  veces lo que tardó el anterior. Los avatares quietos, los de movimiento
+  reducido y el primer fotograma comparten una caché por aspecto y tamaño; las
+  texturas se devuelven al atlas al sustituirse o al salir de pantalla.
+  `bots/look.rs` es el editor.
 - **Fase P2 (UI OpenBot/MausBot-grade — delight visual)**:
   `crates/native-code-core/src/backdrop.rs` define los backdrops ambientales
   procedurales (`BackdropKind`: None/Grain/Starfield/Halftone/Topography/Mesh)

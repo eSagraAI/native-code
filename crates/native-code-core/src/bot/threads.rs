@@ -45,7 +45,7 @@ impl ThreadStatus {
             Self::Blocked => "blocked",
         }
     }
-    /// Maps a chat's avatar state (see `bloub.rs`) to what a thread records.
+    /// Maps the state of a chat to what a thread records.
     pub fn from_bot_state(state: &str) -> Self {
         match state {
             "thinking" | "working" => Self::Working,

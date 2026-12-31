@@ -16,6 +16,29 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-31**.
 
+## Botijo avatars (2026-12-31)
+
+Branch `nc/native-1582711701604443-1798722092164` on `dev` (`4bf2665`). Real
+app runs used their own `NATIVE_CODE_DATA_DIR`, user folder and an invented
+`harbor` project; the user's open app was not touched.
+
+**Changes.** `native_code_core::botijo` ports Botijo 0.4.0 and replaces Bloub;
+`bots/avatar.rs` rasterises it in the background and `bots/look.rs` is the new
+editor. See "Avatares" in [BOTS.md](BOTS.md#avatares).
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` (Windows) | **OK**; only the known `imap-proto` notice and the pre-existing `HistoryRevision::matches` warning. |
+| Same check on Linux x64 (`native-code-linux`, Ubuntu 20.04 container) | **OK**; not run on a Linux desktop. |
+| Same check on macOS x64 (MacBook Pro Intel over SSH) | **OK**. The connection dropped before the core tests ran there, so on macOS the port is compiled, not tested or seen. |
+| Core tests: `botijo`, `project_appearance`, `bot::`, `desktop_preferences`, `app_access`, `mobile` on Windows; `botijo` on Linux | **200 passed, 1 ignored** on Windows; **7 passed** on Linux. The `botijo` ones compare the port with drawings and motion recorded from the original 0.4.0 engine. |
+| GPUI: `bots::`, `project`, `notifications`, `usage`, `unified_nav`, `rooms`, `composer` (334, in five processes with `--test-threads=1`) | **328 passed, 6 failed**: `opening_a_session_card_uses_the_shared_sidebar_state`, `bot_chat_renders_the_pending_agent_interaction_card_above_its_composer`, `a_document_deleted_by_the_desktop_while_its_bot_is_inactive_returns_to_documents`, `banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`, `focused_new_button_starts_a_blank_thread_in_the_current_project` and `first_submit_moves_the_painted_composer_down_without_resizing_chat`. The first five also fail by themselves in a build of `dev` without this change (it carried unrelated transcript work). The last one passes in that build, which also edits the GPUI test context, and is recorded below as failing on plain `dev`; it was not re-run on a clean `dev` this time. |
+| Avatar and editor tests on the final code | **27 passed, 0 failed**. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 passed, 3 skipped** (macOS-only scripts). |
+| Real app on Windows | Sidebar, chat, composer, room, profile and every tab of the editor seen in the dark theme at 1x and 2x; sidebar, chat, composer and the editor's Cast tab also in the light theme. Native notifications and the phone were not looked at. |
+| CPU over 8 s with five Bots on screen, `native-dev`, busy machine | Window active: 12.3 % of a core before, 14.5 % now. Window in the background: 11.9 % before, 1.2 % now. Private memory: 175 MB before, 122 MB now. One run each, so read them as an order of magnitude. |
+
 ## Hotfix 0.9.3 — Bot delegation startup, hidden steers and Bot dictation (2026-12-31)
 
 Branch `nc/native-3884839813711949-1798675902892` on `dev` (`8a32a70`). The

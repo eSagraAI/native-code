@@ -1,7 +1,6 @@
 //! Bot workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 pub(crate) mod avatar;
-mod bloub_assets;
 mod budgets;
 pub(crate) mod cards;
 mod categories;
@@ -15,6 +14,7 @@ mod filters;
 mod floating;
 mod host;
 mod html;
+mod look;
 mod machine;
 mod memory_ui;
 mod mobile;
@@ -2902,7 +2902,7 @@ impl Bots {
     }
 
     /// The pinned Bot's centred hero card: a 112px graphite tile with the
-    /// 64px live Bloub avatar and the Bot's name under it. Hover exposes the
+    /// 64px live avatar and the Bot's name under it. Hover exposes the
     /// same pin/options actions as the compact rows; clicking opens the chat.
     fn rail_hero(&mut self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.as_deref() == Some(&bot.id);
@@ -3656,7 +3656,7 @@ impl Bots {
     }
 
     /// One Bot card in the unified sidebar, OpenBot-style: Bots are the
-    /// section's protagonists. A 38px Bloub avatar leads a two-line row —
+    /// section's protagonists. A 38px avatar leads a two-line row —
     /// the name in bold ink over a muted context line (what the Bot is
     /// doing, its last activity or its project) — with the relative time
     /// and the unread count at the trailing edge; hover swaps the count

@@ -534,7 +534,7 @@ impl Conversation {
             "idle"
         }
     }
-    /// The avatar state mapped to Bloub's vocabulary (see `bloub.rs`).
+    /// What the Bot is up to in this chat, for every surface that lists it.
     pub(crate) fn bot_state(&self) -> &'static str {
         if self.needs_approval() {
             "waiting"
@@ -554,6 +554,20 @@ impl Conversation {
             "done"
         } else {
             "idle"
+        }
+    }
+    /// What the avatars inside this chat act out: they also talk while a reply
+    /// is being written and listen while the user dictates.
+    pub(crate) fn avatar_state(&self, cx: &App) -> &'static str {
+        let is_replying = || {
+            let rows = self.transcript.read(cx).source_rows();
+            rows.last()
+                .is_some_and(|row| row.role == "assistant" && !row.text.trim().is_empty())
+        };
+        match self.bot_state() {
+            "working" if is_replying() => "responding",
+            "idle" | "done" if self.dictation_active() => "listening",
+            state => state,
         }
     }
     pub(crate) fn bot_model(&self) -> Option<String> {
@@ -1014,7 +1028,7 @@ impl Conversation {
             }
         }
         let bot = self.settings.bot.as_ref().unwrap().bot.clone();
-        let status = self.bot_state();
+        let status = self.avatar_state(cx);
         let name = bot.label();
         // MausBot-grade copy: the composer addresses the bot by name.
         self.input.update(cx, |input, cx| {
@@ -1466,7 +1480,7 @@ impl Conversation {
             .bot
             .as_ref()
             .map(|context| (context.bot.mascot.clone(), context.bot.color));
-        let avatar_state = self.bot_state();
+        let avatar_state = self.avatar_state(cx);
         let dictation_enabled = cx
             .try_global::<crate::settings::Preferences>()
             .is_none_or(|p| p.dictation);

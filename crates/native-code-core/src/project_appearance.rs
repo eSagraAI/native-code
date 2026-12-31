@@ -11,15 +11,11 @@ pub type SourceImage = RgbaImage;
 pub const COLORS: [u32; 9] = [
     0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
 ];
-/// The SVG-avatar mascots, then the procedural plush blobs painted in
-/// `bots/avatar.rs`: organic silhouettes with per-state expressions, the
-/// OpenBot/MausBot-grade cast (fase P0).
+/// The cast to pick a mascot from: the ids of [`CAST`](crate::botijo::CAST).
 pub const MASCOTS: [&str; 16] = [
     "ghost", "cat", "rocket", "brain", "star", "cloud", "egg", "book", "shield", "bunny", "blob",
     "mochi", "bean", "sprout", "pebble", "puff",
 ];
-/// The plush blob mascots, painted procedurally rather than from SVG layers.
-pub const BLOB_MASCOTS: [&str; 6] = ["blob", "mochi", "bean", "sprout", "pebble", "puff"];
 /// Vivid preset colors for bot mascots — the single spark of color in the
 /// monochrome chrome. Deterministic per bot through [`bot_color`].
 pub const BOT_COLORS: [u32; 10] = [
@@ -34,16 +30,10 @@ pub fn bot_color(seed: &str) -> u32 {
         .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c.into()));
     BOT_COLORS[hash as usize % BOT_COLORS.len()]
 }
-/// Canonical mascot for a saved id, accepting the original pixel-sprite names
-/// so existing rosters and project appearances migrate without losing their
-/// avatar choice.
-pub fn resolve_mascot(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "ghost" | "cat" | "rocket" | "brain" | "star" | "cloud" | "egg" | "book" | "shield"
-        | "bunny" => MASCOTS.iter().copied().find(|id| *id == name)?,
-        "blob" | "mochi" | "bean" | "sprout" | "pebble" | "puff" => {
-            BLOB_MASCOTS.iter().copied().find(|id| *id == name)?
-        }
+/// Mascot of a project for a saved id. Projects only pick from the cast, so
+/// the original pixel sprites become the closest one of it.
+fn project_mascot(name: &str) -> Option<&'static str> {
+    let name = match name {
         "invader" => "star",
         "robot" => "brain",
         "skull" => "book",
@@ -51,47 +41,15 @@ pub fn resolve_mascot(name: &str) -> Option<&'static str> {
         "mushroom" => "cloud",
         "dino" => "bunny",
         "frog" => "egg",
-        _ => return None,
-    })
-}
-
-/// Separator between the avatar id and the optional resting expression in a
-/// stored mascot string: `<avatar_id>~<expression_id>`.
-pub const EXPRESSION_SEPARATOR: char = '~';
-
-/// Split a stored mascot string into its avatar id and optional expression id.
-pub fn split_mascot_expression(name: &str) -> (&str, Option<&str>) {
-    match name.split_once(EXPRESSION_SEPARATOR) {
-        Some((avatar, expression)) if !avatar.is_empty() => (avatar, Some(expression)),
-        _ => (name, None),
-    }
-}
-
-/// Resolve any saved mascot id to its canonical stored form, accepting the
-/// original pixel-sprite names, the current `MASCOTS`/`BLOB_MASCOTS` names and
-/// the Bloub avatar ids (`flat:<shape>`, `plush:<character>`, or bare Bloub
-/// shape / character names). An optional `~<expression>` suffix is validated
-/// and preserved. Returns `None` for unknown ids.
-///
-/// Unlike [`resolve_mascot`] (which keeps the legacy short names for the old
-/// roster), this returns the canonical Bloub id for Bloub-native picks so the
-/// picker can store `plush:nexo` or `flat:circle~happy` directly.
-pub fn resolve_mascot_id(name: &str) -> Option<String> {
-    let (avatar, expression) = split_mascot_expression(name);
-    let expression = expression.and_then(crate::bloub::ExpressionId::from_id);
-    // Legacy and current roster ids keep their canonical short names.
-    let resolved = if let Some(legacy) = resolve_mascot(avatar) {
-        legacy.to_string()
-    } else {
-        // Bare Bloub shape names that collide with legacy mascots (ghost,
-        // cloud, pebble) already resolved above; everything else stores its
-        // explicit prefixed id.
-        crate::bloub::resolve_bloub_avatar(avatar)?.id()
+        name => name,
     };
-    Some(match expression {
-        Some(e) => format!("{resolved}{EXPRESSION_SEPARATOR}{}", e.id()),
-        None => resolved,
-    })
+    MASCOTS.into_iter().find(|id| *id == name)
+}
+
+/// Canonical form of a Bot's saved mascot, whichever release saved it (see
+/// [`Identity`](crate::botijo::Identity)). `None` for unknown ids.
+pub fn resolve_mascot(name: &str) -> Option<String> {
+    crate::botijo::Identity::from_id(name).map(|identity| identity.id())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -127,7 +85,7 @@ impl ProjectAppearance {
     pub fn mascot(&self, project: &str) -> usize {
         self.mascot
             .as_ref()
-            .and_then(|name| resolve_mascot(name))
+            .and_then(|name| project_mascot(name))
             .and_then(|name| MASCOTS.iter().position(|m| *m == name))
             .unwrap_or_else(|| {
                 let hash = project
@@ -142,7 +100,7 @@ impl ProjectAppearance {
         self.mascot = self
             .mascot
             .take()
-            .and_then(|s| resolve_mascot(&s).map(str::to_owned));
+            .and_then(|s| project_mascot(&s).map(str::to_owned));
         if let Some(background) = &mut self.background {
             background.normalize();
         }
@@ -696,15 +654,15 @@ mod tests {
     }
     #[test]
     fn legacy_mascots_map_to_new_avatars() {
-        assert_eq!(resolve_mascot("ghost"), Some("ghost"));
-        assert_eq!(resolve_mascot("invader"), Some("star"));
-        assert_eq!(resolve_mascot("robot"), Some("brain"));
-        assert_eq!(resolve_mascot("skull"), Some("book"));
-        assert_eq!(resolve_mascot("crab"), Some("shield"));
-        assert_eq!(resolve_mascot("mushroom"), Some("cloud"));
-        assert_eq!(resolve_mascot("dino"), Some("bunny"));
-        assert_eq!(resolve_mascot("frog"), Some("egg"));
-        assert_eq!(resolve_mascot("missing"), None);
+        assert_eq!(project_mascot("ghost"), Some("ghost"));
+        assert_eq!(project_mascot("invader"), Some("star"));
+        assert_eq!(project_mascot("robot"), Some("brain"));
+        assert_eq!(project_mascot("skull"), Some("book"));
+        assert_eq!(project_mascot("crab"), Some("shield"));
+        assert_eq!(project_mascot("mushroom"), Some("cloud"));
+        assert_eq!(project_mascot("dino"), Some("bunny"));
+        assert_eq!(project_mascot("frog"), Some("egg"));
+        assert_eq!(project_mascot("missing"), None);
         let mut appearance = ProjectAppearance {
             mascot: Some("robot".into()),
             ..Default::default()
@@ -713,17 +671,12 @@ mod tests {
         assert_eq!(appearance.mascot.as_deref(), Some("brain"));
     }
     #[test]
-    fn plush_blobs_resolve_and_keep_their_names() {
-        for blob in BLOB_MASCOTS {
-            assert_eq!(resolve_mascot(blob), Some(blob));
-            assert!(MASCOTS.contains(&blob));
+    fn the_cast_is_what_projects_pick_from() {
+        assert_eq!(crate::botijo::CAST.map(|(id, _)| id), MASCOTS);
+        for id in MASCOTS {
+            assert_eq!(project_mascot(id), Some(id));
+            assert_eq!(resolve_mascot(id).as_deref(), Some(id));
         }
-        let mut appearance = ProjectAppearance {
-            mascot: Some("mochi".into()),
-            ..Default::default()
-        };
-        appearance.normalize();
-        assert_eq!(appearance.mascot.as_deref(), Some("mochi"));
     }
     #[test]
     fn bot_colors_are_deterministic_vivid_presets() {

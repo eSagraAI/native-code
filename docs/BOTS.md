@@ -186,7 +186,7 @@ hilo y `/stop` detiene el turno. Guía completa: [`TELEGRAM.md`](TELEGRAM.md).
   Bot (chat propio, hábitos y sesiones lanzadas)
   no cuenta como «thread working» en el dock: se lee en el estado del Bot.
 - **Perfil** (`bot-profile-button` en la barra superior del chat o menú de la
-  tarjeta): avatar Bloub grande con estado, nombre y rol editables en vivo,
+  tarjeta): avatar grande con estado, nombre y rol editables en vivo,
   proyectos asignados (con quitar), **workspace propio** con la ruta y botones
   para copiarla o abrir la carpeta, modelo/harness, memoria, actividad reciente
   y accesos a los ajustes o archivar. Se cierra con `Escape`. La cabecera del
@@ -198,6 +198,58 @@ hilo y `/stop` detiene el turno. Guía completa: [`TELEGRAM.md`](TELEGRAM.md).
   tarjetas con el avatar y nombre del remitente (`Leader - NativeCode → Correo`)
   y estado, distintas de los mensajes del usuario; las respuestas de vuelta
   llevan tarjeta «respondió a».
+
+## Avatares
+
+Cada Bot es un personaje [Botijo](https://github.com/zamarrowski/botijo): una
+forma, unos ojos y un acabado, pintados con su color. `mascot` guarda quién es:
+
+| Texto | Qué es |
+| --- | --- |
+| `ghost`, `cat`, `rocket`, `brain`, `star`, `cloud`, `egg`, `book`, `shield`, `bunny`, `blob`, `mochi`, `bean`, `sprout`, `pebble`, `puff` | El reparto, 16 personajes con nombre. |
+| `botijo:<forma>/<ojos>/<acabado>` | Cualquier otra combinación, por ejemplo `botijo:heart/big/pearl`. |
+| `…~<estado>` | Humor opcional: el estado en el que descansa, por ejemplo `cat~shy`. |
+
+`bots.create`, `bots.update`, las salas, las plantillas y el móvil aceptan
+cualquiera de las tres. Un id desconocido se rechaza al escribirlo.
+
+**Lo que ya estaba guardado** se convierte solo al leer el roster, siempre al
+mismo personaje y sin que dos ids distintos acaben iguales:
+
+- Los 16 nombres del reparto se conservan.
+- `flat:<forma>` pasa a la misma forma en acabado `flat` (`capsule` → píldora,
+  `droplet` → gota, `square` y `pentagon` → squircle y hexágono con ojos
+  `block`, `jellyfish` → trébol, `octopus` → flor).
+- `plush:<personaje>` pasa a acabado `plush`: `nexo` squircle, `vita`
+  hexágono, `cloe` triángulo, `malu` círculo, `yoshi` píldora y `fred` hexágono
+  con ojos `big`.
+- Los sprites de píxel (`invader`, `robot`, `skull`, `crab`, `mushroom`,
+  `dino`, `frog`) pasan a siete personajes en acabado `matte`.
+- La expresión tras `~` pasa al humor equivalente: `attentive` → `listening`,
+  `wary` → `warning`, `curious` → `searching`, `proud` → `success`,
+  `unimpressed` → `waiting`, `sleepy` → `sleeping`; las demás se llaman igual.
+
+**Reacciones.** El estado del Bot decide qué hace su avatar:
+
+| Estado del Bot | Avatar |
+| --- | --- |
+| Pensando | `thinking` |
+| Trabajando | `working` |
+| Escribiendo la respuesta (dentro del chat) | `speaking` |
+| Dictado activo en su compositor | `listening` |
+| Espera aprobación o respuesta | `waiting` e insignia `?` |
+| Límite de uso | `warning` e insignia de aviso |
+| Termina | `success` 2,6 s y vuelve al reposo |
+| Falla | `error` 3,2 s; la insignia se queda |
+| Respuestas sin leer | reposo e insignia de punto |
+
+Además mira al puntero cuando pasa cerca y salta al ponerse encima. Con
+movimiento reducido se queda en el dibujo fijo que mejor resume cada estado.
+
+**Editor.** El menú del Bot y Settings → General abren el mismo editor: una
+vista previa viva (al pulsarla hace un gesto), seis reacciones para probar, un
+botón para barajar y, por grupos, reparto, forma, ojos, acabado y humor, con
+los nueve colores y el selector libre debajo.
 
 ## Ciclo de vida
 
@@ -480,7 +532,7 @@ conversación compartida entre el usuario y varios Bots. El roster guarda
 `Roster.groups`:
 
 - `id`, `name` (1–40 caracteres, único sin distinguir mayúsculas),
-  `mascot`/`color` (avatar Bloub propio de la sala; por defecto hereda el look
+  `mascot`/`color` (avatar propio de la sala; por defecto hereda el look
   del primer miembro), `bot_ids` (1–8 miembros activos, en orden, sin
   duplicados), `lead_bot_id` opcional (debe ser miembro), `instructions`
   compartidas (≤4000 caracteres), `session_id` (sesión oculta que guarda el
@@ -522,7 +574,7 @@ conversación compartida entre el usuario y varios Bots. El roster guarda
   de filas `user` y tarjetas `bot-card` tipo `room-message` (con `from`
   `{id,name,mascot,color}`, estado, respuesta y error). Mientras un Bot
   trabaja, la vista de sala lee su chat en vivo (texto en streaming y estado
-  `Thinking`/`Working`/`Needs you`/`Blocked`) y muestra el avatar Bloub,
+  `Thinking`/`Working`/`Needs you`/`Blocked`) y muestra el avatar,
   nombre y color de cada Bot; al terminar el turno, `Bots::finish_room_turn`
   fija la respuesta final en la tarjeta persistida
   (`Bots::sync_room_cards` reconcilia tarjetas al abrir/recargar).
@@ -541,7 +593,7 @@ conversación compartida entre el usuario y varios Bots. El roster guarda
 
 - **Sidebar**: sección **Rooms** (`bot-rooms-header`, contador y botón `+`
   `bot-room-new`) junto a Pinned/categorías/Bots, con filas focusables
-  (`bot-room-row-<id>`, avatar Bloub, nombre, miembros y punto de actividad);
+  (`bot-room-row-<id>`, avatar, nombre, miembros y punto de actividad);
   `Enter`/`Space` abre la sala, `F10`/clic derecho/editar abre el editor.
 - **Panel principal**: vista de sala (`room-view`) con cabecera (avatar,
   nombre, miembros, líder, chip de instrucciones compartidas, editar/eliminar),

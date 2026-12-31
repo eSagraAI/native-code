@@ -31,14 +31,13 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   los ajustes adaptado de la base original (MIT) para regenerar los bundles sin
   React ni la app web; las licencias de dependencias embebidas se distribuyen
   en `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
-- Avatares de Bots: port nativo del sistema de avatares
-  [`bloub`](https://github.com/meowsora/bloub) (MIT, Copyright (c) 2026
-  Jérémy Perret / MeowSora; adapta Bloub v0.7.0 con arte original de
-  NorbertBodziony). Las 6 texturas de cuerpo plush viven en
-  `crates/native-code-gpui/assets/bloub/` y las 14 formas planas, 16
-  expresiones y estados de animación se portaron a matemática de geometría en
-  `crates/native-code-core/src/bloub.rs`; la licencia está en
-  [`docs/licenses/LICENSE-BLOUB-MIT`](licenses/LICENSE-BLOUB-MIT).
+- Avatares de Bots: port nativo de
+  [`botijo`](https://github.com/zamarrowski/botijo) 0.4.0 (MIT, Copyright (c)
+  2026 Sergio Zamarro). Formas, ojos, acabados, estados, gestos y muelles están
+  portados a Rust en `crates/native-code-core/src/botijo/`; el
+  `golden.json.gz` de esa carpeta contiene dibujos generados con el original
+  para comprobar el port. La licencia está en
+  [`docs/licenses/LICENSE-BOTIJO-MIT`](licenses/LICENSE-BOTIJO-MIT).
 - Logos de las apps conectadas (`crates/native-code-gpui/assets/connectors/`):
   marcas de sus dueños, usadas solo para identificar cada app. Los vectores se
   normalizan a un lienzo cuadrado de 24×24 y proceden de:
@@ -98,8 +97,8 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 - Las licencias Apache-2.0 de GPUI y de mermaid-rs-renderer (MIT) se distribuyen
   en `docs/licenses/` y se copian en los paquetes que generan los scripts de
   empaquetado. La licencia Apache-2.0 del icono de Mistral Vibe también vive
-  en `docs/licenses/LICENSE-MISTRAL-VIBE-APACHE`. La licencia MIT de Bloub para
-  los avatares de Bots está en `docs/licenses/LICENSE-BLOUB-MIT`.
+  en `docs/licenses/LICENSE-MISTRAL-VIBE-APACHE`. La licencia MIT de Botijo para
+  los avatares de Bots está en `docs/licenses/LICENSE-BOTIJO-MIT`.
 
 ## Identificadores
 
@@ -115,7 +114,8 @@ El antiguo `Assets.car` y `monocode.png` se eliminaron; el icono Liquid Glass de
 macOS 26 se generará al verificar ese port. En la evolución posterior se
 retiró el borde interior claro de los SVG de marca y se reemplazaron los
 avatares pixelados heredados por los de `open-bot-avatar` con seis estados;
-en la fase P3 se sustituyeron por el port nativo de Bloub (plush + planos).
+en la fase P3 se sustituyeron por otro port nativo y, desde la versión
+posterior a la 0.9.3, por el de Botijo.
 
 F0 completó el rebranding interno según el
 [ADR 0007](adr/0007-nomenclatura-y-datos-native-code.md): crates

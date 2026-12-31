@@ -5,6 +5,29 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Changed
+
+- **Bots are now Botijos.** The avatar system is a native Rust port of
+  [Botijo](https://github.com/zamarrowski/botijo) 0.4.0 (MIT, © Sergio
+  Zamarro), replacing Bloub and its 45 embedded textures. Every Bot is a shape
+  (18), a pair of eyes (6) and a finish (9: gloss, matte, pearl, glass, flat,
+  line, plush, crochet and fuzz) painted with its own colour, and moves on
+  springs, so any state flows into the next one.
+- **Avatars react to what the Bot is doing**: they think, work, talk while a
+  reply is being written, listen while you dictate, ask with a badge when they
+  need you, celebrate a finished turn and shake off a failed one. They look at
+  a nearby pointer and hop when hovered. Reduced motion keeps one still drawing
+  per state.
+- **New avatar editor** in the Bot menu and the Bot settings: a live preview to
+  play with, reactions to try, a shuffle button, and one group of options at a
+  time (cast, shape, eyes, finish, mood) above the colours.
+- Saved mascots migrate on their own: every id from earlier releases resolves
+  to a distinct Botijo, and expressions become moods. `mascot` also accepts
+  `botijo:<shape>/<eyes>/<finish>` with an optional `~<state>`, in the app
+  tools, room and template formats and on the phone.
+
 ## [0.9.3] - 2026-12-31
 
 ### Fixed

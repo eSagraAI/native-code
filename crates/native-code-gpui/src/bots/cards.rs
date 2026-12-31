@@ -575,7 +575,7 @@ fn delegation_peer(value: &Value) -> (String, String, u32) {
     )
 }
 /// Bot-to-Bot delegation cards: outgoing/incoming requests and reply
-/// arrivals. Both Bloub avatars head the card, a status chip reports the
+/// arrivals. Both avatars head the card, a status chip reports the
 /// hand-off, the quoted message clamps with an explicit expand control, and
 /// the footer carries its relative time and the affordance to open the other
 /// Bot's chat. The whole card is the click target.

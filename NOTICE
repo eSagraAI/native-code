@@ -100,15 +100,14 @@ Entitlements.plist) and the embedded image
 crates/native-code-gpui/assets/native-code.png are original works of the Native
 Code project, licensed under the repository's MIT License.
 
-Bot avatars are a native Rust port of the Bloub avatar system
-(https://github.com/meowsora/bloub), Copyright (c) 2026 Jérémy Perret and
-MeowSora, licensed under the MIT License. The plush body textures under
-crates/native-code-gpui/assets/bloub/ are from the same project (Bloub v0.7.0
-adapts original artwork by NorbertBodziony); the flat shapes, expressions and
-animation states are ported as geometry math in
-crates/native-code-core/src/bloub.rs. License text:
-docs/licenses/LICENSE-BLOUB-MIT
-Source: https://github.com/meowsora/bloub
+Bot avatars are a native Rust port of Botijo 0.4.0
+(https://github.com/zamarrowski/botijo), Copyright (c) 2026 Sergio Zamarro,
+licensed under the MIT License. The shapes, eyes, finishes, states, gestures
+and springs in crates/native-code-core/src/botijo/ are ported from it, and
+golden.json.gz in that directory holds drawings made with the original to
+check the port against.
+License text: docs/licenses/LICENSE-BOTIJO-MIT
+Source: https://github.com/zamarrowski/botijo
 
 Connected-app logos under crates/native-code-gpui/assets/connectors identify
 the apps a connector works in and remain trademarks of their respective owners.
