@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-31
+
 ### Added
 
 - **Proactive update notice.** When the signed feed advertises a newer
