@@ -127,7 +127,9 @@ envían correo sin confirmación explícita del usuario**.
   hay foto, avatar **generado determinista**: iniciales sobre un gris derivado
   del hash SHA-256 de la dirección (8 pasos de lightness, tinte de hue con
   saturación ≤ 4% para no romper el tema monocromo).
-- Las fotos se cachean en `<data dir>/email/avatar-cache/<md5>.<ext>`; la UI
+- Las fotos se cachean en `<data dir>/email/avatar-cache/<md5>.<ext>` (gravatar) o
+  `<md5>-<md5(url)>.<ext>` (favicon, para no colisionar con la clave de
+  gravatar); la UI
   hace prefetch de los avatares al cargar la lista y del remitente del mensaje
   abierto, y descarga las fotos en background. La búsqueda remota **no** está
   condicionada al switch de imágenes del cuerpo (ese switch protege píxeles de
