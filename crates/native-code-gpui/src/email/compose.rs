@@ -16,6 +16,8 @@ pub(crate) struct Compose {
     body: Entity<Input>,
     attachments: Vec<ComposeAttachment>,
     show_cc: bool,
+    /// The inline "Send this message?" confirmation sheet is open.
+    pub(crate) confirming: bool,
     sending: bool,
     saving: bool,
     error: Option<String>,
@@ -71,6 +73,7 @@ impl Email {
             body: field(cx, "Body", "Write the message…", &input.body, true),
             attachments: input.attachments.clone(),
             show_cc: !input.cc.is_empty() || !input.bcc.is_empty(),
+            confirming: false,
             sending: false,
             saving: false,
             error: None,
@@ -105,7 +108,7 @@ impl Email {
                 this.acting = false;
                 match result {
                     Ok(input) => this.open_compose(input, None, cx),
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -135,7 +138,7 @@ impl Email {
                 this.acting = false;
                 match result {
                     Ok(input) => this.open_compose(input, None, cx),
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -176,10 +179,8 @@ impl Email {
                         };
                         this.open_compose(input, Some(id), cx);
                     }
-                    Ok(None) => {
-                        this.detail_error = Some("The draft is no longer available.".into())
-                    }
-                    Err(error) => this.detail_error = Some(error),
+                    Ok(None) => this.error = Some("The draft is no longer available.".into()),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -252,8 +253,11 @@ impl Email {
         cx.notify();
     }
 
-    /// Asks once, clearly, before anything is sent.
-    pub(crate) fn confirm_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Validates the recipient and opens the inline approval sheet. Nothing
+    /// leaves the device until the user presses "Send now". This mirrors
+    /// OpenBot's send-approval card: recipients, subject and body are shown
+    /// at the point of risk before the message is sent.
+    pub(crate) fn confirm_send(&mut self, cx: &mut Context<Self>) {
         if self.compose_busy() {
             return;
         }
@@ -267,24 +271,34 @@ impl Email {
             cx.notify();
             return;
         }
-        let detail = format!(
-            "To: {}\nSubject: {}\n\nThe message leaves this device now.",
-            input.to, input.subject
-        );
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            "Send this message?",
-            Some(&detail),
-            &["Send", "Cancel"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if !matches!(answer.await, Ok(0)) {
-                return;
-            }
-            let _ = this.update(cx, |this, cx| this.send(input, cx));
-        })
-        .detach();
+        if let Some(compose) = self.compose.as_mut() {
+            compose.error = None;
+            compose.confirming = true;
+        }
+        cx.notify();
+    }
+
+    /// Backs out of the send confirmation without sending.
+    fn cancel_send(&mut self, cx: &mut Context<Self>) {
+        if let Some(compose) = self.compose.as_mut() {
+            compose.confirming = false;
+        }
+        cx.notify();
+    }
+
+    /// The only path that actually sends: reached from the explicit
+    /// "Send now" button of the confirmation sheet.
+    fn send_confirmed(&mut self, cx: &mut Context<Self>) {
+        if self.compose_busy() {
+            return;
+        }
+        let Some(input) = self.compose_input(cx) else {
+            return;
+        };
+        if let Some(compose) = self.compose.as_mut() {
+            compose.confirming = false;
+        }
+        self.send(input, cx);
     }
 
     /// Sends over SMTP; only ever reached through `confirm_send`.
@@ -417,6 +431,174 @@ pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyEle
     let error = compose.error.clone();
     let sending = compose.sending;
     let saving = compose.saving;
+    let confirming = compose.confirming;
+    let from_label = account_label.clone();
+    let confirm_overlay: Option<AnyElement> = if confirming {
+        let to = compose.to.read(cx).content.to_string();
+        let cc = compose.cc.read(cx).content.to_string();
+        let bcc = compose.bcc.read(cx).content.to_string();
+        let subject = compose.subject.read(cx).content.to_string();
+        let body = compose.body.read(cx).content.to_string();
+        let body_preview: String = body.chars().take(600).collect();
+        let line = |label: &'static str, value: String| -> AnyElement {
+            let shown = if value.trim().is_empty() {
+                "(none)".to_owned()
+            } else {
+                value
+            };
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w(px(52.))
+                        .flex_shrink_0()
+                        .pt(px(1.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(0.42))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(content(0.9))
+                        .whitespace_normal()
+                        .child(shown),
+                )
+                .into_any_element()
+        };
+        let mut rows: Vec<AnyElement> = vec![line("From", from_label)];
+        rows.push(line("To", to));
+        if !cc.trim().is_empty() {
+            rows.push(line("Cc", cc));
+        }
+        if !bcc.trim().is_empty() {
+            rows.push(line("Bcc", bcc));
+        }
+        rows.push(line("Subject", subject));
+        Some(
+            div()
+                .debug_selector(|| "email-compose-confirm".into())
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .bg(pane_fill())
+                .child(
+                    div()
+                        .h(px(56.))
+                        .px(px(20.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .border_b_1()
+                        .border_color(content(0.07))
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .rounded(px(8.))
+                                .bg(content(0.06))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("send", 14.).text_color(content(0.75))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(content(0.95))
+                                .child("Send this message?"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("email-compose-confirm-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(20.))
+                        .py(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .children(rows)
+                        .child(
+                            div()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(content(0.07))
+                                .bg(content(0.03))
+                                .px(px(12.))
+                                .py(px(10.))
+                                .max_h(px(220.))
+                                .overflow_hidden()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.68))
+                                .whitespace_normal()
+                                .child(if body_preview.trim().is_empty() {
+                                    "(empty body)".to_owned()
+                                } else {
+                                    body_preview
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(content(0.45))
+                                .child("The message leaves this device now. This can't be undone."),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(60.))
+                        .px(px(20.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .border_t_1()
+                        .border_color(content(0.07))
+                        .child(
+                            super::ui::small_button(
+                                "email-compose-confirm-cancel",
+                                "Back",
+                                None,
+                                false,
+                            )
+                            .h(px(32.))
+                            .border_color(gpui::transparent_black())
+                            .bg(content(0.06))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_send(cx))),
+                        )
+                        .child(
+                            super::ui::small_button(
+                                "email-compose-confirm-send",
+                                "Send now",
+                                Some("send"),
+                                true,
+                            )
+                            .debug_selector(|| "email-compose-confirm-send".into())
+                            .h(px(32.))
+                            .px(px(15.))
+                            .on_click(cx.listener(|this, _, _, cx| this.send_confirmed(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
     div()
         .debug_selector(|| "email-compose-panel".into())
         .absolute()
@@ -436,6 +618,7 @@ pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyEle
                 .rounded(px(16.))
                 .border_1()
                 .border_color(content(0.1))
+                .relative()
                 .bg(pane_fill())
                 .overflow_hidden()
                 .flex()
@@ -656,11 +839,57 @@ pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyEle
                             .h(px(32.))
                             .px(px(15.))
                             .when(busy, |d| d.opacity(0.5))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_send(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_send(cx))),
                         ),
-                ),
+                )
+                .when_some(confirm_overlay, |d, overlay| d.child(overlay)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn send_requires_the_inline_confirmation(cx: &mut TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| Email::new(cx));
+        view.update(visual, |email, cx| {
+            email.new_message(cx);
+            // Without any recipient the sheet never opens and an error shows.
+            email.confirm_send(cx);
+            let compose = email.compose.as_ref().expect("compose open");
+            assert!(!compose.confirming);
+            assert!(
+                compose.error.as_deref().unwrap_or("").contains("recipient"),
+                "missing-recipient error: {:?}",
+                compose.error
+            );
+            let compose = email.compose.as_mut().expect("compose open");
+            compose
+                .to
+                .update(cx, |input, cx| input.set_text("bob@example.com".into(), cx));
+            compose
+                .subject
+                .update(cx, |input, cx| input.set_text("Hello".into(), cx));
+            compose
+                .body
+                .update(cx, |input, cx| input.set_text("Body".into(), cx));
+            email.confirm_send(cx);
+            let compose = email.compose.as_ref().expect("compose open");
+            assert!(compose.confirming, "the approval sheet opens first");
+            assert!(compose.error.is_none());
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-compose-confirm").is_some());
+        assert!(visual.debug_bounds("email-compose-confirm-send").is_some());
+        // Backing out keeps the composer open and drops the confirmation.
+        view.update(visual, |email, cx| email.cancel_send(cx));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-compose-confirm").is_none());
+        assert!(view.read_with(visual, |email, _| email.compose.is_some()));
+    }
 }

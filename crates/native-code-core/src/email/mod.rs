@@ -30,7 +30,7 @@ pub use avatar::{generated_style, gravatar_hash, gravatar_url, initials, Avatar,
 pub use live::{
     Backoff, EmailEvent, EmailEvents, EventPoll, LiveConfig, LiveMode, LiveStatus, WakeReason,
 };
-pub use service::{global, init_global, open_session, EmailService};
+pub use service::{global, init_global, open_session, EmailService, NO_SUCH_MESSAGE_ERROR};
 pub use store::EmailStore;
 pub use sync::sync_account;
 pub use tool_spec::{definitions as tool_definitions, documentation_text, EMAIL_GUIDE, TOOL_NAMES};

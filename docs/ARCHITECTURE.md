@@ -111,8 +111,16 @@
   re-verifica antes de instalar. En Windows lanza el instalador NSIS con
   `/S /UPDATEPID=<pid> /D=<carpeta>` y la app se cierra para que el instalador
   intercambie el ejecutable con rollback y la relance. `native-code-gpui` expone
-  el estado en Ajustes, comprueba al arrancar y cada 4 h (sin avisos molestos
-  si falla) y muestra un aviso discreto en el pie de la barra lateral.
+  el estado en Ajustes, comprueba al arrancar y cada 4 h, y además refresca en
+  silencio al recuperar foco si el último check tiene más de 30 min (sin avisos
+  molestos si falla). Cuando hay versión nueva muestra una tarjeta proactiva
+  (`notifications/app_update.rs`, `AvailableUpdateNotice`) en la pila de avisos
+  superior derecha con notas del feed, **Update now** con progreso real y
+  **Later**, que persiste la versión descartada (`native-code.dismissedUpdate`)
+  hasta la siguiente release o hasta que un check manual desde Ajustes confirme
+  esa versión nueva. La misma
+  entidad `Updater` alimenta Ajustes, la tarjeta y el aviso discreto del pie de
+  la barra lateral; las builds sin instalación nativa no muestran tarjeta.
 - **Releases:** `scripts/release-native.mjs` (`npm run release`) compila
   release con la clave pública, empaqueta, firma, calcula `SHA256SUMS.txt`,
   escribe `latest.json`, verifica con el ejemplo Rust `verify_native_update` y

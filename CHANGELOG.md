@@ -7,6 +7,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Proactive update notice.** When the signed feed advertises a newer
+  release, Native Code shows an in-app update card in the notification stack
+  with release highlights, a collapsible notes list, a primary **Update now**
+  action with live download/install progress, clear errors with **Try again**,
+  and **Later** to silence that version. Dismissals persist per version and a
+  manual check in Settings that confirms a newer release resurfaces the card
+  (a failed or up-to-date check keeps it dismissed); the card shares the same
+  updater state as Settings and the sidebar row. Builds without a native
+  installation stay quiet, and window focus refreshes a stale check at most
+  every 30 minutes.
+- **In-app email send approval.** Pressing Send opens an approval sheet with
+  From, To, Cc, Bcc, Subject and a body preview; only "Send now" actually
+  sends (Back or Escape returns to the composer). It follows OpenBot's
+  send-approval card while agent tools still cannot send or permanently delete
+  mail.
+- **Message pagination, per-account image preference and quoted bodies.** The
+  list loads 100 rows per page with Load more and shows the total in the
+  header; Settings → Email adds an "Always show remote images" toggle per
+  account; reply and forward fetch the original body before quoting it.
+
 ### Changed
 
 - **Bots are now Botijos.** The avatar system is a native Rust port of
@@ -35,6 +57,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Fixed
 
+- **Integrated Email loads, refreshes and deletes reliably.** Every folder
+  sync now reconciles its cached rows against the server (`UID SEARCH ALL`),
+  dropping messages that were moved, expunged or deleted elsewhere; opening a
+  vanished message prunes its stale row and reports that it is no longer on
+  the server instead of failing as a bodyless message. Gmail's All Mail
+  (`\All`, localized names such as "Todos") is recognised as Archive, folder
+  names are decoded from IMAP's modified UTF-7 for display, and unread totals
+  and navigation badges count each message once across INBOX, labels and All
+  Mail instead of summing duplicated folder counters.
+- **Trash, restore and permanent delete.** Moving a message uses `UID MOVE`
+  when the server advertises it (COPY + `\Deleted` + EXPUNGE otherwise),
+  refreshes both source and target counters, and archiving on All Mail servers
+  removes the message from the current folder instead of copying it into All
+  Mail. Trash offers Restore and a confirmed permanent Delete; `#`/Delete
+  inside Trash asks for confirmation before deleting.
+- **Sender avatars show up.** Avatar photo lookup is no longer gated on the
+  remote-images switch, falls back from Gravatar to the domain favicon when no
+  photo exists (validating image bytes before caching), and the reading pane
+  resolves its sender even when it is not in the visible list.
+- **Reading errors keep the message usable.** A failed body download shows an
+  inline error with a Retry button; clicking the selected row retries instead
+  of doing nothing.
 - **User messages with image attachments wrap inside the chat.** A single-row
   prompt in the chat layout now measures a definite bubble width (capped at
   36rem), so a photo no longer lets the text grow past the column and clip off
@@ -47,6 +91,7 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   while the GPUI app is borrowed (for example a native modal dialog pumping
   messages) is delivered in order once the update ends, instead of logging
   `RefCell already borrowed` and losing the events.
+
 
 ## [0.9.3] - 2026-12-31
 
