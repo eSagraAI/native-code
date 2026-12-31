@@ -332,6 +332,15 @@ fn install_panic_hook() {
             .to_owned();
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         if crash_reports_enabled() {
+            // Drain queued log lines first so the tail is current; bounded by
+            // flush()'s own 2s timeout if the log thread itself is the panicking one.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(flush));
+        }
+        let body = format_panic_message(&thread, location.as_deref(), &payload, &backtrace);
+        // Write the panic entry synchronously (with sync_data) before reading
+        // the tail, so the marker always includes this crash in its log tail.
+        write_panic(&body);
+        if crash_reports_enabled() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let log_tail = latest_log_path()
                     .and_then(|path| read_tail(&path, 200, 64 * 1024))
@@ -347,8 +356,6 @@ fn install_panic_hook() {
                 );
             }));
         }
-        let body = format_panic_message(&thread, location.as_deref(), &payload, &backtrace);
-        write_panic(&body);
         previous(info);
     }));
 }
@@ -997,6 +1004,62 @@ mod tests {
         );
         assert!(!marker.backtrace.contains(home), "{}", marker.backtrace);
         assert!(!crash_reports_enabled());
+    }
+
+    #[test]
+    fn crash_marker_log_tail_includes_the_synchronously_written_panic_entry() {
+        let temp = TempDir::new("panic-tail");
+        let config = LogConfig {
+            dir: temp.0.clone(),
+            file_name: LOG_FILE.to_owned(),
+            max_bytes: MAX_LOG_BYTES,
+            max_files: 2,
+        };
+        let shared = Arc::new(Shared {
+            writer: Mutex::new(FileWriter::open(config).expect("open log writer")),
+        });
+        shared.write("queued line before the crash");
+        shared.flush();
+        let body = format_panic_message(
+            "main",
+            Some("crates/app/src/main.rs:42:9"),
+            "boom",
+            "   0: begin_panic",
+        );
+        let line = cap_line(format_record_at(
+            log::Level::Error,
+            "native_code_gpui::panic",
+            &redact(&body),
+            Local::now(),
+        ));
+        // Same order as the panic hook: synchronous panic entry first, then tail.
+        shared.write_panic(&line);
+        let tail = read_tail(&temp.0.join(LOG_FILE), 200, 64 * 1024).unwrap_or_default();
+        set_crash_reports(true);
+        let written = capture_crash_marker_with(
+            &temp.0.join("data"),
+            "boom",
+            Some("crates/app/src/main.rs:42:9"),
+            "   0: begin_panic",
+            &tail,
+            None,
+            None,
+        )
+        .expect("marker written");
+        set_crash_reports(false);
+        assert!(written.exists());
+        let stored = native_code_core::feedback::read_crash_marker(&temp.0.join("data")).unwrap();
+        assert!(
+            stored.log_tail.contains("queued line before the crash"),
+            "{}",
+            stored.log_tail
+        );
+        assert!(stored.log_tail.contains("boom"), "{}", stored.log_tail);
+        assert!(
+            stored.log_tail.contains("native_code_gpui::panic"),
+            "{}",
+            stored.log_tail
+        );
     }
 
     #[test]
