@@ -178,16 +178,6 @@ fn file_stamp(meta: &std::fs::Metadata) -> (u64, i64) {
     (meta.len(), millis)
 }
 
-/// Whether the given path's file metadata changed since `since`. Cheap stat
-/// used by the Usage section to know when to re-read local config files.
-#[cfg(test)]
-fn local_files_changed(signature: &[(String, Option<(u64, i64)>)]) -> bool {
-    signature.iter().any(|(path, seen)| {
-        let now = std::fs::metadata(path).ok().map(|meta| file_stamp(&meta));
-        *seen != now
-    })
-}
-
 /// Cheap stat signature for every local file `detect` reads.
 fn roots_signature(roots: &LocalRoots) -> Vec<(String, Option<(u64, i64)>)> {
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -650,9 +640,11 @@ mod tests {
             pi_dir: None,
         };
         let before = roots_signature(&roots);
+        let before_signature = signature(&roots);
         write(&path, "{\"opencode-go\":{\"key\":\"k\"}}");
-        assert!(local_files_changed(&before));
         let after = roots_signature(&roots);
-        assert!(!local_files_changed(&after));
+        assert_ne!(after, before);
+        assert_ne!(signature(&roots), before_signature);
+        assert_eq!(roots_signature(&roots), after);
     }
 }

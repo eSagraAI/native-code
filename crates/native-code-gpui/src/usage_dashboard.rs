@@ -88,6 +88,8 @@ pub(crate) struct UsageDashboard {
     subscriptions_generation: u64,
     watched_epoch: u64,
     last_day: String,
+    /// RAII window-activation observer, held only while the modal is open so
+    /// closing drops the subscription and unsubscribes from the window.
     activation: Option<gpui::Subscription>,
     _clock: gpui::Task<()>,
     #[cfg(test)]
@@ -160,6 +162,9 @@ impl UsageDashboard {
         self.focus_pending = false;
         self.generation = self.generation.wrapping_add(1);
         self.loading = false;
+        // Dropping the RAII subscription unsubscribes from window activation;
+        // render registers a fresh observer the next time the modal opens.
+        self.activation = None;
         if let Some(previous) = self.previous_focus.take() {
             window.focus(&previous, cx);
         }
@@ -1956,9 +1961,21 @@ mod tests {
         assert!(visual.debug_bounds("usage-dashboard-chart").is_none());
         assert!(visual.debug_bounds("usage-subscriptions").is_some());
         window
+            .update(visual, |dashboard, _, _| {
+                assert!(
+                    dashboard.activation.is_some(),
+                    "open dashboard observes window activation"
+                );
+            })
+            .unwrap();
+        window
             .update(visual, |dashboard, window, cx| {
                 assert_eq!(dashboard.range, UsageRange::Today);
                 dashboard.close(window, cx);
+                assert!(
+                    dashboard.activation.is_none(),
+                    "closing drops the activation subscription"
+                );
             })
             .unwrap();
         visual.refresh().unwrap();
