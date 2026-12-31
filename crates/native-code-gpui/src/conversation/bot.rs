@@ -1467,10 +1467,29 @@ impl Conversation {
             .as_ref()
             .map(|context| (context.bot.mascot.clone(), context.bot.color));
         let avatar_state = self.bot_state();
+        let dictation_enabled = cx
+            .try_global::<crate::settings::Preferences>()
+            .is_none_or(|p| p.dictation);
+        let dictation_button = dictation_enabled.then(|| self.dictation_button(cx));
+        let dictation_status = self.dictation_status(cx);
         div()
             .id("bot-composer")
             .debug_selector(|| "bot-composer".into())
             .relative()
+            .on_action(
+                cx.listener(|this, _: &crate::shell::ToggleDictation, _, cx| {
+                    this.toggle_dictation(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .when(self.dictation_active(), |d| {
+                d.capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.cancel_dictation(cx);
+                    }
+                }))
+            })
             .rounded(px(radius))
             .border_1()
             .border_color(composer_border(focused))
@@ -1491,6 +1510,7 @@ impl Conversation {
             .child(self.composer_anchor.probe())
             .child(composer_surface(radius, focused))
             .children(self.attachment_chips(cx))
+            .children(dictation_status)
             .child(
                 div()
                     .flex()
@@ -1735,6 +1755,7 @@ impl Conversation {
                             )
                             .children(environment),
                     )
+                    .children(dictation_button)
                     .child(self.bot_composer_tools(cx)),
             )
             .children(self.attachment_drop_overlay(14.))
@@ -2134,6 +2155,126 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn bot_composer_dictation_shows_states_and_inserts_without_sending(cx: &mut TestAppContext) {
+        use native_code_core::stt::{DictationEvent, DictationPhase};
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/project").unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            let prefs = crate::settings::Preferences::default();
+            crate::theme::configure(&prefs, false);
+            cx.set_global(prefs);
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut chat = Conversation::new(summary, store, cx);
+                    chat.loaded = true;
+                    chat.status = "Ready".into();
+                    chat.summary.has_messages = true;
+                    chat
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |chat, window, cx| {
+                chat.configure_bot(
+                    Bot {
+                        name: "Brody".into(),
+                        ..Default::default()
+                    },
+                    PathBuf::from("/project"),
+                    Default::default(),
+                    cx,
+                );
+                window.focus(&chat.input.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("composer-dictation").is_some(),
+            "the Bot composer offers the microphone button"
+        );
+        assert!(visual.debug_bounds("composer-dictation-status").is_none());
+
+        // Recording + live partial shows the status strip and the stop face.
+        window
+            .update(visual, |chat, _, cx| {
+                chat.input
+                    .update(cx, |i, cx| i.set_text("Draft:".into(), cx));
+                chat.apply_dictation_event(DictationEvent::Phase(DictationPhase::Listening), cx);
+                chat.apply_dictation_event(DictationEvent::Partial("hello bot".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation-status").is_some());
+        window
+            .update(visual, |chat, _, _| {
+                assert_eq!(
+                    chat.dictation.button_face(),
+                    ("square", "Stop dictation", true)
+                );
+            })
+            .unwrap();
+
+        // Final text lands in the Bot's input and never sends the message.
+        let before = window
+            .update(visual, |chat, _, cx| chat.bot_rows(cx).len())
+            .unwrap();
+        window
+            .update(visual, |chat, _, cx| {
+                chat.apply_dictation_event(
+                    DictationEvent::Final {
+                        text: "hello bot".into(),
+                        language: "en".into(),
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |chat, _, cx| {
+                assert_eq!(chat.input.read(cx).content.as_ref(), "Draft: hello bot");
+                assert_eq!(chat.bot_rows(cx).len(), before, "dictation never sends");
+                assert!(!chat.busy);
+                assert_eq!(chat.dictation.ui, crate::dictation::DictationUi::Idle);
+            })
+            .unwrap();
+
+        // Esc cancels the active dictation without touching the draft.
+        window
+            .update(visual, |chat, _, cx| {
+                chat.apply_dictation_event(DictationEvent::Phase(DictationPhase::Listening), cx);
+                chat.apply_dictation_event(DictationEvent::Partial("discard".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |chat, _, cx| {
+                assert_eq!(chat.input.read(cx).content.as_ref(), "Draft: hello bot");
+                assert_eq!(chat.dictation.ui, crate::dictation::DictationUi::Idle);
+                assert!(chat.dictation.partial.is_empty());
+            })
+            .unwrap();
+
+        // The dictation preference hides the microphone in Bot chats too.
+        cx.update(|cx| {
+            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| prefs.dictation = false)
+        });
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-dictation").is_none());
     }
 
     #[test]
