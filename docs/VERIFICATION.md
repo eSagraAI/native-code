@@ -6812,3 +6812,65 @@ de lectura de OpenBot adaptados al sistema visual de Native Code.
 - Solo se comprobó Windows x64; no se ejecutó el target Linux/macOS en este
   hilo (el cambio no introduce APIs de SO: solo Rust estándar, SQLite, IMAP/SMTP
   y GPUI).
+
+## Single instance per data directory and grant hardening (2026-12-31)
+
+Worktree `nc-native-3337969503989665-1798740906446` from `dev` (`53a05c5`,
+v0.9.4). Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3, Docker 29.10.2.
+The observed 0.9.4 double launch overwrote `external-access.json` with a dead
+endpoint and left the live instance unreachable from `native-code run/app`.
+
+### What changed
+
+- `crates/native-code-core/src/single_instance.rs`: per data-directory lock
+  acquired in `main.rs` before backup restore, `Store::open_desktop`, Shell
+  construction, external bridge start and shortcut registration. Windows uses
+  a named mutex + named auto-reset focus event; macOS/Linux use
+  `flock(LOCK_EX | LOCK_NB)` on `<data_dir>/native-code.instance.lock` and a
+  Unix socket in the temp dir for focus requests. A second launch signals the
+  primary, logs a message and exits 0 without touching DB or grant. The primary
+  calls `shell::focus_existing` (restores hidden/minimized window and activates
+  the app; Windows `tray::show` now uses `SW_RESTORE`). `--check-data` and CLI
+  bridge subcommands never acquire the lock.
+- Relaunch/update: `app_update::schedule_relaunch`, NSIS `/UPDATEPID` and
+  `cx.restart()` start the new process only after the old one exits, so the
+  lock is released by process death; no bypass flag is needed. Chat pop-ups and
+  the dock are windows of the same process; there is no second-process
+  "new window" launch.
+- `external_bridge.rs`: `write_grant` uses a unique temp file + atomic rename
+  with `sync_all`, no pre-delete. `Server::start` refuses to replace a grant
+  whose loopback endpoint still accepts connections; a dead endpoint from a
+  crashed instance is replaced normally. `Drop` still removes only its own
+  token.
+
+### `RefCell already borrowed` finding
+
+The guard removes the double-launch path that built a second Shell and hit
+"That shortcut is already in use by another app" (log 19:01:49). The
+`ERROR : RefCell already borrowed` lines are a separate pre-existing issue:
+the same app log shows them for single-instance sessions hours before the
+repro (e.g. pid 20900 from 17:39 at 17:47, 17:57, 18:02) and for earlier pids
+(42596, 16128, 25136), and they continue after the double launch. They occur
+during normal use without a second process, so they are outside this fix and
+are documented here as a known separate panic log.
+
+### Checks run (Windows, after the last edit)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK**; only the pre-existing `dead_code` warning in `store/shared.rs:127` and the `imap-proto` future-incompat warning. |
+| `cargo test -p native-code-core --lib --profile native-dev single_instance -- --test-threads=1` | **OK — 3 passed, 0 failed**: second acquire rejected and signals focus; release allows a new instance; stale lock/socket recovered. |
+| `cargo test -p native-code-core --lib --profile native-dev external_bridge::tests -- --test-threads=1` | **OK — 15 passed, 0 failed**: second start does not overwrite a live grant; dead grant replaced atomically with no temp leftovers; existing grant/MCP/CLI tests pass. |
+| `npm run check:fast` | **OK** — 32 script tests (29 pass, 3 macOS-only skipped). |
+| `node scripts/check-repo.mjs` | **OK — 6 checks**. |
+| Linux x64 (Docker `native-code-linux`, Rust 1.100.1, `libssl-dev` installed ad hoc for core's native-tls) `cargo check -p native-code-core --lib --profile native-dev` and `cargo check -p native-code-gpui --bin native-code --profile native-dev` | **OK** (only pre-existing `store/shared.rs:127` warning). The Unix `flock`/socket code and Linux gpui paths compile. |
+
+### Limits
+
+- Not compiled or tested on macOS in this thread (no Mac available): the
+  Unix module is shared with Linux and compiles on Linux, but AppKit window
+  activation and the macOS single-instance lock were not run on a Mac.
+- No live GUI double-launch was performed because the user's app was open; the
+  behavior is covered by the deterministic lock and grant tests and by the
+  main-path guard placement (verified by compilation/unit tests).

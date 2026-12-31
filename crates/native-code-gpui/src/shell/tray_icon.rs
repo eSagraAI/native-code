@@ -204,6 +204,24 @@ impl Shell {
     }
 }
 
+/// Brings the workspace window forward when a later launch asks for the
+/// running instance: restores it from hidden/minimized and activates the app.
+pub(crate) fn focus_existing(cx: &mut App) {
+    let shell = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Shell>());
+    if let Some(shell) = shell {
+        let _ = shell.update(cx, |shell, window, cx| {
+            crate::tray::show(window);
+            shell.window_visible = true;
+            crate::tray::set_shown(true);
+            cx.notify();
+        });
+    }
+    cx.activate(true);
+}
+
 /// A click on the app's icon in the macOS Dock: a hidden window comes back.
 #[cfg(target_os = "macos")]
 pub(crate) fn reopen(cx: &mut App) {
