@@ -1116,11 +1116,20 @@
   (`UsageSummary`, `UsageRange`) salen de consultas SQL agrupadas e indexadas
   por día/modelo/agente/harness; no se recalcula el transcript en cada render.
 - **Precios (`usage_ledger/pricing.rs`):** tabla USD/MTok por modelo con
-  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Gemini),
-  tarifas estándar de contexto corto y `None` cuando el modelo o una categoría
-  usada no tiene precio conocido (nunca coste cero inventado). Se puede
+  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Google
+  Gemini 4, OpenDesign Router y Malibu), tarifas estándar de contexto corto y
+  `None` cuando el modelo o una categoría usada no tiene precio conocido (nunca
+  coste cero inventado). `price_for` resuelve rutas `proveedor/modelo`, ids
+  con punto, sufijos de snapshot (`-latest`, `YYYYMMDD`, `-MMDD` válido cuando
+  la base existe) y alias cortos de harness (`opus`, `codex`). Se puede
   sobrescribir con JSON validado en el ajuste `usage-pricing`
   (`Store::save_usage_pricing_override`).
+- **Suscripciones locales (`usage/subscriptions.rs`):** detecta planes/claves
+  de Claude Code, Codex CLI, OpenCode Go, Devin y Pi leyendo solo archivos
+  locales (`~/.claude*`, `CODEX_HOME`, `opencode.json`/`auth.json`, Devin y Pi
+  `auth.json`); nunca hace peticiones de red ni muestra tokens. El dashboard
+  pinta una tarjeta «Subscriptions» y se refresca al abrir/enfocar y cuando
+  cambia la firma stat de esos archivos o el contador `usage_epoch` del ledger.
 - **Presupuestos de gasto (`crates/native-code-core/src/usage_ledger/budget.rs`,
   `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,bots/budgets,settings/pages/usage}.rs`):**
   el ajuste nativo `usage-budgets` (JSON versionado `version: 1`) guarda un
@@ -1638,6 +1647,41 @@ entidad `Bots`.
   forma explícita `com.monocode.desktop/monocode.db`; solo en ese modo se leen
   las preferencias web originales. Native Code no lee ni modifica datos de
   Monocode automáticamente (corte limpio, ver ADR 0007).
+
+## Single instance per data directory
+
+- `crates/native-code-core/src/single_instance.rs` acquires an exclusive lock
+  before the app opens the store, applies backup restores, builds the Shell or
+  starts the external grant server. The key is the resolved data directory
+  (`native-code.db`'s parent), so the installed desktop data, the development
+  data and any `NATIVE_CODE_DATA_DIR` sandbox are independent: one instance
+  per data directory, not one per user session.
+- **Windows:** named mutex `Local\NativeCode.SingleInstance.<hash>`; a named
+  auto-reset event `Local\NativeCode.Focus.<hash>` carries focus requests.
+  **macOS/Linux:** `flock(LOCK_EX | LOCK_NB)` on
+  `<data_dir>/native-code.instance.lock` (pid is written for diagnostics only)
+  and a Unix socket in the system temp directory for focus requests. The
+  kernel drops both on process death, so a crashed run never leaves a lock
+  that blocks the next launch; stale lock/socket files are cleaned on acquire.
+- A second launch (`Acquired::Secondary`) signals the primary and exits with
+  code 0 before logging into the workspace, opening the database or writing
+  `external-access.json`. The primary listens on the focus channel and runs
+  `shell::focus_existing`, which restores a hidden/minimized window and
+  activates the app.
+- **Relaunch/update:** the updater (`app_update::schedule_relaunch`, NSIS
+  `/UPDATEPID`) and the GPUI/Settings restart scripts (`cx.restart()`) wait
+  for the old process to exit before starting the new one. The lock is
+  therefore released by normal process exit; no bypass flag is needed and a
+  relaunch cannot collide with its predecessor. There is no supported
+  "new window" launch that starts a second process: chat pop-ups and the dock
+  are windows of the same process.
+- **Grant hardening:** `external_bridge::write_grant` writes a unique temp
+  file next to the grant and renames it into place; `Server::start` refuses to
+  replace an existing grant whose loopback endpoint still accepts connections.
+  The `Drop` cleanup still removes the file only when the token is its own.
+- `--check-data` and CLI bridge subcommands (`run`, `app`, `mcp serve`, etc.)
+  never acquire the lock: they read the store read-only or talk to the
+  running app through its grant file.
 
 ## Rendimiento y concurrencia
 

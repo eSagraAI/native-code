@@ -1,6 +1,6 @@
 //! Provider-owned sign-ins. Metadata never contains credentials.
 mod desktop;
-mod identity;
+pub(crate) mod identity;
 pub(crate) use desktop::DesktopOverrides;
 pub(crate) mod login;
 mod transfer;

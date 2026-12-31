@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 
 fn temp_grant() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -150,6 +150,52 @@ fn dropping_the_server_removes_only_its_own_grant() {
     let (server, _rx) = Server::start(&path).unwrap();
     drop(server);
     assert!(!path.exists(), "the owner's grant is removed on exit");
+}
+
+#[test]
+fn a_second_instance_does_not_overwrite_a_live_grant() {
+    let (_dir, path) = temp_grant();
+    let (first, _rx) = Server::start(&path).unwrap();
+    let mine = read_grant(&path).unwrap();
+    assert_eq!(mine.endpoint, first.endpoint());
+
+    let error = Server::start(&path)
+        .err()
+        .expect("a live grant is not replaced");
+    assert!(error.contains("already serves external access"), "{error}");
+    let after = read_grant(&path).unwrap();
+    assert_eq!(after.endpoint, mine.endpoint);
+    assert_eq!(after.token, mine.token);
+
+    drop(first);
+    assert!(!path.exists(), "the first owner still removes its grant");
+}
+
+#[test]
+fn a_stale_grant_is_replaced_atomically() {
+    let (_dir, path) = temp_grant();
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_endpoint = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    write_grant(
+        &path,
+        &Grant {
+            endpoint: dead_endpoint,
+            token: "dead-instance".into(),
+        },
+    )
+    .unwrap();
+
+    let (server, _rx) = Server::start(&path).unwrap();
+    let fresh = read_grant(&path).unwrap();
+    assert_eq!(fresh.endpoint, server.endpoint());
+    assert_ne!(fresh.token, "dead-instance");
+    let leftovers = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0, "the temp file is renamed away");
 }
 
 #[test]

@@ -240,6 +240,13 @@ process.
    `external-access.json` **junto a su base de datos** con
    `{"endpoint": "127.0.0.1:PORT", "token": "…"}`. El token es aleatorio en
    cada arranque; al cerrar, la app borra el grant solo si sigue siendo suyo.
+   The grant is written atomically (unique temp file + rename) and a launch
+   refuses to replace a grant whose loopback endpoint still accepts
+   connections; a crashed instance leaves a dead endpoint that is replaced
+   normally. Only one app process may own a data directory (single-instance
+   guard in `crates/native-code-core/src/single_instance.rs`); a second launch
+   focuses the existing window and exits without touching the grant or store.
+   See [`ARCHITECTURE.md`](ARCHITECTURE.md#single-instance-per-data-directory).
 2. El servidor MCP descubre el grant, en este orden:
    - `--grant PATH` o la variable `NATIVE_CODE_MCP_GRANT` (ruta explícita),
    - `$NATIVE_CODE_DATA_DIR/external-access.json` (instancia de desarrollo),

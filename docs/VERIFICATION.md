@@ -6846,3 +6846,144 @@ y la app solo envía `kind: "feedback" | "crash"` (sin crear issues).
   (solo `std::env::consts`, `std::fs`, `std::net` y `ureq`).
 - No se probó visualmente la app en vivo (no se reinició la app del usuario);
   la UI se verificó con tests GPUI de interacción sobre nodos reales.
+
+## Usage: cobertura de precios, suscripciones locales y pulido del dashboard (2026-12-31)
+
+Rama `nc/native-2273328240229230-1798737712297` desde `dev`/base `53a05c5`
+(v0.9.4). Windows 10.0.26300 x64, Rust 1.100.1. No se modificó la base real del
+usuario (`%APPDATA%\ai.esagra.nativecode\native-code.db.gpui.sqlite3`): el
+análisis de cobertura se hizo sobre una copia de solo lectura en `%TEMP%`. No se
+mató ni reinició la app abierta.
+
+### Cambios verificados
+
+- `usage_ledger/pricing.rs`: precios documentados a 2026-12-31 (Anthropic Opus
+  5.6 / Sonnet 5.6 / Mythos 5.x; Google Gemini 4 Carbon/Neon/Hydrogen; catálogo
+  OpenCode Go actual con Qwen4 Max, LongCat-2.5, Hy4.1 Flash, Kimi K3.2 Flash,
+  Muse Ember 1.1, SubQ Savant 1.4/1.5 y gratuitos de contribuidor; OpenDesign
+  Router DeepSeek V4.1 Flash Eco y Kimi K3.2 Flash Eco; snapshots routed/
+  uncensored de Malibu). `price_for` resuelve rutas `proveedor/modelo`, ids
+  Claude con punto, `-latest`, fechas de 8 dígitos, sufijo de 4 dígitos válido
+  (`MMDD`) solo si la base existe, y alias `opus` → `claude-opus-5-6`,
+  `codex` → `gpt-6.3-astra`.
+- `usage/subscriptions.rs` + `accounts/identity.rs` + `usage/{opencode,devin,pi}.rs`:
+  detección **solo local** (sin HTTP) de Claude Code, Codex CLI, OpenCode Go,
+  Devin y Pi; reutiliza la resolución de `opencode-go` (entorno, config,
+  `auth.json`) y los parsers de identidad. Sin tokens ni correos en la salida.
+- `usage_dashboard.rs`: tarjeta **Subscriptions**, tarjetas Priced/Unpriced
+  turns, chip de unpriced excluidos, filas sin tarifa marcadas «Unpriced» +
+  insignia «No list price» (nunca `$0`), anillos de foco y refresco en vivo por
+  `usage_epoch` y firma stat de archivos locales (reloj de 1,5 s + foco de
+  ventana).
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `dead_code` en `store/shared.rs:127` y aviso de `imap-proto`). |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage_ledger` | **OK — 15 passed, 0 failed**. Incluye precios nuevos, rutas de proveedor, `-latest`/fechas/sufijos y alias. |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage::` | **OK — 36 passed, 0 failed**. Incluye `usage::subscriptions::tests` (fixtures de Claude/Codex/OpenCode Go/Devin/Pi, precedencia de `OPENCODE_AUTH_CONTENT`, firma stat) y precedencia de clave OpenCode Go. |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 identity` | **OK — 30 passed, 0 failed**. Incluye helpers de plan/expiración de Claude y claims de Codex. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev -- --test-threads=1 usage_dashboard` | **OK — 5 passed, 0 failed**: totales/gráfico/desglose/nota faltante, estado vacío con tarjeta Subscriptions, tarjeta Subscriptions + filas Unpriced + layout, y refresco en vivo avanzando el reloj de 1,6 s tras registrar un turno y `note_usage_recorded()`. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev -- --test-threads=1 usage_page` | **OK — 2 passed, 0 failed**: budgets de Settings → Usage sin regresiones (un mensaje de consola del harness sobre un proceso hijo ya terminado, sin fallo). |
+| `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS) + higiene. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 520 enlaces en 62 `.md`, 254 includes en 862 `.rs`). |
+
+### Cobertura sobre el ledger real (copia de solo lectura)
+
+- Filas totales 682; filas con `has_token_data=1`: **630**; sin métricas: 52
+  (incluye `opus` 4 y `codex` 1, que quedan fuera de totales como «missing
+  usage», no como unpriced).
+- **Antes:** 485/630 con coste en `cost_usd` (77,0 %); 145 sin tarifa:
+  `deepseek-v4.1-flash-eco-1214` (75), `deepseek-v4.1-flash-1214` (43),
+  `claude-opus-5-6` (18), `qwen4-35b-a3b-gsq-rco-iq3_xxs` (5),
+  `claude-sonnet-5-6` (2), `deepseek-v4.1-flash-eco` (2).
+- **Después (recalculando con la tabla nueva):** **625/630 con coste (99,2 %)**;
+  único modelo sin tarifa: `qwen4-35b-a3b-gsq-rco-iq3_xxs` (modelo local de
+  Strata, 5 filas), deliberadamente unpriced. Coste recalculado del rango:
+  `$231.85` (el ledger guarda `$29.28` con los precios antiguos; las filas
+  nuevas usan la tabla nueva).
+
+### Detección local en este PC (solo archivos, sin red)
+
+- **Claude Code**: `Claude Pro`, **Signed in**, origen `.credentials.json`
+  (`expiresAt` 1798745996070, futuro respecto a la fecha de prueba).
+- **Codex**: `ChatGPT Free`, **Expired**, origen `auth.json` (`exp`
+  1798288436 s ya vencido).
+- **OpenCode Go**: **no detectado** — no existe
+  `~/.local/share/opencode/auth.json`, no hay `OPENCODE_AUTH_CONTENT` ni
+  `OPENCODE_CONFIG_CONTENT`, `~/.config/opencode/opencode.json` solo declara
+  proveedores `strata`/`strata-custom`, y el Vault/ajustes de Native Code no
+  guardan una clave `opencode-go` (el listado del Vault no tiene entrada de
+  OpenCode). La tarjeta lo muestra en «Not detected locally» junto a Devin y Pi.
+- **Devin** y **Pi**: sin `credentials.toml` / `~/.pi/agent/auth.json`.
+
+### Límites
+
+- No se capturaron capturas de pantalla desde los tests: el `VisualTestContext`
+  de test no tiene renderer headless en Windows; la UI se verificó con
+  `debug_bounds` sobre nodos reales y aserciones de estado/layout.
+- Solo se compiló y probó Windows x64. El código nuevo usa `std::fs`,
+  `std::env` y rutas por `HOME`/`APPDATA` ya existentes; no añade APIs de SO.
+
+## Single instance per data directory and grant hardening (2026-12-31)
+
+Worktree `nc-native-3337969503989665-1798740906446` from `dev` (`53a05c5`,
+v0.9.4). Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3, Docker 29.10.2.
+The observed 0.9.4 double launch overwrote `external-access.json` with a dead
+endpoint and left the live instance unreachable from `native-code run/app`.
+
+### What changed
+
+- `crates/native-code-core/src/single_instance.rs`: per data-directory lock
+  acquired in `main.rs` before backup restore, `Store::open_desktop`, Shell
+  construction, external bridge start and shortcut registration. Windows uses
+  a named mutex + named auto-reset focus event; macOS/Linux use
+  `flock(LOCK_EX | LOCK_NB)` on `<data_dir>/native-code.instance.lock` and a
+  Unix socket in the temp dir for focus requests. A second launch signals the
+  primary, logs a message and exits 0 without touching DB or grant. The primary
+  calls `shell::focus_existing` (restores hidden/minimized window and activates
+  the app; Windows `tray::show` now uses `SW_RESTORE`). `--check-data` and CLI
+  bridge subcommands never acquire the lock.
+- Relaunch/update: `app_update::schedule_relaunch`, NSIS `/UPDATEPID` and
+  `cx.restart()` start the new process only after the old one exits, so the
+  lock is released by process death; no bypass flag is needed. Chat pop-ups and
+  the dock are windows of the same process; there is no second-process
+  "new window" launch.
+- `external_bridge.rs`: `write_grant` uses a unique temp file + atomic rename
+  with `sync_all`, no pre-delete. `Server::start` refuses to replace a grant
+  whose loopback endpoint still accepts connections; a dead endpoint from a
+  crashed instance is replaced normally. `Drop` still removes only its own
+  token.
+
+### `RefCell already borrowed` finding
+
+The guard removes the double-launch path that built a second Shell and hit
+"That shortcut is already in use by another app" (log 19:01:49). The
+`ERROR : RefCell already borrowed` lines are a separate pre-existing issue:
+the same app log shows them for single-instance sessions hours before the
+repro (e.g. pid 20900 from 17:39 at 17:47, 17:57, 18:02) and for earlier pids
+(42596, 16128, 25136), and they continue after the double launch. They occur
+during normal use without a second process, so they are outside this fix and
+are documented here as a known separate panic log.
+
+### Checks run (Windows, after the last edit)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK**; only the pre-existing `dead_code` warning in `store/shared.rs:127` and the `imap-proto` future-incompat warning. |
+| `cargo test -p native-code-core --lib --profile native-dev single_instance -- --test-threads=1` | **OK — 3 passed, 0 failed**: second acquire rejected and signals focus; release allows a new instance; stale lock/socket recovered. |
+| `cargo test -p native-code-core --lib --profile native-dev external_bridge::tests -- --test-threads=1` | **OK — 15 passed, 0 failed**: second start does not overwrite a live grant; dead grant replaced atomically with no temp leftovers; existing grant/MCP/CLI tests pass. |
+| `npm run check:fast` | **OK** — 32 script tests (29 pass, 3 macOS-only skipped). |
+| `node scripts/check-repo.mjs` | **OK — 6 checks**. |
+| Linux x64 (Docker `native-code-linux`, Rust 1.100.1, `libssl-dev` installed ad hoc for core's native-tls) `cargo check -p native-code-core --lib --profile native-dev` and `cargo check -p native-code-gpui --bin native-code --profile native-dev` | **OK** (only pre-existing `store/shared.rs:127` warning). The Unix `flock`/socket code and Linux gpui paths compile. |
+
+### Limits
+
+- Not compiled or tested on macOS in this thread (no Mac available): the
+  Unix module is shared with Linux and compiles on Linux, but AppKit window
+  activation and the macOS single-instance lock were not run on a Mac.
+- No live GUI double-launch was performed because the user's app was open; the
+  behavior is covered by the deterministic lock and grant tests and by the
+  main-path guard placement (verified by compilation/unit tests).
