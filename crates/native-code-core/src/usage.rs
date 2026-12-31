@@ -4,6 +4,7 @@ pub(crate) mod claude;
 mod devin;
 mod opencode;
 mod pi;
+pub mod subscriptions;
 
 use crate::{catalog, provider::Kind};
 use serde_json::Value;
@@ -589,7 +590,56 @@ fn parse_reset_credits(value: &Value) -> Option<ResetCredits> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::opencode::{opencode_go_key_source, OpencodeGoKeySource, OpencodePaths};
     use serde_json::json;
+
+    #[test]
+    fn opencode_go_key_source_follows_config_then_auth_file_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_root = dir.path().join("config");
+        std::fs::create_dir_all(&config_root).unwrap();
+        std::fs::write(
+            config_root.join("opencode.json"),
+            r#"{"provider":{"opencode-go":{"options":{"apiKey":"from-config"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("auth.json"),
+            r#"{"opencode-go":{"key":"from-file"}}"#,
+        )
+        .unwrap();
+        let paths = OpencodePaths {
+            auth_content: None,
+            config_content: None,
+            config: None,
+            config_roots: vec![config_root.clone()],
+            data_dir: Some(dir.path().to_path_buf()),
+            legacy_auth: None,
+        };
+        assert_eq!(
+            opencode_go_key_source(&paths),
+            Some(OpencodeGoKeySource::Config)
+        );
+        std::fs::remove_file(config_root.join("opencode.json")).unwrap();
+        assert_eq!(
+            opencode_go_key_source(&paths),
+            Some(OpencodeGoKeySource::AuthFile)
+        );
+        let blob = OpencodePaths {
+            auth_content: Some(r#"{"anthropic":{"type":"oauth"}}"#.into()),
+            ..paths
+        };
+        // A valid env blob without opencode-go is authoritative: no key.
+        assert_eq!(opencode_go_key_source(&blob), None);
+        let env = OpencodePaths {
+            auth_content: Some(r#"{"opencode-go":{"key":"from-env"}}"#.into()),
+            ..blob
+        };
+        assert_eq!(
+            opencode_go_key_source(&env),
+            Some(OpencodeGoKeySource::Environment)
+        );
+    }
 
     #[test]
     fn explicit_codex_windows_win_before_positional_fallbacks() {

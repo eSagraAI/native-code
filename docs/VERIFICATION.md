@@ -6812,3 +6812,83 @@ de lectura de OpenBot adaptados al sistema visual de Native Code.
 - Solo se comprobó Windows x64; no se ejecutó el target Linux/macOS en este
   hilo (el cambio no introduce APIs de SO: solo Rust estándar, SQLite, IMAP/SMTP
   y GPUI).
+
+## Usage: cobertura de precios, suscripciones locales y pulido del dashboard (2026-12-31)
+
+Rama `nc/native-2273328240229230-1798737712297` desde `dev`/base `53a05c5`
+(v0.9.4). Windows 10.0.26300 x64, Rust 1.100.1. No se modificó la base real del
+usuario (`%APPDATA%\ai.esagra.nativecode\native-code.db.gpui.sqlite3`): el
+análisis de cobertura se hizo sobre una copia de solo lectura en `%TEMP%`. No se
+mató ni reinició la app abierta.
+
+### Cambios verificados
+
+- `usage_ledger/pricing.rs`: precios documentados a 2026-12-31 (Anthropic Opus
+  5.6 / Sonnet 5.6 / Mythos 5.x; Google Gemini 4 Carbon/Neon/Hydrogen; catálogo
+  OpenCode Go actual con Qwen4 Max, LongCat-2.5, Hy4.1 Flash, Kimi K3.2 Flash,
+  Muse Ember 1.1, SubQ Savant 1.4/1.5 y gratuitos de contribuidor; OpenDesign
+  Router DeepSeek V4.1 Flash Eco y Kimi K3.2 Flash Eco; snapshots routed/
+  uncensored de Malibu). `price_for` resuelve rutas `proveedor/modelo`, ids
+  Claude con punto, `-latest`, fechas de 8 dígitos, sufijo de 4 dígitos válido
+  (`MMDD`) solo si la base existe, y alias `opus` → `claude-opus-5-6`,
+  `codex` → `gpt-6.3-astra`.
+- `usage/subscriptions.rs` + `accounts/identity.rs` + `usage/{opencode,devin,pi}.rs`:
+  detección **solo local** (sin HTTP) de Claude Code, Codex CLI, OpenCode Go,
+  Devin y Pi; reutiliza la resolución de `opencode-go` (entorno, config,
+  `auth.json`) y los parsers de identidad. Sin tokens ni correos en la salida.
+- `usage_dashboard.rs`: tarjeta **Subscriptions**, tarjetas Priced/Unpriced
+  turns, chip de unpriced excluidos, filas sin tarifa marcadas «Unpriced» +
+  insignia «No list price» (nunca `$0`), anillos de foco y refresco en vivo por
+  `usage_epoch` y firma stat de archivos locales (reloj de 1,5 s + foco de
+  ventana).
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `dead_code` en `store/shared.rs:127` y aviso de `imap-proto`). |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage_ledger` | **OK — 15 passed, 0 failed**. Incluye precios nuevos, rutas de proveedor, `-latest`/fechas/sufijos y alias. |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage::` | **OK — 36 passed, 0 failed**. Incluye `usage::subscriptions::tests` (fixtures de Claude/Codex/OpenCode Go/Devin/Pi, precedencia de `OPENCODE_AUTH_CONTENT`, firma stat) y precedencia de clave OpenCode Go. |
+| `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 identity` | **OK — 30 passed, 0 failed**. Incluye helpers de plan/expiración de Claude y claims de Codex. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev -- --test-threads=1 usage_dashboard` | **OK — 5 passed, 0 failed**: totales/gráfico/desglose/nota faltante, estado vacío con tarjeta Subscriptions, tarjeta Subscriptions + filas Unpriced + layout, y refresco en vivo avanzando el reloj de 1,6 s tras registrar un turno y `note_usage_recorded()`. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev -- --test-threads=1 usage_page` | **OK — 2 passed, 0 failed**: budgets de Settings → Usage sin regresiones (un mensaje de consola del harness sobre un proceso hijo ya terminado, sin fallo). |
+| `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS) + higiene. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 520 enlaces en 62 `.md`, 254 includes en 862 `.rs`). |
+
+### Cobertura sobre el ledger real (copia de solo lectura)
+
+- Filas totales 682; filas con `has_token_data=1`: **630**; sin métricas: 52
+  (incluye `opus` 4 y `codex` 1, que quedan fuera de totales como «missing
+  usage», no como unpriced).
+- **Antes:** 485/630 con coste en `cost_usd` (77,0 %); 145 sin tarifa:
+  `deepseek-v4.1-flash-eco-1214` (75), `deepseek-v4.1-flash-1214` (43),
+  `claude-opus-5-6` (18), `qwen4-35b-a3b-gsq-rco-iq3_xxs` (5),
+  `claude-sonnet-5-6` (2), `deepseek-v4.1-flash-eco` (2).
+- **Después (recalculando con la tabla nueva):** **625/630 con coste (99,2 %)**;
+  único modelo sin tarifa: `qwen4-35b-a3b-gsq-rco-iq3_xxs` (modelo local de
+  Strata, 5 filas), deliberadamente unpriced. Coste recalculado del rango:
+  `$231.85` (el ledger guarda `$29.28` con los precios antiguos; las filas
+  nuevas usan la tabla nueva).
+
+### Detección local en este PC (solo archivos, sin red)
+
+- **Claude Code**: `Claude Pro`, **Signed in**, origen `.credentials.json`
+  (`expiresAt` 1798745996070, futuro respecto a la fecha de prueba).
+- **Codex**: `ChatGPT Free`, **Expired**, origen `auth.json` (`exp`
+  1798288436 s ya vencido).
+- **OpenCode Go**: **no detectado** — no existe
+  `~/.local/share/opencode/auth.json`, no hay `OPENCODE_AUTH_CONTENT` ni
+  `OPENCODE_CONFIG_CONTENT`, `~/.config/opencode/opencode.json` solo declara
+  proveedores `strata`/`strata-custom`, y el Vault/ajustes de Native Code no
+  guardan una clave `opencode-go` (el listado del Vault no tiene entrada de
+  OpenCode). La tarjeta lo muestra en «Not detected locally» junto a Devin y Pi.
+- **Devin** y **Pi**: sin `credentials.toml` / `~/.pi/agent/auth.json`.
+
+### Límites
+
+- No se capturaron capturas de pantalla desde los tests: el `VisualTestContext`
+  de test no tiene renderer headless en Windows; la UI se verificó con
+  `debug_bounds` sobre nodos reales y aserciones de estado/layout.
+- Solo se compiló y probó Windows x64. El código nuevo usa `std::fs`,
+  `std::env` y rutas por `HOME`/`APPDATA` ya existentes; no añade APIs de SO.

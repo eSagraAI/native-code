@@ -13,6 +13,10 @@ use gpui::{
 };
 use native_code_core::{
     context::format_tokens,
+    usage::{
+        human_duration,
+        subscriptions::{self, LocalSubscription, SubscriptionReport, SubscriptionState},
+    },
     usage_ledger::{
         Breakdown, BreakdownRow, BudgetStatus, BudgetTarget, UsageRange, UsageSummary,
         display_harness, format_percent, format_usd, long_day_label, missing_usage_note,
@@ -76,10 +80,32 @@ pub(crate) struct UsageDashboard {
     previous_focus: Option<FocusHandle>,
     focus_pending: bool,
     generation: u64,
+    /// Local-only CLI subscription scan, refreshed on open/focus and when the
+    /// stat signature of its config files changes.
+    subscriptions: Option<SubscriptionReport>,
+    subscriptions_loading: bool,
+    subscription_signature: Option<u64>,
+    subscriptions_generation: u64,
+    watched_epoch: u64,
+    last_day: String,
+    activation: Option<gpui::Subscription>,
+    _clock: gpui::Task<()>,
+    #[cfg(test)]
+    test_subscriptions: Option<SubscriptionReport>,
 }
 
 impl UsageDashboard {
     fn new(store: Database, cx: &mut Context<Self>) -> Self {
+        let clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1_500))
+                    .await;
+                if this.update(cx, |this, cx| this.poll_live(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             store,
             open: false,
@@ -97,6 +123,16 @@ impl UsageDashboard {
             previous_focus: None,
             focus_pending: false,
             generation: 0,
+            subscriptions: None,
+            subscriptions_loading: false,
+            subscription_signature: None,
+            subscriptions_generation: 0,
+            watched_epoch: 0,
+            last_day: String::new(),
+            activation: None,
+            _clock: clock,
+            #[cfg(test)]
+            test_subscriptions: None,
         }
     }
 
@@ -111,7 +147,9 @@ impl UsageDashboard {
         self.focus_pending = true;
         self.error = None;
         self.summary = None;
+        self.subscription_signature = None;
         self.reload(cx);
+        self.refresh_subscriptions(cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,6 +174,8 @@ impl UsageDashboard {
         let range = self.range;
         let store = self.store.clone();
         let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+        self.watched_epoch = crate::runtime::usage_epoch();
+        self.last_day = native_code_core::usage_ledger::local_day(now);
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
             let summary = db.usage_summary(range, now)?;
@@ -175,6 +215,63 @@ impl UsageDashboard {
         self.reload(cx);
     }
 
+    /// Local-only subscription scan (stat signature first, then file reads on
+    /// a background thread). Never calls provider endpoints.
+    fn refresh_subscriptions(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if let Some(report) = self.test_subscriptions.clone() {
+            self.subscriptions = Some(report);
+            self.subscriptions_loading = false;
+            self.subscription_signature = Some(subscriptions::local_signature());
+            cx.notify();
+            return;
+        }
+        let signature = subscriptions::local_signature();
+        self.subscription_signature = Some(signature);
+        self.subscriptions_loading = true;
+        self.subscriptions_generation = self.subscriptions_generation.wrapping_add(1);
+        let generation = self.subscriptions_generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { subscriptions::detect_local() });
+        cx.spawn(async move |this, cx| {
+            let report = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.subscriptions_generation != generation {
+                    return;
+                }
+                this.subscriptions = Some(report);
+                this.subscriptions_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Cheap live check called by the open-dashboard clock and on window
+    /// focus: reload the ledger aggregate only when a turn was recorded (or
+    /// the local day rolled over), and re-scan subscriptions only when their
+    /// local files' stat signature changed.
+    fn poll_live(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+        let day = native_code_core::usage_ledger::local_day(now);
+        let epoch = crate::runtime::usage_epoch();
+        let signature = subscriptions::local_signature();
+        let stale_numbers = epoch != self.watched_epoch || day != self.last_day;
+        let stale_subscriptions = !self.subscriptions_loading
+            && (self.subscription_signature != Some(signature) || self.subscriptions.is_none());
+        if stale_numbers {
+            self.reload(cx);
+        }
+        if stale_subscriptions {
+            self.refresh_subscriptions(cx);
+        }
+    }
+
     fn set_tab(&mut self, tab: Breakdown, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
@@ -207,8 +304,10 @@ impl UsageDashboard {
                     .debug_selector(move || format!("usage-dashboard-range-{}", range.id()))
                     .role(Role::Button)
                     .aria_label(format!("Show {}", range.label().to_lowercase()))
+                    .aria_selected(selected)
                     .focusable()
                     .tab_index(0)
+                    .focus_visible(crate::primitives::focus_ring)
                     .h(px(26.))
                     .px(px(10.))
                     .rounded(px(7.))
@@ -310,7 +409,10 @@ impl UsageDashboard {
                         "usage-dashboard-refresh",
                         "refresh",
                         cx,
-                        |this, _, cx| this.reload(cx),
+                        |this, _, cx| {
+                            this.reload(cx);
+                            this.refresh_subscriptions(cx);
+                        },
                     ))
                     .child(self.icon_button(
                         "usage-dashboard-close",
@@ -343,6 +445,7 @@ impl UsageDashboard {
             .aria_label(label)
             .focusable()
             .tab_index(0)
+            .focus_visible(crate::primitives::focus_ring)
             .size(px(28.))
             .rounded(px(8.))
             .flex()
@@ -421,46 +524,55 @@ impl UsageDashboard {
             return div()
                 .flex()
                 .flex_col()
+                .gap(px(16.))
+                .pt(px(18.))
                 .when_some(self.budget_strip(), |d, strip| d.child(strip))
+                .when_some(self.subscriptions_card(), |d, card| d.child(card))
                 .child(
                     div()
                         .debug_selector(|| "usage-dashboard-empty".into())
-                        .py(px(52.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(content(0.06))
+                        .bg(content(0.025))
+                        .py(px(44.))
                         .px(px(16.))
                         .flex()
                         .flex_col()
                         .items_center()
                         .text_center()
-                .child(
-                    div()
-                        .size(px(44.))
-                        .rounded(px(12.))
-                        .bg(content(0.05))
-                        .border_1()
-                        .border_color(content(0.07))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("chart-square", 20.).text_color(content(0.55))),
+                        .child(
+                            div()
+                                .size(px(44.))
+                                .rounded(px(12.))
+                                .bg(content(0.05))
+                                .border_1()
+                                .border_color(content(0.07))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("chart-square", 20.).text_color(content(0.55))),
+                        )
+                        .child(
+                            div()
+                                .mt(px(14.))
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("No token data yet"),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .max_w(px(380.))
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.52))
+                                .child("Turns appear here automatically once a provider reports token usage. Cost uses documented list prices; unknown models are left unpriced."),
+                        ),
                 )
-                .child(
-                    div()
-                        .mt(px(14.))
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("No token data yet"),
-                )
-                .child(
-                    div()
-                        .mt_1()
-                        .max_w(px(380.))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(content(0.52))
-                        .child("Turns appear here automatically once a provider reports token usage. Cost uses documented list prices; unknown models are left unpriced."),
-                )
-                .children(missing_note.map(missing_note_strip)),
-                )
+                .when_some(missing_note.map(missing_note_strip), |d, strip| {
+                    d.child(strip)
+                })
                 .into_any_element();
         }
         let mut column = div().flex().flex_col().gap(px(16.)).pt(px(18.));
@@ -469,14 +581,32 @@ impl UsageDashboard {
         }
         column = column.child(self.overview(&summary));
         column = column.child(self.totals(&summary));
+        if let Some(card) = self.subscriptions_card() {
+            column = column.child(card);
+        }
         if let Some(note) = unpriced_models_note(&summary.unpriced_models) {
             column = column.child(
                 div()
+                    .id("usage-unpriced-note")
                     .debug_selector(|| "usage-unpriced-note".into())
-                    .text_size(px(11.))
-                    .line_height(px(16.))
-                    .text_color(content(0.5))
-                    .child(note),
+                    .role(Role::Status)
+                    .rounded(px(10.))
+                    .bg(content(0.025))
+                    .border_1()
+                    .border_color(content(0.06))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(icon("circle-alert", 13.).text_color(content(0.5)))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.58))
+                            .child(note),
+                    ),
             );
         }
         column = column.child(self.breakdown(&summary, cx));
@@ -484,6 +614,113 @@ impl UsageDashboard {
             column = column.child(missing_note_strip(note));
         }
         column.into_any_element()
+    }
+
+    /// Subscriptions detected purely from local CLI/provider files. Shows the
+    /// plan label, signed-in/expired/key-present state, and where it came
+    /// from; never opens a connection and never prints tokens.
+    fn subscriptions_card(&self) -> Option<AnyElement> {
+        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+        let rows: Vec<AnyElement> = self
+            .subscriptions
+            .as_ref()
+            .map(|report| {
+                report
+                    .subscriptions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sub)| subscription_row(sub, index, now))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut body = div()
+            .id("usage-subscriptions")
+            .debug_selector(|| "usage-subscriptions".into())
+            .role(Role::Group)
+            .aria_label("Subscriptions detected locally")
+            .rounded(px(14.))
+            .bg(content(0.035))
+            .border_1()
+            .border_color(content(0.07))
+            .px(px(16.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .pb(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.92))
+                            .child("Subscriptions"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "usage-subscriptions-local-note".into())
+                            .rounded_full()
+                            .bg(content(0.06))
+                            .border_1()
+                            .border_color(content(0.06))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(content(0.5))
+                            .child("Detected locally · no requests"),
+                    ),
+            );
+        if self.subscriptions_loading && rows.is_empty() {
+            body = body.child(
+                div()
+                    .debug_selector(|| "usage-subscriptions-loading".into())
+                    .py(px(10.))
+                    .text_size(px(11.5))
+                    .text_color(content(0.5))
+                    .child("Scanning local CLI credentials…"),
+            );
+        } else if rows.is_empty() {
+            body = body.child(
+                div()
+                    .debug_selector(|| "usage-subscriptions-empty".into())
+                    .py(px(10.))
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.5))
+                    .child("No local CLI subscription or API key was found. Sign in with Claude Code, Codex, OpenCode Go, Devin or Pi and reopen this dashboard."),
+            );
+        } else {
+            body = body.children(rows);
+        }
+        if let Some(report) = &self.subscriptions
+            && !report.missing.is_empty()
+            && report.has_any()
+        {
+            let names: Vec<&str> = report
+                .missing
+                .iter()
+                .map(|id| subscription_provider_label(id))
+                .collect();
+            body = body.child(
+                div()
+                    .debug_selector(|| "usage-subscriptions-missing".into())
+                    .mt(px(6.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(content(0.05))
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(content(0.38))
+                    .child(format!("Not detected locally: {}", names.join(", "))),
+            );
+        }
+        Some(body.into_any_element())
     }
 
     fn overview(&self, summary: &UsageSummary) -> AnyElement {
@@ -560,6 +797,31 @@ impl UsageDashboard {
             summary.to_day,
             format_usd(max_cost)
         );
+        let unpriced_chip = (summary.totals.unpriced_turns > 0).then(|| {
+            let count = summary.totals.unpriced_turns;
+            let label = if count == 1 {
+                "1 unpriced turn excluded".to_owned()
+            } else {
+                format!("{count} unpriced turns excluded")
+            };
+            div()
+                .debug_selector(|| "usage-overview-unpriced".into())
+                .mt(px(6.))
+                .flex()
+                .self_start()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(content(0.12))
+                .bg(content(0.045))
+                .px(px(8.))
+                .py(px(2.))
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .text_color(content(0.55))
+                .child(label)
+        });
         div()
             .flex()
             .gap(px(14.))
@@ -597,14 +859,16 @@ impl UsageDashboard {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(content(1.))
                                             .child(format_usd(summary.totals.cost_usd)),
-                                    ),
+                                    )
+                                    .when_some(unpriced_chip, |d, chip| d.child(chip)),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(10.5))
                                     .line_height(px(15.))
                                     .text_color(content(0.42))
-                                    .text_center()
+                                    .text_right()
                                     .child(format!("{} avg / day", format_usd(average)))
                                     .child(
                                         div()
@@ -655,6 +919,7 @@ impl UsageDashboard {
                 "Includes prompt-cache reads",
             ),
         ];
+        let priced_turns = totals.turns.saturating_sub(totals.unpriced_turns);
         let secondary = vec![
             stat_card(
                 "usage-total-cache-read",
@@ -692,6 +957,18 @@ impl UsageDashboard {
                 totals.assistant_messages.to_string(),
                 "Replies in captured turns",
             ),
+            stat_card(
+                "usage-total-priced-turns",
+                "Priced turns",
+                format!("{priced_turns} / {}", totals.turns),
+                "Turns with a documented list price",
+            ),
+            stat_card(
+                "usage-total-unpriced-turns",
+                "Unpriced turns",
+                totals.unpriced_turns.to_string(),
+                "Tokens counted; cost excludes them",
+            ),
         ];
         div()
             .flex()
@@ -725,8 +1002,10 @@ impl UsageDashboard {
                     .debug_selector(move || format!("usage-dashboard-tab-{}", tab.id()))
                     .role(Role::Button)
                     .aria_label(format!("Breakdown by {}", tab.label().to_lowercase()))
+                    .aria_selected(selected)
                     .focusable()
                     .tab_index(0)
+                    .focus_visible(crate::primitives::focus_ring)
                     .h(px(26.))
                     .px(px(10.))
                     .rounded(px(7.))
@@ -879,6 +1158,7 @@ impl UsageDashboard {
             ))
             .focusable()
             .tab_index(0)
+            .focus_visible(crate::primitives::focus_ring)
             .when(grow, |d| d.flex_1().min_w_0())
             .when_some(width, |d, width| d.w(px(width)).flex_shrink_0())
             .h(px(26.))
@@ -924,16 +1204,31 @@ impl UsageDashboard {
             Breakdown::Harness => display_harness(&row.key),
         };
         let all_unpriced = row.turns > 0 && row.unpriced_turns >= row.turns;
+        let partially_unpriced = !all_unpriced && row.unpriced_turns > 0;
         let cost_text = if all_unpriced {
-            "—".to_owned()
+            "Unpriced".to_owned()
         } else {
             format_usd(row.cost_usd)
+        };
+        let cost_aria = if all_unpriced {
+            format!("{name}: no known price for {} turns", row.turns)
+        } else if partially_unpriced {
+            format!(
+                "{name}: {} estimated for priced turns; {} of {} turns unpriced",
+                format_usd(row.cost_usd),
+                row.unpriced_turns,
+                row.turns
+            )
+        } else {
+            format!("{name}: {} estimated", format_usd(row.cost_usd))
         };
         let share = row.share.clamp(0., 100.) as f32;
         let selector = format!("usage-breakdown-row-{index}");
         div()
             .id(SharedString::from(format!("usage-breakdown-row-{index}")))
             .debug_selector(move || selector.clone())
+            .role(Role::Group)
+            .aria_label(cost_aria)
             .h(px(38.))
             .flex()
             .items_center()
@@ -945,10 +1240,50 @@ impl UsageDashboard {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.86))
-                    .child(name),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(if all_unpriced { 0.62 } else { 0.86 }))
+                            .child(name),
+                    )
+                    .when(all_unpriced, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("usage-breakdown-unpriced-{index}"))
+                                .flex_shrink_0()
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(content(0.10))
+                                .bg(content(0.05))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .text_size(px(9.5))
+                                .line_height(px(12.))
+                                .text_color(content(0.5))
+                                .child("No list price"),
+                        )
+                    })
+                    .when(partially_unpriced, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(content(0.10))
+                                .bg(content(0.05))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .text_size(px(9.5))
+                                .line_height(px(12.))
+                                .text_color(content(0.5))
+                                .child(format!("{} unpriced", row.unpriced_turns)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -956,7 +1291,8 @@ impl UsageDashboard {
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .text_color(content(0.82))
+                    .text_size(if all_unpriced { px(10.5) } else { px(11.5) })
+                    .text_color(content(if all_unpriced { 0.42 } else { 0.82 }))
                     .child(cost_text),
             )
             .child(
@@ -1028,6 +1364,141 @@ fn sorted_rows_for(tab: Breakdown, sort: Sort, summary: &UsageSummary) -> Vec<Br
         order.then_with(|| a.key.cmp(&b.key))
     });
     rows
+}
+
+fn subscription_provider_label(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode-go" => "OpenCode Go",
+        "devin" => "Devin",
+        "pi" => "Pi",
+        other => other,
+    }
+}
+
+fn subscription_row(sub: &LocalSubscription, index: usize, now: i64) -> AnyElement {
+    let selector = format!("usage-subscription-row-{index}");
+    let (tint, dot) = match sub.state {
+        SubscriptionState::SignedIn => (status_ok(), "Signed in"),
+        SubscriptionState::Expired => (status_warn(), "Expired"),
+        SubscriptionState::KeyPresent => (content(0.62), "Key present"),
+        SubscriptionState::Missing => (content(0.35), "Not detected"),
+    };
+    let expiry = match (sub.state, sub.expires_at) {
+        (SubscriptionState::SignedIn, Some(at)) if at > now => {
+            Some(format!("expires in {}", human_duration(at - now)))
+        }
+        (SubscriptionState::Expired, Some(_)) => Some("token expired · renews on next run".into()),
+        _ => None,
+    };
+    let aria = format!(
+        "{}: {} · {} · from {}{}",
+        sub.provider_label,
+        sub.plan,
+        dot,
+        sub.source,
+        expiry
+            .as_ref()
+            .map(|value| format!(" · {value}"))
+            .unwrap_or_default()
+    );
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .role(Role::Group)
+        .aria_label(aria)
+        .py(px(8.))
+        .border_t_1()
+        .border_color(content(0.05))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .size(px(30.))
+                .flex_shrink_0()
+                .rounded(px(9.))
+                .bg(content(0.05))
+                .border_1()
+                .border_color(content(0.07))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(provider_icon(
+                    if sub.provider == "opencode-go" {
+                        "opencode"
+                    } else {
+                        sub.provider.as_str()
+                    },
+                    15.,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(7.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.9))
+                                .child(sub.plan.clone()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .line_height(px(15.))
+                                .text_color(content(0.46))
+                                .child(format!("{} · {}", sub.provider_label, sub.source)),
+                        ),
+                )
+                .when_some(expiry, |d, text| {
+                    d.child(
+                        div()
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(content(0.38))
+                            .child(text),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(tint.opacity(0.28))
+                .bg(tint.opacity(0.08))
+                .px(px(8.))
+                .py(px(2.))
+                .child(div().size(px(5.)).rounded_full().bg(tint))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(0.78))
+                        .child(dot),
+                ),
+        )
+        .into_any_element()
 }
 
 fn stat_card(
@@ -1160,10 +1631,12 @@ fn error_state(error: &str, cx: &mut Context<UsageDashboard>) -> AnyElement {
         .child(
             div()
                 .id("usage-dashboard-retry")
+                .debug_selector(|| "usage-dashboard-retry".into())
                 .role(Role::Button)
                 .aria_label("Try again")
                 .focusable()
                 .tab_index(0)
+                .focus_visible(crate::primitives::focus_ring)
                 .mt_4()
                 .h(px(30.))
                 .px(px(14.))
@@ -1193,6 +1666,14 @@ impl Render for UsageDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
+        }
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.poll_live(cx);
+                }
+                cx.notify();
+            }));
         }
         if self.focus_pending {
             self.focus_pending = false;
@@ -1473,6 +1954,7 @@ mod tests {
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("usage-dashboard-empty").is_some());
         assert!(visual.debug_bounds("usage-dashboard-chart").is_none());
+        assert!(visual.debug_bounds("usage-subscriptions").is_some());
         window
             .update(visual, |dashboard, window, cx| {
                 assert_eq!(dashboard.range, UsageRange::Today);
@@ -1481,6 +1963,197 @@ mod tests {
             .unwrap();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("usage-dashboard-modal").is_none());
+    }
+
+    fn subscription_fixture() -> SubscriptionReport {
+        SubscriptionReport {
+            subscriptions: vec![
+                LocalSubscription {
+                    provider: "claude".into(),
+                    provider_label: "Claude Code".into(),
+                    plan: "Claude Pro".into(),
+                    state: SubscriptionState::SignedIn,
+                    source: ".credentials.json".into(),
+                    expires_at: None,
+                },
+                LocalSubscription {
+                    provider: "opencode-go".into(),
+                    provider_label: "OpenCode".into(),
+                    plan: "OpenCode Go".into(),
+                    state: SubscriptionState::KeyPresent,
+                    source: "OpenCode auth file".into(),
+                    expires_at: None,
+                },
+                LocalSubscription {
+                    provider: "codex".into(),
+                    provider_label: "Codex".into(),
+                    plan: "ChatGPT Plus".into(),
+                    state: SubscriptionState::Expired,
+                    source: "auth.json".into(),
+                    expires_at: Some(1),
+                },
+            ],
+            missing: vec!["devin", "pi"],
+        }
+    }
+
+    #[gpui::test]
+    fn dashboard_shows_subscriptions_and_marks_unpriced_rows(cx: &mut gpui::TestAppContext) {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let pricing = PricingTable::builtin();
+        let day = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        let mut priced = UsageRecord {
+            session_id: 1,
+            turn_key: "priced".into(),
+            at_ms: 0,
+            day: day.clone(),
+            project: "/repo".into(),
+            agent: "Main".into(),
+            agent_id: String::new(),
+            model: "claude-opus-5-6".into(),
+            harness: "claude".into(),
+            tokens: Tokens {
+                input: 1_000_000,
+                output: 100_000,
+                cache_read: 0,
+                cache_creation: 0,
+            },
+            user_messages: 1,
+            assistant_messages: 1,
+            has_token_data: true,
+            cost_usd: None,
+        };
+        priced.estimate_cost(&pricing);
+        assert!(priced.cost_usd.is_some(), "new Claude Opus 5.6 is priced");
+        store.record_usage(&priced).unwrap();
+        let mut local = priced.clone();
+        local.session_id = 2;
+        local.turn_key = "local".into();
+        local.model = "qwen4-35b-a3b-gsq-rco-iq3_xxs".into();
+        local.harness = "omp".into();
+        local.estimate_cost(&pricing);
+        assert_eq!(local.cost_usd, None, "local model stays unpriced");
+        store.record_usage(&local).unwrap();
+        let store: Database = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut dashboard = UsageDashboard::new(store.clone(), cx);
+                    dashboard.test_subscriptions = Some(subscription_fixture());
+                    dashboard
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |dashboard, _, cx| dashboard.open(cx))
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        for selector in [
+            "usage-subscriptions",
+            "usage-subscriptions-local-note",
+            "usage-subscription-row-0",
+            "usage-subscription-row-1",
+            "usage-subscription-row-2",
+            "usage-total-priced-turns",
+            "usage-total-unpriced-turns",
+            "usage-overview-unpriced",
+            "usage-unpriced-note",
+            "usage-breakdown-unpriced-1",
+        ] {
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{selector} should render"
+            );
+        }
+        // The priced model is first (cost desc) and the unpriced local model
+        // second; the subscription card sits above the unpriced note/table.
+        let subs = visual.debug_bounds("usage-subscriptions").unwrap();
+        let note = visual.debug_bounds("usage-unpriced-note").unwrap();
+        assert!(subs.bottom() <= note.top());
+        window
+            .update(visual, |dashboard, _, _| {
+                let report = dashboard.subscriptions.as_ref().unwrap();
+                assert_eq!(report.subscriptions[0].plan, "Claude Pro");
+                assert_eq!(report.subscriptions[1].state, SubscriptionState::KeyPresent);
+                let summary = dashboard.summary.as_ref().unwrap();
+                assert_eq!(summary.totals.turns, 2);
+                assert_eq!(summary.totals.unpriced_turns, 1);
+                assert!(summary.totals.cost_usd > 0.);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn dashboard_refreshes_live_when_a_new_turn_is_recorded(cx: &mut gpui::TestAppContext) {
+        let (store, day) = seeded_store();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut dashboard = UsageDashboard::new(store.clone(), cx);
+                    dashboard.test_subscriptions = Some(SubscriptionReport::default());
+                    dashboard
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |dashboard, _, cx| dashboard.open(cx))
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |dashboard, _, _| {
+                assert_eq!(dashboard.summary.as_ref().unwrap().totals.turns, 1);
+            })
+            .unwrap();
+        let pricing = PricingTable::builtin();
+        let mut extra = UsageRecord {
+            session_id: 99,
+            turn_key: "live".into(),
+            at_ms: 0,
+            day,
+            project: "/repo".into(),
+            agent: "Main".into(),
+            agent_id: String::new(),
+            model: "claude-sonnet-5-6".into(),
+            harness: "claude".into(),
+            tokens: Tokens {
+                input: 1_000_000,
+                output: 0,
+                cache_read: 0,
+                cache_creation: 0,
+            },
+            user_messages: 1,
+            assistant_messages: 1,
+            has_token_data: true,
+            cost_usd: None,
+        };
+        extra.estimate_cost(&pricing);
+        locked(&store).unwrap().record_usage(&extra).unwrap();
+        crate::runtime::note_usage_recorded();
+        // Advance the open dashboard's live clock; no manual poll/reload.
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(1_600));
+        visual.run_until_parked();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |dashboard, _, _| {
+                let summary = dashboard.summary.as_ref().unwrap();
+                assert_eq!(summary.totals.turns, 2);
+                assert!(summary.totals.cost_usd >= 2.0);
+                assert!(dashboard.loading == false);
+            })
+            .unwrap();
     }
 
     #[test]

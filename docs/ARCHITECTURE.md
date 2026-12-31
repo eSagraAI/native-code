@@ -1079,11 +1079,20 @@
   (`UsageSummary`, `UsageRange`) salen de consultas SQL agrupadas e indexadas
   por día/modelo/agente/harness; no se recalcula el transcript en cada render.
 - **Precios (`usage_ledger/pricing.rs`):** tabla USD/MTok por modelo con
-  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Gemini),
-  tarifas estándar de contexto corto y `None` cuando el modelo o una categoría
-  usada no tiene precio conocido (nunca coste cero inventado). Se puede
+  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Google
+  Gemini 4, OpenDesign Router y Malibu), tarifas estándar de contexto corto y
+  `None` cuando el modelo o una categoría usada no tiene precio conocido (nunca
+  coste cero inventado). `price_for` resuelve rutas `proveedor/modelo`, ids
+  con punto, sufijos de snapshot (`-latest`, `YYYYMMDD`, `-MMDD` válido cuando
+  la base existe) y alias cortos de harness (`opus`, `codex`). Se puede
   sobrescribir con JSON validado en el ajuste `usage-pricing`
   (`Store::save_usage_pricing_override`).
+- **Suscripciones locales (`usage/subscriptions.rs`):** detecta planes/claves
+  de Claude Code, Codex CLI, OpenCode Go, Devin y Pi leyendo solo archivos
+  locales (`~/.claude*`, `CODEX_HOME`, `opencode.json`/`auth.json`, Devin y Pi
+  `auth.json`); nunca hace peticiones de red ni muestra tokens. El dashboard
+  pinta una tarjeta «Subscriptions» y se refresca al abrir/enfocar y cuando
+  cambia la firma stat de esos archivos o el contador `usage_epoch` del ledger.
 - **Presupuestos de gasto (`crates/native-code-core/src/usage_ledger/budget.rs`,
   `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,bots/budgets,settings/pages/usage}.rs`):**
   el ajuste nativo `usage-budgets` (JSON versionado `version: 1`) guarda un
