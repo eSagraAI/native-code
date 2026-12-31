@@ -1,7 +1,9 @@
 //! Hosts the same notification stack as App.tsx, and routes native clicks.
 use super::*;
 use crate::notifications::{
-    app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
+    app_update::{
+        self, AppUpdateEvent, AvailableUpdateNotice, InstalledUpdateNotice, WhatsNew, WhatsNewEvent,
+    },
     approvals::{self, ApprovalNotices, SessionInputs},
     delivery::{self, Permission, Target},
     errors,
@@ -23,6 +25,7 @@ pub(super) struct State {
     pub layout: Entity<LayoutNotice>,
     pub installed: Entity<InstalledUpdateNotice>,
     pub updater: Entity<Updater>,
+    pub update_notice: Entity<AvailableUpdateNotice>,
     pub file_error: Entity<FileActionError>,
     pub reminder_error: Option<String>,
     pub github: Entity<GithubActivity>,
@@ -65,6 +68,8 @@ pub(super) struct ArchiveUndo {
 
 impl State {
     pub(super) fn new(workspace: &Workspace, store: Database, cx: &mut Context<Shell>) -> Self {
+        let updater = updater::shared(store, cx);
+        let update_notice = cx.new(|cx| AvailableUpdateNotice::new(updater.clone(), cx));
         Self {
             region: AnchorSlot::default(),
             harness: cx
@@ -78,7 +83,8 @@ impl State {
                 )
             }),
             installed: cx.new(|_| InstalledUpdateNotice::new(None)),
-            updater: updater::shared(store, cx),
+            updater,
+            update_notice,
             file_error: cx.new(|_| FileActionError::new()),
             reminder_error: None,
             github: cx.new(|_| GithubActivity::new(HashMap::new())),
@@ -181,7 +187,11 @@ impl Shell {
             |this, _, event: &UpdaterEvent, cx| {
                 if let UpdaterEvent::Error(error) = event {
                     log::error!("App update failed: {error}");
-                    this.error = Some(error.clone());
+                    // The available-update card renders install errors inline
+                    // with Retry; don't stack a duplicate generic error card.
+                    if updater::notice(&this.notification_state.updater, cx).is_none() {
+                        this.error = Some(error.clone());
+                    }
                 }
                 this.invalidate_chrome(cx);
                 if let Some(settings) = &this.settings {
@@ -1134,6 +1144,14 @@ impl Shell {
             .when(state.file_error.read(cx).is_visible(), |stack| {
                 stack.child(state.file_error.clone())
             })
+            .when(state.update_notice.read(cx).is_visible(cx), |stack| {
+                stack.child(
+                    div()
+                        .w(px(360.))
+                        .max_w_full()
+                        .child(state.update_notice.clone()),
+                )
+            })
             .when(!state.reminders.read(cx).is_empty(), |d| {
                 d.child(
                     div()
@@ -1828,6 +1846,135 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn available_update_card_offers_update_now_progress_and_later(cx: &mut TestAppContext) {
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let updater = window
+            .update(visual, |shell, _, _| {
+                shell.notification_state.updater.clone()
+            })
+            .unwrap();
+        window
+            .update(visual, |_, _, cx| {
+                updater::test_set_available(
+                    &updater,
+                    "9.9.9",
+                    "- Faster startup\n- Fixed sync\n- New feature\n- Extra",
+                    cx,
+                );
+                updater::test_set_pending_url(
+                    &updater,
+                    "https://127.0.0.1:1/NativeCode_x64-setup.exe",
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let card = visual
+            .debug_bounds("app-update-notice")
+            .expect("update card appears");
+        let viewport = window
+            .update(visual, |_, window, _| window.viewport_size())
+            .unwrap();
+        assert_eq!(card.top(), px(12.));
+        assert_eq!(card.right(), viewport.width - px(12.));
+        assert_eq!(card.size.width, px(360.));
+        assert!(visual.debug_bounds("app-update-notes").is_some());
+        assert!(visual.debug_bounds("update-whats-new").is_some());
+        assert!(visual.debug_bounds("update-later").is_some());
+        assert!(visual.debug_bounds("update-now").is_some());
+
+        // Expanding shows more notes without leaving the stack.
+        let more = visual.debug_bounds("update-whats-new").unwrap();
+        visual.simulate_click(more.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("app-update-notice").is_some());
+
+        // Downloading replaces the actions with real progress.
+        window
+            .update(visual, |_, _, cx| {
+                updater::test_set_phase(&updater, "downloading", Some(42), cx)
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("update-progress-track").is_some());
+        assert!(visual.debug_bounds("update-now").is_none());
+
+        // Back to available: Update now runs the real install path; the local
+        // refused endpoint fails fast and the card keeps Retry.
+        window
+            .update(visual, |_, _, cx| {
+                updater::test_set_available(&updater, "9.9.9", "- Faster startup", cx);
+                updater::test_set_pending_url(
+                    &updater,
+                    "https://127.0.0.1:1/NativeCode_x64-setup.exe",
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let now = visual.debug_bounds("update-now").unwrap();
+        visual.simulate_click(now.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let notice = window
+            .update(visual, |_, _, cx| updater::notice(&updater, cx))
+            .unwrap()
+            .expect("the failed update remains visible");
+        assert!(
+            matches!(
+                notice.phase,
+                updater::NoticePhase::Available { error: Some(_) }
+            ),
+            "{:?}",
+            notice.phase
+        );
+        assert!(visual.debug_bounds("app-update-notice").is_some());
+        assert!(visual.debug_bounds("update-now").is_some());
+
+        // Later hides the card for this version, persists it, and Settings
+        // still offers the update.
+        let later = visual.debug_bounds("update-later").unwrap();
+        visual.simulate_click(later.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("app-update-notice").is_none());
+        let stored = window
+            .update(visual, |shell, _, _| {
+                crate::runtime::locked(&shell.store)
+                    .unwrap()
+                    .setting("native-code.dismissedUpdate")
+                    .unwrap()
+            })
+            .unwrap();
+        assert!(stored.unwrap_or_default().contains("9.9.9"));
+        assert!(
+            window
+                .update(visual, |_, _, cx| {
+                    matches!(
+                        updater::action(&updater, cx),
+                        updater::Action::Install(version) if version == "9.9.9"
+                    )
+                })
+                .unwrap()
+        );
+
+        // A new release shows the card again despite the old dismissal.
+        window
+            .update(visual, |_, _, cx| {
+                updater::test_set_available(&updater, "9.9.10", "- Next release", cx)
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("app-update-notice").is_some());
     }
 
     #[gpui::test]
