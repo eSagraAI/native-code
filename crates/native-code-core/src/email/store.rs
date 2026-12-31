@@ -462,6 +462,57 @@ impl EmailStore {
         self.refresh_folder_counters(folder_id)
     }
 
+    /// Drops cached rows of a folder whose UID is no longer present on the
+    /// server (the message was moved, expunged or deleted elsewhere). Local
+    /// drafts/sent copies with pending UIDs are kept: they never exist on the
+    /// server yet. Returns how many rows were removed.
+    pub fn prune_messages(
+        &self,
+        folder_id: i64,
+        keep_uids: &std::collections::HashSet<u32>,
+    ) -> Result<usize, String> {
+        let mut stmt = sql(self
+            .conn
+            .prepare("SELECT id, uid FROM email_messages WHERE folder_id=?1"))?;
+        let rows = sql(stmt.query_map([folder_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? as u32))
+        }))?;
+        let mut stale = Vec::new();
+        for row in rows {
+            let (id, uid) = sql(row)?;
+            if !EmailStore::is_pending_uid(uid) && !keep_uids.contains(&uid) {
+                stale.push(id);
+            }
+        }
+        drop(stmt);
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        // One transaction and chunked bulk DELETEs instead of one round-trip
+        // per message: a Gmail folder can prune hundreds of rows at once.
+        let tx = sql(self.conn.unchecked_transaction())?;
+        for chunk in stale.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            sql(tx.execute(
+                &format!("DELETE FROM email_attachments WHERE message_id IN ({placeholders})"),
+                rusqlite::params_from_iter(chunk.iter()),
+            ))?;
+            sql(tx.execute(
+                &format!("DELETE FROM email_messages WHERE id IN ({placeholders})"),
+                rusqlite::params_from_iter(chunk.iter()),
+            ))?;
+        }
+        sql(tx.commit())?;
+        {
+            let mut cache = self.doc_cache.borrow_mut();
+            for id in &stale {
+                cache.remove(id);
+            }
+        }
+        self.refresh_folder_counters(folder_id)?;
+        Ok(stale.len())
+    }
+
     /// Deletes folders that no longer exist on the server.
     pub fn prune_folders(&self, account_id: &str, keep_paths: &[String]) -> Result<(), String> {
         let existing = self.list_folders(account_id)?;
@@ -1143,22 +1194,38 @@ impl EmailStore {
 
     /// Unread total for one account, excluding Trash, Spam and Drafts like
     /// the account status rows do.
+    /// Counts one row per distinct message rather than summing folder
+    /// counters: Gmail exposes the same message under INBOX, labels and All
+    /// Mail, and summing per-folder totals multiplied the badge.
+    const DISTINCT_UNREAD_EXPR: &'static str =
+        "COUNT(DISTINCT CASE WHEN m.message_id != '' THEN 'm:' || m.account_id || ':' || m.message_id ELSE 'r:' || m.id END)";
+
+    /// Distinct unread messages of one account in folders that count toward
+    /// the badge (Trash, Spam and Drafts excluded).
     pub fn unread_total_for(&self, account_id: &str) -> Result<i64, String> {
         let total = sql(self.conn.query_row(
-            "SELECT COALESCE(SUM(unread), 0) FROM email_folders
-             WHERE account_id=?1 AND special NOT IN ('trash', 'spam', 'drafts')",
+            &format!(
+                "SELECT {} FROM email_messages m JOIN email_folders f ON f.id=m.folder_id
+                 WHERE m.account_id=?1 AND f.special NOT IN ('trash', 'spam', 'drafts')
+                   AND (m.flags & 1)=0",
+                Self::DISTINCT_UNREAD_EXPR
+            ),
             [account_id],
             |row| row.get(0),
         ))?;
         Ok(total)
     }
 
-    /// Unread total across every account, with the same folder exclusions as
-    /// [`EmailStore::unread_total_for`]. Used by the navigation badge.
+    /// Unread total across every account, with the same folder exclusions
+    /// and message deduplication as [`EmailStore::unread_total_for`]. Used by
+    /// the navigation badge.
     pub fn total_unread(&self) -> Result<i64, String> {
         let total = sql(self.conn.query_row(
-            "SELECT COALESCE(SUM(unread), 0) FROM email_folders
-             WHERE special NOT IN ('trash', 'spam', 'drafts')",
+            &format!(
+                "SELECT {} FROM email_messages m JOIN email_folders f ON f.id=m.folder_id
+                 WHERE f.special NOT IN ('trash', 'spam', 'drafts') AND (m.flags & 1)=0",
+                Self::DISTINCT_UNREAD_EXPR
+            ),
             [],
             |row| row.get(0),
         ))?;
@@ -1181,12 +1248,13 @@ impl EmailStore {
         let mut unread_by_account: std::collections::HashMap<String, i64> =
             std::collections::HashMap::new();
         {
-            let mut stmt = sql(self.conn.prepare(
-                "SELECT f.account_id, COALESCE(SUM(f.unread), 0)
-                 FROM email_folders f
-                 WHERE f.special NOT IN ('trash', 'spam', 'drafts')
+            let mut stmt = sql(self.conn.prepare(&format!(
+                "SELECT f.account_id, {}
+                 FROM email_messages m JOIN email_folders f ON f.id=m.folder_id
+                 WHERE f.special NOT IN ('trash', 'spam', 'drafts') AND (m.flags & 1)=0
                  GROUP BY f.account_id",
-            ))?;
+                Self::DISTINCT_UNREAD_EXPR
+            )))?;
             let rows = sql(stmt.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             }))?;
@@ -1334,6 +1402,86 @@ mod tests {
         assert_eq!(folders[0].total, 2);
         assert_eq!(folders[0].unread, 1);
         assert_eq!(folders[1].unread, 1);
+    }
+
+    #[test]
+    fn unread_total_counts_each_message_once_across_gmail_folders() {
+        let store = EmailStore::open_memory().expect("store");
+        store.upsert_account(&account("a1")).expect("upsert");
+        let inbox = store
+            .upsert_folder("a1", "INBOX", "INBOX", "/", SpecialFolder::Inbox, true)
+            .expect("folder");
+        let all = store
+            .upsert_folder(
+                "a1",
+                "Todos",
+                "[Gmail]/Todos",
+                "/",
+                SpecialFolder::Archive,
+                true,
+            )
+            .expect("folder");
+        let github = store
+            .upsert_folder("a1", "GitHub", "GitHub", "/", SpecialFolder::Custom, true)
+            .expect("folder");
+        let trash = store
+            .upsert_folder(
+                "a1",
+                "Papelera",
+                "[Gmail]/Papelera",
+                "/",
+                SpecialFolder::Trash,
+                true,
+            )
+            .expect("folder");
+        // The same message (same Message-ID) in INBOX, All Mail and a label.
+        for (uid, folder) in [(10, all), (20, github), (30, inbox)] {
+            let mut duplicated = message("a1", folder, uid, "same", 0);
+            duplicated.message_id = "same@example.com".into();
+            store.upsert_message(&duplicated).expect("msg");
+        }
+        // A second unread message only in All Mail, a read one, and a trashed
+        // unread one (Trash never counts toward the badge).
+        let mut other = message("a1", all, 5, "other", 0);
+        other.message_id = "other@example.com".into();
+        store.upsert_message(&other).expect("msg");
+        let mut seen = message("a1", inbox, 6, "seen", FLAG_SEEN);
+        seen.message_id = "seen@example.com".into();
+        store.upsert_message(&seen).expect("msg");
+        let mut trashed = message("a1", trash, 7, "trashed", 0);
+        trashed.message_id = "trash@example.com".into();
+        store.upsert_message(&trashed).expect("msg");
+        for folder in [inbox, all, github, trash] {
+            store.refresh_folder_counters(folder).expect("counters");
+        }
+        assert_eq!(store.unread_total_for("a1").expect("account total"), 2);
+        assert_eq!(store.total_unread().expect("total"), 2);
+        let statuses = store
+            .account_statuses(&Default::default())
+            .expect("statuses");
+        assert_eq!(statuses[0].unread_total, 2);
+        // A second account sharing the same Message-ID still counts as its
+        // own message: the global badge sums accounts without conflating
+        // them, and the per-account total stays scoped.
+        store.upsert_account(&account("a2")).expect("upsert");
+        let a2_inbox = store
+            .upsert_folder("a2", "INBOX", "INBOX", "/", SpecialFolder::Inbox, true)
+            .expect("folder");
+        let mut shared = message("a2", a2_inbox, 1, "same", 0);
+        shared.message_id = "same@example.com".into();
+        store.upsert_message(&shared).expect("msg");
+        store.refresh_folder_counters(a2_inbox).expect("counters");
+        assert_eq!(store.unread_total_for("a1").expect("a1 total"), 2);
+        assert_eq!(store.unread_total_for("a2").expect("a2 total"), 1);
+        assert_eq!(store.total_unread().expect("global total"), 3);
+        // Folder badges stay per-folder: INBOX has "same" + "seen" only.
+        let inbox_row = store
+            .list_folders("a1")
+            .expect("folders")
+            .into_iter()
+            .find(|folder| folder.id == inbox)
+            .expect("inbox");
+        assert_eq!(inbox_row.unread, 1);
     }
 
     #[test]

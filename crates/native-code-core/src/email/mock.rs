@@ -43,6 +43,9 @@ pub struct MockFolder {
     pub name: String,
     pub attributes: Vec<String>,
     pub uid_validity: u32,
+    /// Monotonic next UID (RFC 3501: UIDs are never reused, even after
+    /// expunging the newest message).
+    pub next_uid: u32,
     pub messages: Vec<MockMessage>,
 }
 
@@ -52,11 +55,13 @@ impl MockFolder {
             name: name.into(),
             attributes: attributes.iter().map(|a| a.to_string()).collect(),
             uid_validity,
+            next_uid: 1,
             messages: Vec::new(),
         }
     }
 
     pub fn with_message(mut self, message: MockMessage) -> Self {
+        self.next_uid = self.next_uid.max(message.uid.saturating_add(1));
         self.messages.push(message);
         self
     }
@@ -137,6 +142,8 @@ struct ImapState {
     secret: String,
     commands: Vec<String>,
     idle_mode: IdleMode,
+    /// Advertise RFC 6851 MOVE and implement UID MOVE for the happy path.
+    move_supported: bool,
     /// Reject new connections and drop existing ones while true.
     outage: bool,
     /// An `add_message`/`set_flags` change waiting to be pushed to IDLE.
@@ -173,6 +180,7 @@ impl MockImapServer {
             secret: password.into(),
             commands: Vec::new(),
             idle_mode,
+            move_supported: false,
             outage: false,
             idle_pending: false,
             idle_active: 0,
@@ -213,6 +221,25 @@ impl MockImapServer {
 
     pub fn commands(&self) -> Vec<String> {
         self.state.lock().expect("state").commands.clone()
+    }
+
+    /// Advertises the MOVE extension so the atomic-move client path is used.
+    pub fn with_move(self) -> Self {
+        self.state.lock().expect("state").move_supported = true;
+        self
+    }
+
+    /// Removes a message from a folder on the server, simulating another
+    /// client deleting or moving it (no IDLE notification is sent).
+    pub fn remove_message(&self, folder: &str, uid: u32) {
+        let mut state = self.state.lock().expect("state");
+        if let Some(target) = state
+            .folders
+            .iter_mut()
+            .find(|f| f.name.eq_ignore_ascii_case(folder))
+        {
+            target.messages.retain(|m| m.uid != uid);
+        }
     }
 
     /// Waits until a client has parked in IDLE (used to make push tests
@@ -378,23 +405,22 @@ fn handle_imap_connection(
             let _ = reader.read_exact(&mut crlf);
             let uid = {
                 let mut state = state.lock().expect("state");
-                let uid = state
-                    .folders
-                    .iter()
-                    .find(|f| f.name.eq_ignore_ascii_case(&folder))
-                    .map(|f| f.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1)
-                    .unwrap_or(1);
-                if let Some(target) = state
+                let uid = if let Some(target) = state
                     .folders
                     .iter_mut()
                     .find(|f| f.name.eq_ignore_ascii_case(&folder))
                 {
+                    let uid = target.next_uid;
+                    target.next_uid = target.next_uid.saturating_add(1);
                     target.messages.push(MockMessage {
                         uid,
                         flags,
                         raw: content,
                     });
-                }
+                    uid
+                } else {
+                    1
+                };
                 uid
             };
             let _ = writer
@@ -405,9 +431,15 @@ fn handle_imap_connection(
 
         match command.as_str() {
             "CAPABILITY" => {
-                let capabilities = match state.lock().expect("state").idle_mode {
-                    IdleMode::Supported | IdleMode::Rejected => "IMAP4rev1 UIDPLUS AUTH=PLAIN IDLE",
-                    IdleMode::Unsupported => "IMAP4rev1 UIDPLUS AUTH=PLAIN",
+                let capabilities: String = {
+                    let guard = state.lock().expect("state");
+                    let base = "IMAP4rev1 UIDPLUS AUTH=PLAIN";
+                    let idle = match guard.idle_mode {
+                        IdleMode::Supported | IdleMode::Rejected => " IDLE",
+                        IdleMode::Unsupported => "",
+                    };
+                    let moving = if guard.move_supported { " MOVE" } else { "" };
+                    format!("{base}{idle}{moving}")
                 };
                 let _ = writer.write_all(
                     format!("* CAPABILITY {capabilities}\r\n{tag} OK Capability completed\r\n")
@@ -491,7 +523,9 @@ fn handle_imap_connection(
                     Some(folder) => {
                         selected = Some(folder.name.clone());
                         let exists = folder.messages.len();
-                        let uid_next = folder.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1;
+                        let uid_next = folder
+                            .next_uid
+                            .max(folder.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1);
                         let _ = writer.write_all(
                             format!(
                                 "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n\
@@ -518,6 +552,12 @@ fn handle_imap_connection(
                 match sub.as_str() {
                     "FETCH" => {
                         handle_uid_fetch(&mut writer, state, selected.as_deref(), &tag, &sub_args)
+                    }
+                    "SEARCH" => {
+                        handle_uid_search(&mut writer, state, selected.as_deref(), &tag, &sub_args)
+                    }
+                    "MOVE" => {
+                        handle_uid_move(&mut writer, state, selected.as_deref(), &tag, &sub_args)
                     }
                     "STORE" => {
                         handle_uid_store(&mut writer, state, selected.as_deref(), &tag, &sub_args)
@@ -784,7 +824,9 @@ fn handle_uid_copy(
             .iter_mut()
             .find(|folder| folder.name.eq_ignore_ascii_case(&destination))
         {
-            let first_uid = target.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1;
+            let first_uid = target
+                .next_uid
+                .max(target.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1);
             for (offset, message) in source_messages.into_iter().enumerate() {
                 target.messages.push(MockMessage {
                     uid: first_uid + offset as u32,
@@ -793,12 +835,99 @@ fn handle_uid_copy(
                 });
                 copied += 1;
             }
+            target.next_uid = first_uid.saturating_add(copied as u32);
         }
     }
     if copied == 0 {
         let _ = writer.write_all(format!("{tag} NO Copy failed\r\n").as_bytes());
     } else {
         let _ = writer.write_all(format!("{tag} OK Copy completed\r\n").as_bytes());
+    }
+}
+
+fn handle_uid_search(
+    writer: &mut TcpStream,
+    state: &Arc<Mutex<ImapState>>,
+    selected: Option<&str>,
+    tag: &str,
+    args: &str,
+) {
+    let folder = selected_folder(&state.lock().expect("state"), selected);
+    let Some(folder) = folder else {
+        let _ = writer.write_all(format!("{tag} BAD No folder selected\r\n").as_bytes());
+        return;
+    };
+    let query = args.trim().to_ascii_uppercase();
+    let uids: Vec<String> = if query == "ALL" {
+        folder.messages.iter().map(|m| m.uid.to_string()).collect()
+    } else {
+        Vec::new()
+    };
+    let line = if uids.is_empty() {
+        "* SEARCH\r\n".to_owned()
+    } else {
+        format!("* SEARCH {}\r\n", uids.join(" "))
+    };
+    let _ = writer.write_all(line.as_bytes());
+    let _ = writer.write_all(format!("{tag} OK Search completed\r\n").as_bytes());
+}
+
+fn handle_uid_move(
+    writer: &mut TcpStream,
+    state: &Arc<Mutex<ImapState>>,
+    selected: Option<&str>,
+    tag: &str,
+    args: &str,
+) {
+    let mut parts = args.splitn(2, ' ');
+    let set = parts.next().unwrap_or("").to_owned();
+    let destination = unquote(parts.next().unwrap_or(""));
+    let mut moved = 0usize;
+    {
+        let mut state = state.lock().expect("state");
+        let source = state
+            .folders
+            .iter()
+            .find(|folder| folder.name.eq_ignore_ascii_case(selected.unwrap_or("")))
+            .map(|folder| folder.name.clone());
+        if let Some(source_name) = source {
+            let extracted: Vec<MockMessage> = {
+                let folder = state
+                    .folders
+                    .iter_mut()
+                    .find(|folder| folder.name.eq_ignore_ascii_case(&source_name))
+                    .expect("source folder");
+                let (moving, rest): (Vec<_>, Vec<_>) = folder
+                    .messages
+                    .drain(..)
+                    .partition(|message| uid_in_set(message.uid, &set));
+                folder.messages = rest;
+                moving
+            };
+            if let Some(target) = state
+                .folders
+                .iter_mut()
+                .find(|folder| folder.name.eq_ignore_ascii_case(&destination))
+            {
+                let first_uid = target
+                    .next_uid
+                    .max(target.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1);
+                for (offset, message) in extracted.into_iter().enumerate() {
+                    target.messages.push(MockMessage {
+                        uid: first_uid + offset as u32,
+                        flags: message.flags,
+                        raw: message.raw,
+                    });
+                    moved += 1;
+                }
+                target.next_uid = first_uid.saturating_add(moved as u32);
+            }
+        }
+    }
+    if moved == 0 {
+        let _ = writer.write_all(format!("{tag} NO Move failed\r\n").as_bytes());
+    } else {
+        let _ = writer.write_all(format!("{tag} OK Move completed\r\n").as_bytes());
     }
 }
 

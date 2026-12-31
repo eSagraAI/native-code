@@ -6706,3 +6706,36 @@ No se probó la app abierta con micrófono real ni la emisión de permisos de
 macOS; el atajo `Ctrl+Alt+V`/`⌘⌥V` y el rebinding se cubren por los tests de
 Keybindings y de la página Voice. Queda pendiente validar en cada escritorio
 real (Windows/macOS/Linux) el permiso de micrófono y la captura con hardware.
+
+## Email integrado: carga, avatares, papelera y envío con confirmación (2026-12-31)
+
+Rama `nc/native-928923669228218-1798723545492` desde `dev`/base `4bf2665`
+(v0.9.3). Windows 10.0.26300 x64, Rust 1.100.1. Diagnóstico sobre el código y
+tests con servidores IMAP/SMTP mock locales (`mock.rs`); **no se tocó la base
+`%APPDATA%\ai.esagra.nativecode\email\email.db` ni se abrió la app del usuario**.
+El rediseño toma como referencia la tarjeta de aprobación de envío y el flujo
+de lectura de OpenBot adaptados al sistema visual de Native Code.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `dead_code` en `store/shared.rs:127` y aviso de `imap-proto`). |
+| `cargo test -p native-code-core --lib --profile native-dev email:: -- --test-threads=1` | **OK — 88 passed, 0 failed**: sync poda UIDs desaparecidos, `fetch_body` elimina fila obsoleta con `NO_SUCH_MESSAGE_ERROR`, papelera/restaurar/borrado definitivo, archivo sobre `\All` con cache de atributo, `UID MOVE`/`UID COPY` validados (rechazan CR/LF), UTF-7 de carpetas, fallback de avatar con claves de caché separadas para favicon, solo https y validación de dominio del favicon, y badges de no leídos deduplicados por cuenta. Una pasada previa falló en `live::tests::connection_failure_backs_off_and_recovers_without_manual_action` por timeout de 3 s bajo carga; pasó aislada y en la repetición completa. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev email:: -- --test-threads=1` | **OK — 7 passed**: lista virtualizada, banner de imágenes remotas, confirmación inline de envío, confirmación de borrado definitivo y error de cuerpo con Retry. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev shell::email_live -- --test-threads=1` | **OK — 3 passed**: badge de no leídos en la navegación y geometría de paneles/compose. |
+| `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+
+### Límites
+
+- Sin credenciales reales ni servidor IMAP de usuario: todo lo verificado usa
+  mocks locales (IMAP con IDLE/MOVE/UID SEARCH, SMTP de prueba). No se probó
+  contra un proveedor real (Gmail, Outlook) en este entorno.
+- No se capturaron capturas de la app en vivo: el directorio de datos aislado
+  no tiene cuentas configuradas y no se abrió la app del usuario. La UI se
+  verificó con tests de interacción GPUI (`debug_bounds` sobre nodos reales).
+- Solo se comprobó Windows x64; no se ejecutó el target Linux/macOS en este
+  hilo (el cambio no introduce APIs de SO: solo Rust estándar, SQLite, IMAP/SMTP
+  y GPUI).

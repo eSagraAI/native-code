@@ -185,6 +185,11 @@ fn sync_folder(
     } else {
         session.fetch_headers(&range)?
     };
+    // Authoritative UID list of the folder right after the header fetch, so
+    // cached rows whose message vanished (moved, expunged or deleted on
+    // another client, or Gmail labels removed) are dropped instead of
+    // lingering as unreadable ghosts. A failed SEARCH only skips the prune.
+    let server_uids = session.search_all_uids().ok();
     let mut max_uid = effective_next.saturating_sub(1);
     for fetch in &fetches {
         max_uid = max_uid.max(fetch.uid);
@@ -262,6 +267,16 @@ fn sync_folder(
             }
         }
         report.new_messages += 1;
+    }
+    // Reconcile removals. Fetched UIDs are always kept (a message can arrive
+    // between the fetch and the SEARCH); pending local rows are kept by the
+    // store. Rule moves already deleted their local row above.
+    if let Some(server_uids) = server_uids {
+        let mut keep = server_uids;
+        for fetch in &fetches {
+            keep.insert(fetch.uid);
+        }
+        let _ = store.prune_messages(folder_id, &keep);
     }
     // Cheap flag refresh over the recent window on incremental syncs.
     if effective_next > 1 {

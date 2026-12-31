@@ -43,13 +43,26 @@ envían correo sin confirmación explícita del usuario**.
 ## Sincronización y caché local (SQLite)
 
 - Carpetas IMAP detectadas por nombre y flags de uso especial (`\Sent`,
-  `\Drafts`, `\Archive`, `\Trash`, `\Junk`): INBOX, Enviados, Borradores,
-  Archivo, Papelera, Spam y carpetas personalizadas. Las carpetas que desaparecen
-  del servidor se podan de la caché.
+  `\Drafts`, `\Archive`, `\All`, `\Trash`, `\Junk`): INBOX, Enviados,
+  Borradores, Archivo, Papelera, Spam y carpetas personalizadas. `\All`
+  (Gmail «Todos / All Mail») se mapea a Archivo aunque el nombre esté
+  localizado; «Importantes» y similares siguen como carpetas propias. Los
+  nombres se muestran decodificando el UTF-7 modificado de IMAP
+  (`Suscripci&APM-n` → «Suscripción») mientras la ruta codificada original se
+  conserva para `SELECT`/`COPY`/`APPEND`. Las carpetas que desaparecen del
+  servidor se podan de la caché.
 - Sync incremental por UID: se guardan `UIDVALIDITY` y `UIDNEXT` por carpeta;
   si `UIDVALIDITY` cambia, la carpeta se resincroniza desde cero. La sync
   inicial baja las 200 más recientes; las siguientes solo lo nuevo
   (`UID FETCH <uidnext>:*`).
+- **Reconciliación de borrados**: cada sync pide la lista real de UIDs de la
+  carpeta (`UID SEARCH ALL`) y poda las filas locales cuyo UID ya no existe en
+  el servidor (correo movido, expurgado o borrado desde otro cliente, etiquetas
+  de Gmail retiradas, papelera purgada). Los borradores locales con UID
+  pendiente nunca se podan. Si al abrir un mensaje el servidor ya no devuelve
+  ese UID, `fetch_body` borra también la fila obsoleta, recalcula contadores y
+  devuelve `NO_SUCH_MESSAGE_ERROR` («ya no está en el servidor») en lugar de
+  un error de cuerpo vacío; la vista refresca la lista.
 - En cada sync se descargan cabeceras (`BODY.PEEK[HEADER]`), flags, tamaño y un
   preview (`BODY.PEEK[TEXT]<0.1024>`); los **cuerpos se descargan bajo demanda**
   al abrir el mensaje (`BODY.PEEK[]`), se parsean (MIME multipart,
@@ -114,11 +127,17 @@ envían correo sin confirmación explícita del usuario**.
   hay foto, avatar **generado determinista**: iniciales sobre un gris derivado
   del hash SHA-256 de la dirección (8 pasos de lightness, tinte de hue con
   saturación ≤ 4% para no romper el tema monocromo).
-- Las fotos se cachean en `<data dir>/email/avatar-cache/<md5>.<ext>`; la UI
-  hace prefetch de los avatares al cargar la lista y descarga las fotos en
-  background. Las fotos remotas solo se piden cuando la cuenta permite
-  imágenes remotas (el mismo switch de privacidad que las imágenes del
-  cuerpo): sin ese permiso solo se dibujan los avatares generados, sin red.
+- Las fotos se cachean en `<data dir>/email/avatar-cache/<md5>.<ext>` (gravatar) o
+  `<md5>-<md5(url)>.<ext>` (favicon, para no colisionar con la clave de
+  gravatar); la UI
+  hace prefetch de los avatares al cargar la lista y del remitente del mensaje
+  abierto, y descarga las fotos en background. La búsqueda remota **no** está
+  condicionada al switch de imágenes del cuerpo (ese switch protege píxeles de
+  seguimiento y contenido remoto del HTML): se intenta primero gravatar y, si
+  no hay foto (respuesta `d=404`) o falla, el favicon del dominio; las
+  respuestas se validan como imagen real antes de cachearlas y, si ambas
+  fallan, queda el avatar generado. El prefetch no bloquea el render: las
+  fotos aparecen al terminar la descarga y persisten al reiniciar.
 
 ## Lectura segura
 
@@ -164,12 +183,35 @@ envían correo sin confirmación explícita del usuario**.
   carpeta; offline guarda una fila local con UID pendiente
   (`PENDING_UID_BASE`) que se reconcilia con la fila real del servidor en la
   próxima sync (se borran duplicados por Message-ID).
-- **Enviar por SMTP solo tras diálogo de confirmación explícito**
-  (`window.prompt` en `confirm_send`); después guarda copia en Sent por APPEND
-  (best effort: un fallo ahí nunca invalida el envío) y elimina el borrador.
+- **Enviar por SMTP solo tras una hoja de confirmación explícita en la propia
+  app** (como la tarjeta de aprobación de OpenBot): al pulsar Send se muestra
+  un resumen con De/Para/Cc/Cco/Asunto y el cuerpo; **Send now** es el único
+  camino que invoca SMTP; Back o Escape vuelven al compose sin enviar. Después
+  guarda copia en Sent por APPEND (best effort: un fallo ahí nunca invalida el
+  envío) y elimina el borrador. Responder/reenviar descargan antes el cuerpo
+  del original si aún estaba pendiente, y citan el remitente con fallback a la
+  dirección.
 - Marcar leído/no leído, destacar, archivar, papelera, eliminar y mover entre
-  carpetas (COPY + `\Deleted` + EXPUNGE/UID EXPUNGE en el servidor y
-  actualización local inmediata con re-sync de la carpeta destino).
+  carpetas. Los movimientos usan `UID MOVE` (RFC 6851) cuando el servidor lo
+  anuncia y si no `COPY` + `\Deleted` + `EXPUNGE`/`UID EXPUNGE`; la fila local
+  se borra, se recalculan **los contadores de origen y destino** y se resincroniza
+  la carpeta destino para que el mensaje aparezca ahí al instante. En
+  servidores con All Mail (`\All`, Gmail) archivar elimina el mensaje de la
+  carpeta actual (quitar la etiqueta) sin copiarlo a All Mail; nunca se aplica
+  desde Papelera, Spam o Borradores.
+- **Papelera, restaurar y borrado definitivo**: en Papelera la barra ofrece
+  Restore (mueve a Recibidos) y Delete; Delete abre una confirmación dentro del
+  panel («Delete this message permanently?») y solo el botón de confirmar lanza
+  `\Deleted` + EXPUNGE definitivo y borra la fila local. En cualquier otra
+  vista `#`/Delete mueve a Papelera y Restore devuelve el mensaje a Recibidos.
+- **No leídos deduplicados**: el contador de la cuenta y el badge de navegación
+  cuentan mensajes distintos (por `Message-ID`, prefijado con la cuenta), excluyendo
+  Papelera, Spam y Borradores; así Gmail no multiplica el total por aparecer el
+  mismo correo en INBOX, etiquetas y Todos. Los badges de cada carpeta siguen
+  siendo por carpeta. *Límite conocido*: con proveedores que muestran el mismo
+  correo en varias carpetas, los mensajes sin cabecera `Message-ID` se cuentan
+  una vez por fila local porque no hay identificador canónico guardado (Gmail
+  suele enviar `Message-ID`; el caso es raro).
 - Reglas gestionables desde la propia sección (panel Reglas) y desde
   Settings → Email: match por remitente, asunto y carpeta (case-insensitive;
   los campos vacíos coinciden con todo) → acciones marcar leído, destacar,
@@ -237,13 +279,20 @@ las demás).
 - Atajos de teclado (con guard «typing» para no robar teclas al filtro):
   `j`/`k` navegar, `Enter` abrir (los borradores se abren en el compose),
   `r` responder, `a` responder a todos, `f` reenviar, `e` archivar,
-  `#`/`Delete` papelera, `s` destacar, `u` marcar leído/no leído, `Escape`
-  cerrar compose/menús o salir de la vista.
+  `#`/`Delete` papelera (en Papelera pide confirmar el borrado definitivo),
+  `s` destacar, `u` marcar leído/no leído, `c` nuevo mensaje, `Escape`
+  cerrar la confirmación de borrado, el compose/la confirmación de envío, los
+  menús o salir de la vista.
+- Lista paginada por bloques de 100 (`Load more` hasta 500) con el total real
+  de la consulta en la cabecera; los mensajes desaparecidos se descartan al
+  refrescar y los errores de descarga del cuerpo muestran estado de error con
+  **Retry** en el panel de lectura.
 - Estados vacíos, cargando y de error visibles en cada panel.
 - Settings → Email: una fila por cuenta (estado, último error, no leídos)
   con *Test connection*, *Edit…* y *Remove…* (con confirmación) en su menú **⋯**, formulario de alta/edición con
-  autodetección de servidores, selects de TLS y «Probar conexión», y gestión de
-  reglas con formulario.
+  autodetección de servidores, selects de TLS, toggle **Always show remote
+  images** (por cuenta, persistido en `images_allowed:<cuenta>`) y «Probar
+  conexión», y gestión de reglas con formulario.
 - Toda llamada al core (red IMAP/SMTP, SQLite) se ejecuta en el
   `background_executor` de GPUI con contador `generation` para descartar
   resultados de peticiones viejas; el estado de Settings → Email vive en un

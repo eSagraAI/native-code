@@ -998,7 +998,11 @@ impl Email {
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(content(0.45))
-                                .child(self.messages.len().to_string()),
+                                .child(
+                                    self.total_messages
+                                        .max(self.messages.len() as i64)
+                                        .to_string(),
+                                ),
                         )
                     }),
             )
@@ -1018,7 +1022,40 @@ impl Email {
                         .child(div().flex_1().min_w_0().child(search)),
                 ),
             )
-            .child(list_body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list_body)
+                    .when(
+                        (self.messages.len() as i64) < self.total_messages && self.page_limit < 500,
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .flex()
+                                    .justify_center()
+                                    .border_t_1()
+                                    .border_color(content(0.04))
+                                    .child(
+                                        small_button(
+                                            "email-load-more",
+                                            "Load more",
+                                            Some("chevron-down"),
+                                            false,
+                                        )
+                                        .debug_selector(|| "email-load-more".into())
+                                        .h(px(30.))
+                                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                                    ),
+                            )
+                        },
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1336,7 +1373,7 @@ impl Email {
                     .child(text.clone())
                     .into_any_element(),
             );
-        } else {
+        } else if self.detail_error.is_none() {
             body_rows.push(
                 div()
                     .text_size(px(12.5))
@@ -1373,10 +1410,26 @@ impl Email {
                 tool_button("email-archive", "Archive", "archive")
                     .on_click(cx.listener(|this, _, _, cx| this.archive(cx))),
             )
-            .child(
-                tool_button("email-trash", "Trash", "trash")
-                    .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
-            )
+            .when(!self.in_trash(), |d| {
+                d.child(
+                    tool_button("email-trash", "Trash", "trash")
+                        .debug_selector(|| "email-trash".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
+                )
+            })
+            .when(self.in_trash(), |d| {
+                d.child(
+                    tool_button("email-restore", "Restore", "inbox")
+                        .debug_selector(|| "email-restore".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                )
+                .child(
+                    tool_button("email-delete", "Delete", "trash")
+                        .debug_selector(|| "email-delete".into())
+                        .text_color(status_fail())
+                        .on_click(cx.listener(|this, _, _, cx| this.request_delete(cx))),
+                )
+            })
             .child(
                 tool_button("email-unread", unread_label, "circle-dot")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_unread(cx))),
@@ -1388,15 +1441,6 @@ impl Email {
                         cx.notify();
                     },
                 )),
-            )
-            .when(
-                self.selection == Selection::Smart(SmartFolder::Trash),
-                |d| {
-                    d.child(
-                        tool_button("email-delete", "Delete", "x")
-                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
-                    )
-                },
             )
             .when(self.move_menu_open, |d| d.child(self.move_menu(cx)));
 
@@ -1652,9 +1696,54 @@ impl Email {
                             .gap(px(14.))
                             .when_some(attachments, |d, attachments| d.child(attachments))
                             .when_some(images_banner, |d, banner| d.child(banner))
+                            .when(self.confirm_delete && self.in_trash(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "email-delete-confirm".into())
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(8.))
+                                        .rounded(px(10.))
+                                        .border_1()
+                                        .border_color(content(0.14))
+                                        .bg(content(0.03))
+                                        .px(px(12.))
+                                        .py(px(9.))
+                                        .child(icon("alert-circle", 14.).text_color(status_fail()))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(180.))
+                                                .text_size(px(12.))
+                                                .line_height(px(17.))
+                                                .text_color(content(0.75))
+                                                .child("Delete this message permanently? This can't be undone."),
+                                        )
+                                        .child(
+                                            quiet_button("email-delete-cancel", "Cancel", "undo")
+                                                .debug_selector(|| "email-delete-cancel".into())
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_delete(cx)
+                                                })),
+                                        )
+                                        .child(
+                                            small_button(
+                                                "email-delete-confirm-button",
+                                                "Delete permanently",
+                                                Some("trash"),
+                                                false,
+                                            )
+                                            .debug_selector(|| "email-delete-confirm-button".into())
+                                            .text_color(status_fail())
+                                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                                        ),
+                                )
+                            })
                             .when_some(self.detail_error.clone(), |d, error| {
                                 d.child(
                                     div()
+                                        .debug_selector(|| "email-body-error".into())
                                         .flex()
                                         .items_center()
                                         .gap(px(7.))
@@ -1667,7 +1756,22 @@ impl Email {
                                         .text_size(px(12.))
                                         .text_color(status_fail())
                                         .child(icon("alert-circle", 14.))
-                                        .child(error),
+                                        .child(div().flex_1().min_w_0().child(error))
+                                        .child(
+                                            small_button(
+                                                "email-retry-body",
+                                                "Retry",
+                                                Some("refresh-cw"),
+                                                false,
+                                            )
+                                            .debug_selector(|| "email-retry-body".into())
+                                            .h(px(28.))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(id) = this.selected {
+                                                    this.fetch_body(id, cx);
+                                                }
+                                            })),
+                                        ),
                                 )
                             })
                             .child(
@@ -2443,5 +2547,67 @@ mod tests {
             let repeated = visual.update(|window, _| window.repeated_element_ids());
             assert!(repeated.is_empty(), "{repeated:?}");
         }
+    }
+
+    #[gpui::test]
+    fn trash_actions_confirm_before_permanent_delete(cx: &mut TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            let mut view = Email::new(cx);
+            view.selection = Selection::Smart(SmartFolder::Trash);
+            view.selected = Some(7);
+            view.detail = Some(message_with_remote_images());
+            view
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-restore").is_some());
+        assert!(visual.debug_bounds("email-delete").is_some());
+        assert!(
+            visual.debug_bounds("email-delete-confirm").is_none(),
+            "permanent delete waits for explicit confirmation"
+        );
+
+        view.update(visual, |view, cx| view.request_delete(cx));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-delete-confirm").is_some());
+        assert!(visual.debug_bounds("email-delete-confirm-button").is_some());
+        assert!(visual.debug_bounds("email-delete-cancel").is_some());
+
+        view.update(visual, |view, cx| view.cancel_delete(cx));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-delete-confirm").is_none());
+
+        // Outside Trash the toolbar offers Trash, not Restore / Delete.
+        view.update(visual, |view, cx| {
+            view.selection = Selection::Smart(SmartFolder::Inbox);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-trash").is_some());
+        assert!(visual.debug_bounds("email-restore").is_none());
+        assert!(visual.debug_bounds("email-delete").is_none());
+    }
+
+    #[gpui::test]
+    fn a_body_download_error_offers_a_retry(cx: &mut TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| Email::new(cx));
+        view.update(visual, |view, cx| {
+            let mut detail = message_with_remote_images();
+            detail.body_text = None;
+            detail.has_remote_images = false;
+            view.detail = Some(detail);
+            view.detail_error = Some("The network dropped.".into());
+            cx.notify();
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("email-body-error").is_some());
+        let retry = visual
+            .debug_bounds("email-retry-body")
+            .expect("retry button");
+        assert!(retry.size.width > px(0.));
     }
 }

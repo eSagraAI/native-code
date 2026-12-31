@@ -13,7 +13,7 @@ use super::super::widgets::{
 };
 use crate::input::Input;
 use crate::theme::*;
-use gpui::{AnyElement, Context, Entity, EntityId, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, EntityId, FontWeight, SharedString, div, prelude::*, px};
 use native_code_core::email::{
     self, AccountInput, AccountStatus, EmailService, Rule, RuleActions, RuleInput, ServerConfig,
     TestReport, TlsMode,
@@ -42,6 +42,8 @@ struct EmailState {
     preset: Option<(String, u16, String, u16)>,
     imap_tls: TlsMode,
     smtp_tls: TlsMode,
+    /// "Always show remote images" preference for the account being edited.
+    form_images: bool,
     busy: Option<String>,
     /// The rule form; `rule_id` is `Some` when editing.
     rule_open: bool,
@@ -72,6 +74,7 @@ impl Default for EmailState {
             preset: None,
             imap_tls: TlsMode::Tls,
             smtp_tls: TlsMode::Tls,
+            form_images: false,
             busy: None,
             rule_open: false,
             rule_id: None,
@@ -359,6 +362,9 @@ impl SettingsView {
                     .map(|status| status.account.clone())
             })
         });
+        let images_allowed = account.as_ref().is_some_and(|account| {
+            service().is_some_and(|service| service.images_allowed_for_account(&account.id))
+        });
         with_state(cx, |state| {
             state.form_open = true;
             state.form_id = id;
@@ -366,6 +372,7 @@ impl SettingsView {
             state.test_report = None;
             state.preset_note = None;
             state.preset = None;
+            state.form_images = images_allowed;
             match &account {
                 Some(account) => {
                     state.imap_tls = account.imap.tls;
@@ -437,17 +444,20 @@ impl SettingsView {
             return;
         };
         let editing = input.id.is_some();
+        let images_allowed = with_state(cx, |state| state.form_images);
         with_state(cx, |state| {
             state.busy = Some("Saving the account…".into());
             state.form_error = None;
         });
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            if editing {
-                service.update_account(input)
+            let account = if editing {
+                service.update_account(input)?
             } else {
-                service.add_account(input)
-            }
+                service.add_account(input)?
+            };
+            service.set_images_allowed_for_account(&account.id, images_allowed)?;
+            Ok::<_, String>(account)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -856,18 +866,27 @@ impl SettingsView {
     }
 
     fn email_form_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (editing, form_error, testing, test_report, preset_note, imap_tls, smtp_tls) =
-            with_state(cx, |state| {
-                (
-                    state.form_id.is_some(),
-                    state.form_error.clone(),
-                    state.testing,
-                    state.test_report.clone(),
-                    state.preset_note.clone(),
-                    state.imap_tls,
-                    state.smtp_tls,
-                )
-            });
+        let (
+            editing,
+            form_error,
+            testing,
+            test_report,
+            preset_note,
+            imap_tls,
+            smtp_tls,
+            form_images,
+        ) = with_state(cx, |state| {
+            (
+                state.form_id.is_some(),
+                state.form_error.clone(),
+                state.testing,
+                state.test_report.clone(),
+                state.preset_note.clone(),
+                state.imap_tls,
+                state.smtp_tls,
+                state.form_images,
+            )
+        });
         let mut rows: Vec<AnyElement> = vec![
             self.email_labelled("email-form-name", cx),
             self.email_labelled("email-form-address", cx),
@@ -945,6 +964,50 @@ impl SettingsView {
             smtp_tls_select,
             cx,
         ));
+        let images_toggle = self.toggle(
+            "email-form-images",
+            "Always show remote images",
+            form_images,
+            false,
+            cx,
+            |_this, on, cx| {
+                with_state(cx, |state| state.form_images = on);
+                cx.notify();
+            },
+        );
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(content(0.06))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.92))
+                                .child("Remote images"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(content(0.45))
+                                .child("Load images automatically when opening mail. Off blocks them per message."),
+                        ),
+                )
+                .child(images_toggle)
+                .into_any_element(),
+        );
         let mut said: Vec<(String, gpui::Hsla)> = Vec::new();
         if let Some(report) = test_report {
             for (name, ok, error) in [
