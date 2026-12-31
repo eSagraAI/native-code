@@ -624,6 +624,10 @@ fn uid_move_rejects_command_injection_in_folder_names() {
         "no command may be injected: {:?}",
         server.commands()
     );
+    let copy_error = session
+        .copy(1, "Trash\r\nDANGER")
+        .expect_err("CR/LF must be rejected by COPY as well");
+    assert!(copy_error.contains("UID COPY"), "{copy_error}");
     assert!(server.folder_messages("INBOX").iter().any(|m| m.uid == 1));
     session.logout().expect("logout");
 }

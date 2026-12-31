@@ -59,6 +59,15 @@ pub fn favicon_url(address: &str) -> Option<String> {
     if domain.is_empty() || !domain.contains('.') {
         return None;
     }
+    // Only plain hostname characters may reach the query string: this keeps
+    // a malformed address from injecting extra query parameters (and the URL
+    // always stays https://www.google.com, never an arbitrary host).
+    if !domain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return None;
+    }
     Some(format!(
         "https://www.google.com/s2/favicons?domain={domain}&sz=64"
     ))
@@ -302,6 +311,16 @@ mod tests {
             AvatarKind::Photo(path) => assert_eq!(path, cached),
             AvatarKind::Generated { .. } => panic!("expected cached photo"),
         }
+    }
+
+    #[test]
+    fn favicon_url_rejects_non_hostname_domains() {
+        assert!(favicon_url("alice@example.com").is_some());
+        assert!(favicon_url("alice@sub.example.com").is_some());
+        assert!(favicon_url("alice@evil.com&extra=1").is_none());
+        assert!(favicon_url("alice@evil.com/path").is_none());
+        assert!(favicon_url("alice@example").is_none());
+        assert!(favicon_url("not-an-address").is_none());
     }
 
     #[test]

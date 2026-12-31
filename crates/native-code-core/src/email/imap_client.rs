@@ -242,6 +242,18 @@ fn decode_utf16_base64(encoded: &str) -> Option<String> {
         .ok()
 }
 
+/// Quotes an IMAP mailbox name, rejecting characters that could terminate
+/// the command or inject another one.
+fn quote_mailbox(name: &str) -> Result<String, String> {
+    if name.contains(['\r', '\n', '\0']) {
+        return Err("Invalid mailbox name".into());
+    }
+    Ok(format!(
+        "\"{}\"",
+        name.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
 fn is_named(name: &str, candidates: &[&str]) -> bool {
     let leaf = name
         .rsplit(['/', '.'])
@@ -574,11 +586,14 @@ impl ImapSession {
         Ok(())
     }
 
-    /// Copies a message to another folder. Returns the new UID when the
-    /// server reports COPYUID (UIDPLUS).
+    /// Copies a message to another folder. The mailbox name is validated
+    /// against CR/LF/NUL command terminators and quoted per RFC 3501 (the
+    /// imap crate's `uid_copy` takes the mailbox name unquoted).
     pub fn copy(&mut self, uid: u32, destination: &str) -> Result<(), String> {
+        let quoted = quote_mailbox(destination)
+            .map_err(|error| format!("UID COPY to {destination}: {error}"))?;
         self.session
-            .uid_copy(uid.to_string(), destination)
+            .run_command_and_check_ok(format!("UID COPY {uid} {quoted}"))
             .map_err(|error| format!("UID COPY to {destination}: {error}"))
     }
 
