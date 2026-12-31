@@ -126,7 +126,7 @@ resolver = "2"
 members = [".", "../native-code-core", "../native-code-host"]
 
 [workspace.package]
-version = "0.9.4"
+version = "0.9.5"
 edition = "2021"
 license = "MIT"
 
