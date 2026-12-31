@@ -92,6 +92,18 @@ impl Server {
     pub fn start(
         grant_path: &Path,
     ) -> Result<(Self, async_channel::Receiver<crate::bot::bridge::Call>), String> {
+        // Never replace a grant that still answers: another live app instance
+        // owns this capability, even if it skipped the single-instance guard
+        // (older build or direct test). A crashed instance leaves a dead
+        // endpoint and is replaced normally.
+        if let Ok(existing) = read_grant(grant_path) {
+            if grant_is_live(&existing) {
+                return Err(format!(
+                    "Another running Native Code instance already serves external access at {}",
+                    existing.endpoint
+                ));
+            }
+        }
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let endpoint = listener
             .local_addr()
@@ -187,29 +199,54 @@ impl Server {
     }
 }
 
+/// Whether a grant still has a listener behind it. Only loopback endpoints are
+/// ours; a refused or missing listener means the previous instance died and
+/// its grant is safe to replace.
+fn grant_is_live(grant: &Grant) -> bool {
+    let Ok(endpoint) = grant.endpoint.parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    if !endpoint.ip().is_loopback() {
+        return false;
+    }
+    TcpStream::connect_timeout(&endpoint, Duration::from_millis(250)).is_ok()
+}
+
 fn write_grant(path: &Path, grant: &Grant) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let temp = path.with_extension("json.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    // Unique temp next to the destination; rename replaces it in one step on
+    // POSIX and Windows, with no window where the grant is absent.
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| GRANT_FILE.to_owned());
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", crate::bot::new_id()));
+    let write = || -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+        file.write_all(
+            serde_json::to_string(grant)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|e| e.to_string())
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
-    file.write_all(
-        serde_json::to_string(grant)
-            .map_err(|e| e.to_string())?
-            .as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
-    drop(file);
-    let _ = std::fs::remove_file(path);
-    std::fs::rename(&temp, path).map_err(|e| e.to_string())?;
-    Ok(())
+    result
 }
 
 fn serve(

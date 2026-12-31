@@ -31,7 +31,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   now resolves provider routes, dotted Claude ids, `-latest`/8-digit/4-digit
   snapshot suffixes (only when a valid date and the base exists) and the
   unambiguous harness aliases `opus` and `codex`.
-EOF
+
+### Fixed
+
+- **Single instance per data directory.** Launching Native Code again while an
+  instance already owns the same data directory no longer opens the store,
+  builds a second Shell, registers global shortcuts or overwrites
+  `external-access.json` with a dead endpoint. The second process asks the
+  running window to restore and come forward, then exits with code 0. The lock
+  is a named mutex on Windows and an `flock` lock file on macOS/Linux, keyed by
+  the resolved data directory, so development and installed data stay
+  independent of each other and crashed runs release their lock automatically.
+  The external-access grant is now replaced atomically (unique temp + rename)
+  and never overwrites a grant whose loopback endpoint still accepts
+  connections. Updater relaunches and Settings restarts keep working because
+  they start the new process only after the old one exits.
 
 ## [0.9.4] - 2026-12-31
 
