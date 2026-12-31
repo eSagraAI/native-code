@@ -1460,6 +1460,20 @@ mod tests {
             .account_statuses(&Default::default())
             .expect("statuses");
         assert_eq!(statuses[0].unread_total, 2);
+        // A second account sharing the same Message-ID still counts as its
+        // own message: the global badge sums accounts without conflating
+        // them, and the per-account total stays scoped.
+        store.upsert_account(&account("a2")).expect("upsert");
+        let a2_inbox = store
+            .upsert_folder("a2", "INBOX", "INBOX", "/", SpecialFolder::Inbox, true)
+            .expect("folder");
+        let mut shared = message("a2", a2_inbox, 1, "same", 0);
+        shared.message_id = "same@example.com".into();
+        store.upsert_message(&shared).expect("msg");
+        store.refresh_folder_counters(a2_inbox).expect("counters");
+        assert_eq!(store.unread_total_for("a1").expect("a1 total"), 2);
+        assert_eq!(store.unread_total_for("a2").expect("a2 total"), 1);
+        assert_eq!(store.total_unread().expect("global total"), 3);
         // Folder badges stay per-folder: INBOX has "same" + "seen" only.
         let inbox_row = store
             .list_folders("a1")

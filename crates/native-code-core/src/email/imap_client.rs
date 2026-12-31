@@ -222,6 +222,9 @@ pub fn decode_modified_utf7(input: &str) -> String {
 
 fn decode_utf16_base64(encoded: &str) -> Option<String> {
     use base64::Engine;
+    if encoded.is_empty() {
+        return None;
+    }
     let mut normalized: String = encoded.replace(',', "/");
     while !normalized.len().is_multiple_of(4) {
         normalized.push('=');

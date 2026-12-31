@@ -211,11 +211,15 @@ fn fetch_avatar_url(cache_dir: &Path, address: &str, url: &str) -> Result<PathBu
     Ok(path)
 }
 
+/// Recognises PNG, JPEG, GIF, ICO and WebP by their magic bytes. WebP is a
+/// RIFF container, so both the RIFF and WEBP markers are required (a RIFF
+/// WAV/AVI would otherwise pass). Text/HTML error pages never pass, so they
+/// cannot poison the avatar cache.
 fn looks_like_image(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x89, b'P', b'N', b'G'])
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
         || bytes.starts_with(b"GIF8")
-        || bytes.starts_with(b"RIFF")
+        || (bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP")
         || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
         || bytes.starts_with(&[0x00, 0x00, 0x02, 0x00])
 }
@@ -295,6 +299,9 @@ mod tests {
         assert!(looks_like_image(&[0x89, b'P', b'N', b'G', 0x0D]));
         assert!(looks_like_image(&[0xFF, 0xD8, 0xFF, 0xE0]));
         assert!(looks_like_image(b"GIF89a"));
+        assert!(looks_like_image(b"RIFF\x24\x00\x00\x00WEBPVP8 "));
+        // A RIFF container that is not WebP (e.g. WAV) is not an image.
+        assert!(!looks_like_image(b"RIFF\x24\x00\x00\x00WAVEfmt "));
         assert!(!looks_like_image(b"<html>not an image</html>"));
         assert!(!looks_like_image(b""));
     }

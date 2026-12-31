@@ -761,7 +761,16 @@ impl EmailService {
             )
             && self.folder_has_all_attribute(&account, &target.path)
         {
-            return self.delete_message(message_id);
+            self.delete_message(message_id)?;
+            // The message already lives in All Mail server-side; sync that
+            // folder right away so its cache and counters reflect the
+            // archive without waiting for the next periodic sync.
+            let _ = self.with_session(&account, |session| {
+                let store = self.store()?;
+                sync::sync_one_folder(&store, session, &account, &target.path)
+            });
+            self.publish_local(&account.id);
+            return Ok(());
         }
         self.move_message(message_id, target.id)
     }
