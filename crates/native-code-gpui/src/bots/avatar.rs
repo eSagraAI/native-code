@@ -117,7 +117,7 @@ pub(crate) fn still_image(
     let look = Subject::new(mascot, color, "idle", true).look(f64::INFINITY, false);
     let picture = rasterise(renderer, &look.still().portrait(), STILL_SIDE)?;
     let mut bytes = picture.as_bytes(0)?.to_vec();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     image::RgbaImage::from_raw(STILL_SIDE, STILL_SIDE, bytes)
@@ -174,6 +174,7 @@ fn still(
         side,
     };
     let view = window.current_view();
+    let renderer = cx.svg_renderer();
     let stage = cx.default_global::<Stage>();
     match stage.stills.get_mut(&key) {
         Some(Still::Ready(picture)) => return picture.clone(),
@@ -194,28 +195,52 @@ fn still(
             }));
         });
     }
-    stage.stills.insert(key, Still::Pending(vec![view]));
     let look = *look;
-    let renderer = cx.svg_renderer();
-    let drawing = cx
-        .background_executor()
-        .spawn(async move { rasterise(&renderer, &look.still().svg(), side) });
-    cx.spawn(async move |cx| {
-        let picture = drawing.await;
-        cx.update(|cx| {
-            let before = cx
-                .default_global::<Stage>()
-                .stills
-                .insert(key, Still::Ready(picture));
-            if let Some(Still::Pending(views)) = before {
-                for view in views {
-                    cx.notify_paint(view);
+    // Tests have no frame loop to wait for a pending still: rasterise it in
+    // the painting frame instead of waking a view mid-test with an extra one.
+    #[cfg(test)]
+    {
+        let picture = rasterise(&renderer, &look.still().svg(), side);
+        stage.stills.insert(key, Still::Ready(picture.clone()));
+        picture
+    }
+    #[cfg(not(test))]
+    {
+        stage.stills.insert(key, Still::Pending(vec![view]));
+        let drawing = cx
+            .background_executor()
+            .spawn(async move { rasterise(&renderer, &look.still().svg(), side) });
+        cx.spawn(async move |cx| {
+            let picture = drawing.await;
+            cx.update(|cx| {
+                let before = cx
+                    .default_global::<Stage>()
+                    .stills
+                    .insert(key, Still::Ready(picture));
+                if let Some(Still::Pending(views)) = before {
+                    for view in views {
+                        cx.notify_paint(view);
+                    }
                 }
+            });
+        })
+        .detach();
+        None
+    }
+}
+
+/// Hands the finished drawings of a full shelf to `RETIRED`, leaving alone the
+/// ones still being rasterised so their views are told when they are done.
+fn shelve(stage: &mut Stage) {
+    RETIRED.with_borrow_mut(|retired| {
+        stage.stills.retain(|_, still| match still {
+            Still::Ready(picture) => {
+                retired.extend(picture.take());
+                false
             }
+            Still::Pending(_) => true,
         });
-    })
-    .detach();
-    None
+    });
 }
 
 /// Something to act out once, told apart from the last one by its number.
@@ -611,7 +636,15 @@ mod tests {
             let picture = rasterise(&renderer, &look.still().svg(), 53)
                 .unwrap_or_else(|| panic!("{state:?} {finish:?}"));
             let bytes = picture.as_bytes(0).unwrap().to_vec();
-            assert!(bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count() > 200);
+            assert!(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|pixel| pixel[3] > 0)
+                    .count()
+                    > 200
+            );
             assert!(seen.insert(bytes), "{state:?} looks like another one");
         }
     }
@@ -698,5 +731,51 @@ mod tests {
             assert!(!crate::pulse::running(cx));
         });
         RETIRED.with_borrow(|retired| assert!(retired.len() <= 2, "{}", retired.len()));
+    }
+
+    #[gpui::test]
+    fn a_full_shelf_keeps_the_drawings_still_on_their_way(cx: &mut TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let look = Look {
+            traits: CAST[0].1.traits(0xef8c39),
+            finish: Finish::Gloss,
+            state: State::Idle,
+            badge: None,
+            small: true,
+            glass_ink: 0,
+        };
+        let picture = rasterise(&renderer, &look.still().svg(), 53).expect("still");
+        let key = |side: u32| StillKey {
+            identity: Identity {
+                mood: None,
+                ..CAST[0].1
+            },
+            color: 0xef8c39,
+            state: State::Idle,
+            badge: None,
+            glass_ink: 0,
+            small: true,
+            side,
+        };
+        let mut stage = Stage::default();
+        for side in 0..SHELF as u32 - 1 {
+            stage
+                .stills
+                .insert(key(side), Still::Ready(Some(picture.clone())));
+        }
+        stage
+            .stills
+            .insert(key(u32::MAX), Still::Pending(Vec::new()));
+        let before = RETIRED.with_borrow(|retired| retired.len());
+        shelve(&mut stage);
+        assert_eq!(stage.stills.len(), 1);
+        assert!(matches!(
+            stage.stills.values().next(),
+            Some(Still::Pending(_))
+        ));
+        RETIRED.with_borrow_mut(|retired| {
+            assert_eq!(retired.len(), before + SHELF - 1);
+            retired.truncate(before);
+        });
     }
 }
