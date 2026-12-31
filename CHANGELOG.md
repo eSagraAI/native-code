@@ -7,6 +7,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Proactive update notice.** When the signed feed advertises a newer
+  release, Native Code shows an in-app update card in the notification stack
+  with release highlights, a collapsible notes list, a primary **Update now**
+  action with live download/install progress, clear errors with **Try again**,
+  and **Later** to silence that version. Dismissals persist per version and a
+  manual check in Settings resurfaces the card; the card shares the same
+  updater state as Settings and the sidebar row. Builds without a native
+  installation stay quiet, and window focus refreshes a stale check at most
+  every 30 minutes.
+
 ### Fixed
 
 - **User messages with image attachments wrap inside the chat.** A single-row

@@ -16,6 +16,49 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-31**.
 
+## Aviso proactivo de actualizaciones disponibles (2026-12-31)
+
+Rama `nc/native-4323881268939982-1798727859491` sobre `dev` (`2e475be`).
+Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3. No se tocó la app abierta
+del usuario (`%APPDATA%\ai.esagra.nativecode`, 0.9.3) ni `main`; no hubo
+release ni merge.
+
+### Cambios verificados
+
+- `notifications/updater.rs`: `Updater` persiste la versión descartada
+  (`native-code.dismissedUpdate`), guarda el error de instalación para la
+  tarjeta, limpia el descarte en instalación o check manual y expone el
+  view-model `notice()`. Re-check al recuperar foco solo si la fase es
+  `Idle`/`Current` y pasaron ≥30 min desde el último check; el poll sigue cada
+  4 h y los fallos en segundo plano no emiten error visible.
+- `notifications/app_update.rs`: `AvailableUpdateNotice` renderiza la tarjeta
+  en la pila superior derecha compartida (mismo `Updater` que Ajustes y el pie
+  de barra lateral): notas del feed convertidas a viñetas limpias (máx. 12,
+  160 caracteres por viñeta, 3 visibles y «What's new» para expandir), botones
+  con anillo de foco y `tab_index`, progreso de descarga/instalación, error
+  inline con «Try again» y «Later»/X para descartar sin robar foco. Sin
+  animación añadida (compatible con reduce-motion).
+- `shell/notifications.rs`: la tarjeta se inserta en la pila solo cuando
+  `notice()` devuelve algo; los errores de instalación ya no duplican la
+  tarjeta genérica de error. `shell.rs` llama al re-check de foco al activarse
+  la ventana.
+- Builds sin instalación nativa (`Phase::Disabled`/`Idle`), versión al día
+  (`Current`) o descartada para esa versión: no se muestra nada; Ajustes sigue
+  ofreciendo la actualización y un check manual la vuelve a mostrar.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `HistoryRevision::matches` sin uso en `native-code-core`). |
+| `cargo test ... -p native-code-core --profile native-dev app_update -- --test-threads=1` | **OK — 11 passed, 0 failed** (feed firmado, versiones, artefactos, instalación/rollback). |
+| `cargo test ... --bin native-code --profile native-dev notifications:: -- --test-threads=1` | **OK — 22 passed, 0 failed**: incluye `notice_tracks_available_progress_dismissal_and_errors`, `stale_focus_check_waits_for_the_interval_and_skips_busy_phases`, `dismissed_versions_parse_from_json_or_plain_text`, `release_note_bullets_are_plain_and_limited` y el test visual `available_update_card_offers_update_now_progress_and_later` (tarjeta en pila 360 px a 12 px del borde, notas, expandir, progreso 42 %, click en **Update now** contra endpoint loopback rechazado → error inline y «Try again» visible, **Later** persiste la versión y oculta la tarjeta con `Action::Install` aún en Ajustes, nueva versión 9.9.10 reaparece). |
+| `npm run check:fast` | **OK** — higiene, versión y 32 tests de scripts (29 pass, 3 omitidos de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 259 includes, 515 enlaces, 963 archivos sin secretos). |
+| Linux x64 / macOS | **No compilado ni probado** en este hilo. El código nuevo es Rust/GPUI sin APIs de SO nuevas (solo `std::time::Instant`, `std::path` y el store existente). La integración de teclado/foco usa primitivas compartidas y el mismo layout de notificaciones multiplataforma. |
+| App real / capturas | **No ejecutada**: no se lanzó otra instancia para no interferir con la app abierta del usuario; la superficie se cubrió con el test visual GPUI de bounds/click. |
+
 ## Conversación premium: burbuja con adjunto, tarjetas de background jobs y reentrancia GPUI (2026-12-31)
 
 Rama `nc/native-6486498129406169-1798722094971` sobre `dev` (`4bf2665`).
