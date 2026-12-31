@@ -355,6 +355,7 @@ fn any_identity_survives_being_saved() {
         "missing",
         "botijo:",
         "botijo:cat/pill",
+        // Moods take `~`; a fourth `/` segment is an invalid id, not a mood.
         "botijo:cat/pill/gloss/more",
         "botijo:cat/pill/wood",
         "flat:nexo",

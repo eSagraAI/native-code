@@ -3,8 +3,10 @@
 //! - `<cast>`, one of the sixteen characters of [`CAST`], such as `ghost`.
 //! - `botijo:<shape>/<eyes>/<finish>`, any other one.
 //!
-//! Both take an optional `~<mood>`, the state it rests in. The ids of the two
-//! avatar systems that came before resolve to a Botijo of their own.
+//! Both take an optional `~<mood>`, the state it rests in; `~` is the only
+//! mood syntax, so a fourth `/` segment (`botijo:<shape>/<eyes>/<finish>/x`)
+//! is rejected as an unknown id. The ids of the two avatar systems that came
+//! before resolve to a Botijo of their own.
 use super::{
     traits::{hash, traits_of, Traits},
     Eyes, Finish, Shape, State,
@@ -119,7 +121,8 @@ fn mood_of(id: &str) -> Option<State> {
 }
 
 impl Identity {
-    /// Reads a saved mascot, whichever release saved it.
+    /// Reads a saved mascot, whichever release saved it. A `botijo:` id takes
+    /// exactly `<shape>/<eyes>/<finish>` and an optional `~<mood>`.
     pub fn from_id(id: &str) -> Option<Self> {
         let (body, mood) = id.split_once(MOOD).unwrap_or((id, ""));
         let identity = if let Some(spec) = body.strip_prefix(PREFIX) {
