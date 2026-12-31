@@ -275,6 +275,12 @@ impl TranscriptView {
         key: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let chip_fill = if self.bot {
+            self.bubble_ink().opacity(0.14)
+        } else {
+            bubble_chip_fill()
+        };
+        let chip_edge = self.bubble_ink().opacity(0.14);
         div()
             .flex()
             .flex_wrap()
@@ -293,7 +299,9 @@ impl TranscriptView {
                         .px_1()
                         .py_1()
                         .rounded_lg()
-                        .bg(bubble_chip_fill())
+                        .border_1()
+                        .border_color(chip_edge)
+                        .bg(chip_fill)
                         .child(crate::file_icons::file_type_icon(
                             &file.name, false, false, 16.,
                         ))
@@ -337,6 +345,14 @@ impl TranscriptView {
                             .blur_radius(px(16.))
                             .spread_radius(px(-4.)),
                     ])
+                    .hover(|s| {
+                        s.border_color(content(0.28)).bg(content(0.07)).shadow(vec![
+                            BoxShadow::new(px(0.), px(2.), black(0.22)).blur_radius(px(4.)),
+                            BoxShadow::new(px(0.), px(10.), black(0.2))
+                                .blur_radius(px(22.))
+                                .spread_radius(px(-4.)),
+                        ])
+                    })
                     .into_any_element()
             }))
             .into_any_element()
@@ -408,9 +424,13 @@ impl TranscriptView {
             .flex_shrink_0()
             .role(Role::Button)
             .focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.shadow(vec![crate::primitives::focus_ring_shadow()]))
             .debug_selector(move || format!("transcript-image-{ix}"))
             .aria_label(format!("Open {} full screen", file.name))
             .when_some(source, |d, source| {
+                let key_source = source.clone();
+                let key_alt = alt.clone();
                 d.cursor(gpui::CursorStyle::PointingHand)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
@@ -422,6 +442,18 @@ impl TranscriptView {
                             }),
                             cx,
                         );
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            window.dispatch_action(
+                                Box::new(crate::image_lightbox::Open {
+                                    source: key_source.clone(),
+                                    alt: key_alt.clone(),
+                                }),
+                                cx,
+                            );
+                        }
                     })
             })
             .child(photo)

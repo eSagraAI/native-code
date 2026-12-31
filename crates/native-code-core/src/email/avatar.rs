@@ -59,6 +59,15 @@ pub fn favicon_url(address: &str) -> Option<String> {
     if domain.is_empty() || !domain.contains('.') {
         return None;
     }
+    // Only plain hostname characters may reach the query string: this keeps
+    // a malformed address from injecting extra query parameters (and the URL
+    // always stays https://www.google.com, never an arbitrary host).
+    if !domain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return None;
+    }
     Some(format!(
         "https://www.google.com/s2/favicons?domain={domain}&sz=64"
     ))
@@ -99,13 +108,24 @@ pub fn generated_style(address: &str) -> (f32, f32) {
 /// Resolves the avatar for a sender: cached photo if present, otherwise the
 /// generated initials style plus the URL to fetch.
 pub fn resolve(cache_dir: &Path, name: &str, address: &str, allow_remote: bool) -> Avatar {
-    // Already-cached photo wins (keyed by address hash, any extension).
+    // Already-cached photos win, in preference order: Gravatar (keyed by the
+    // address hash) then the domain favicon (keyed by address + favicon URL,
+    // so a favicon never poses as a Gravatar cache hit).
     let key = gravatar_hash(address);
     if let Some(path) = find_cached(cache_dir, &key) {
         return Avatar {
             kind: AvatarKind::Photo(path),
             photo_url: None,
         };
+    }
+    if let Some(favicon) = favicon_url(address) {
+        let favicon_key = cache_key(address, &favicon);
+        if let Some(path) = find_cached(cache_dir, &favicon_key) {
+            return Avatar {
+                kind: AvatarKind::Photo(path),
+                photo_url: None,
+            };
+        }
     }
     let (lightness, hue) = generated_style(address);
     let photo_url = if allow_remote {
@@ -123,7 +143,20 @@ pub fn resolve(cache_dir: &Path, name: &str, address: &str, allow_remote: bool) 
     }
 }
 
-/// Finds a cached avatar file for an address hash, any known extension.
+/// Cache key for one avatar URL: the bare address hash for Gravatar (so
+/// existing cache files keep working) and `<address-hash>-<url-hash>` for
+/// any other source such as the domain favicon.
+fn cache_key(address: &str, url: &str) -> String {
+    let base = gravatar_hash(address);
+    if url.starts_with("https://www.gravatar.com/avatar/") {
+        return base;
+    }
+    let digest = Md5::digest(url.as_bytes());
+    let url_hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{base}-{url_hash}")
+}
+
+/// Finds a cached avatar file for a cache key, any known extension.
 fn find_cached(cache_dir: &Path, key: &str) -> Option<PathBuf> {
     for ext in ["png", "jpg", "jpeg", "gif", "webp", "ico", "img"] {
         let path = cache_dir.join(format!("{key}.{ext}"));
@@ -135,9 +168,36 @@ fn find_cached(cache_dir: &Path, key: &str) -> Option<PathBuf> {
 }
 
 /// Downloads a remote avatar into the cache. Returns the cached path.
-/// Only http(s) image responses are accepted; failures are non-fatal.
+/// Tries `url` first (gravatar by default) and falls back to the sender's
+/// domain favicon when gravatar has no photo (its `d=404` answer) or the
+/// request fails: without this fallback the favicon URL was never reached
+/// because gravatar always produced a URL. Only http(s) image responses are
+/// accepted; failures are non-fatal.
 pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<PathBuf, String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
+    let mut last_error = String::new();
+    for candidate in avatar_urls(address, url) {
+        match fetch_avatar_url(cache_dir, address, &candidate) {
+            Ok(path) => return Ok(path),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+/// Ordered URLs to try for one sender: the requested photo first (gravatar
+/// by default), then the domain favicon as fallback.
+fn avatar_urls(address: &str, url: &str) -> Vec<String> {
+    let mut urls = vec![url.to_owned()];
+    if let Some(favicon) = favicon_url(address) {
+        if favicon != url {
+            urls.push(favicon);
+        }
+    }
+    urls
+}
+
+fn fetch_avatar_url(cache_dir: &Path, address: &str, url: &str) -> Result<PathBuf, String> {
+    if !url.starts_with("https://") {
         return Err("Unsupported avatar URL".into());
     }
     std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
@@ -145,13 +205,19 @@ pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<Pat
         .timeout(std::time::Duration::from_secs(10))
         .call()
         .map_err(|e| format!("Avatar fetch: {e}"))?;
-    let content_type = response.content_type().to_owned();
+    let content_type = response
+        .content_type()
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if !content_type.starts_with("image/") {
         return Err(format!("Not an image: {content_type}"));
     }
     let ext = match content_type.as_str() {
         "image/png" => "png",
-        "image/jpeg" => "jpg",
+        "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
@@ -167,10 +233,28 @@ pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<Pat
     if bytes.is_empty() {
         return Err("Empty avatar".into());
     }
-    let key = gravatar_hash(address);
+    // Some proxies never send image/* for favicons; only accept bytes that
+    // actually start like an image to avoid caching HTML error pages.
+    if !looks_like_image(&bytes) {
+        return Err("Response is not an image".into());
+    }
+    let key = cache_key(address, url);
     let path = cache_dir.join(format!("{key}.{ext}"));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Recognises PNG, JPEG, GIF, ICO and WebP by their magic bytes. WebP is a
+/// RIFF container, so both the RIFF and WEBP markers are required (a RIFF
+/// WAV/AVI would otherwise pass). Text/HTML error pages never pass, so they
+/// cannot poison the avatar cache.
+fn looks_like_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF8")
+        || (bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
+        || bytes.starts_with(&[0x00, 0x00, 0x02, 0x00])
 }
 
 #[cfg(test)]
@@ -227,6 +311,82 @@ mod tests {
             AvatarKind::Photo(path) => assert_eq!(path, cached),
             AvatarKind::Generated { .. } => panic!("expected cached photo"),
         }
+    }
+
+    #[test]
+    fn favicon_url_rejects_non_hostname_domains() {
+        assert!(favicon_url("alice@example.com").is_some());
+        assert!(favicon_url("alice@sub.example.com").is_some());
+        assert!(favicon_url("alice@evil.com&extra=1").is_none());
+        assert!(favicon_url("alice@evil.com/path").is_none());
+        assert!(favicon_url("alice@example").is_none());
+        assert!(favicon_url("not-an-address").is_none());
+    }
+
+    #[test]
+    fn fetch_rejects_plain_http_avatars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = fetch_avatar_url(dir.path(), "alice@example.com", "http://example.com/a.png")
+            .expect_err("plain http is rejected before any request");
+        assert_eq!(error, "Unsupported avatar URL");
+    }
+
+    #[test]
+    fn avatar_urls_fall_back_from_gravatar_to_the_domain_favicon() {
+        let gravatar = gravatar_url("alice@example.com", 128).expect("gravatar url");
+        let urls = avatar_urls("alice@example.com", &gravatar);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0], gravatar);
+        assert!(urls[1].contains("favicons?domain=example.com"));
+        // A non-address has no favicon fallback and tries only what was given.
+        assert_eq!(
+            avatar_urls("not-an-address", "https://example.com/a.png"),
+            vec!["https://example.com/a.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn cache_keys_separate_gravatar_from_the_domain_favicon() {
+        let address = "alice@example.com";
+        let gravatar = gravatar_url(address, 128).expect("gravatar");
+        let favicon = favicon_url(address).expect("favicon");
+        assert_eq!(cache_key(address, &gravatar), gravatar_hash(address));
+        let favicon_key = cache_key(address, &favicon);
+        assert_ne!(favicon_key, gravatar_hash(address));
+        assert!(favicon_key.starts_with(&format!("{}-", gravatar_hash(address))));
+        // A cached favicon resolves as a photo on its own key; a cached
+        // gravatar wins over it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(format!("{favicon_key}.png")), b"x").expect("write");
+        let avatar = resolve(dir.path(), "Alice", address, false);
+        assert!(matches!(avatar.kind, AvatarKind::Photo(_)));
+        assert!(avatar.photo_url.is_none());
+        std::fs::write(
+            dir.path().join(format!("{}.png", gravatar_hash(address))),
+            b"y",
+        )
+        .expect("write");
+        let avatar = resolve(dir.path(), "Alice", address, false);
+        let expected = format!("{}.png", gravatar_hash(address));
+        match avatar.kind {
+            AvatarKind::Photo(path) => assert_eq!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(expected.as_str())
+            ),
+            other => panic!("expected gravatar photo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_bytes_are_validated_by_signature() {
+        assert!(looks_like_image(&[0x89, b'P', b'N', b'G', 0x0D]));
+        assert!(looks_like_image(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(looks_like_image(b"GIF89a"));
+        assert!(looks_like_image(b"RIFF\x24\x00\x00\x00WEBPVP8 "));
+        // A RIFF container that is not WebP (e.g. WAV) is not an image.
+        assert!(!looks_like_image(b"RIFF\x24\x00\x00\x00WAVEfmt "));
+        assert!(!looks_like_image(b"<html>not an image</html>"));
+        assert!(!looks_like_image(b""));
     }
 
     #[test]

@@ -16,6 +16,144 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-31**.
 
+## Botijo avatars (2026-12-31)
+
+Branch `nc/native-1582711701604443-1798722092164` on `dev` (based on `4bf2665`,
+merged `origin/dev` through `fb88636`). Real app runs used their own
+`NATIVE_CODE_DATA_DIR`, user folder and an invented `harbor` project; the
+user's open app was not touched.
+
+**Changes.** `native_code_core::botijo` ports Botijo 0.4.0 and replaces Bloub;
+`bots/avatar.rs` rasterises it in the background in the app and synchronously
+under `cfg(test)` (a test has no frame loop, and a pending still finishing
+mid-test woke the window with an extra frame that advanced the composer motion
+clock); the still shelf evicts only finished drawings so pending views are
+still repainted when their rasterisation lands. `bots/look.rs` is the new
+editor. See "Avatares" in [BOTS.md](BOTS.md#avatares).
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` (Windows) | **OK**; only the known `imap-proto` notice and the pre-existing `HistoryRevision::matches` warning. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui -p native-code-host --all-targets --profile native-dev` | **OK** (exit 0); only pre-existing warnings (`shared.rs`, `malibu.rs`, `web/service.rs`, `runtime.rs`, `shell.rs`, `transcript.rs`, `user_links.rs`, `bots/rooms.rs` test, `activity_tests.rs`); none in the Botijo files. |
+| Same check on Linux x64 (`native-code-linux`, Ubuntu 20.04 container) | **OK**; not run on a Linux desktop. |
+| Same check on macOS x64 (MacBook Pro Intel over SSH) | **OK**. The connection dropped before the core tests ran there, so on macOS the port is compiled, not tested or seen. |
+| Core tests: `botijo`, `project_appearance`, `bot::`, `desktop_preferences`, `app_access`, `mobile` on Windows; `botijo` on Linux | **200 passed, 1 ignored** on Windows; **7 passed** on Linux. Re-run after the final changes: `botijo` **7 passed**, `project_appearance` **8 passed**, `bot::` **117 passed**. The `botijo` ones compare the port with drawings and motion recorded from the original 0.4.0 engine. |
+| GPUI sweep: `bots::`, `project`, `notifications`, `usage`, `unified_nav`, `rooms`, `composer` (334, in five processes with `--test-threads=1`) | **328 passed, 6 failed** before the final fix: `opening_a_session_card_uses_the_shared_sidebar_state`, `bot_chat_renders_the_pending_agent_interaction_card_above_its_composer`, `a_document_deleted_by_the_desktop_while_its_bot_is_inactive_returns_to_documents`, `banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`, `focused_new_button_starts_a_blank_thread_in_the_current_project` and `first_submit_moves_the_painted_composer_down_without_resizing_chat`. The first five also fail by themselves in a clean `dev` checkout at `2e475be`; `first_submit_...` passes 10/10 there and failed 10/10 here while async still rasterisation repainted mid-test; after rasterising stills synchronously under `cfg(test)` it passes here too. |
+| Targeted GPUI tests after the final fix (`--test-threads=1`) | **OK, 0 failed**: `bots::avatar` **8 passed** (including `a_full_shelf_keeps_the_drawings_still_on_their_way`), `conversation::composer_motion_tests::first_submit_moves_the_painted_composer_down_without_resizing_chat` **1 passed**, `settings_color_popover_follows_its_mascot_when_the_window_resizes`, `sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time`, `pinned_bot_hero_card_paints_the_centered_tile_and_reopens_the_chat`, `sidebar_right_click_opens_bot_menu_outside_the_bot_and_edits_its_look`, `room_editor_sidebar_and_delete_flow_render_and_persist` and `bots_column_is_bots_only_without_the_projects_section` (1 each), `bots::tests::room` **6 passed**. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 passed, 3 skipped** (macOS-only scripts). |
+| Real app on Windows | Sidebar, chat, composer, room, profile and every tab of the editor seen in the dark theme at 1x and 2x; sidebar, chat, composer and the editor's Cast tab also in the light theme. Native notifications and the phone were not looked at. |
+| CPU over 8 s with five Bots on screen, `native-dev`, busy machine | Window active: 12.3 % of a core before, 14.5 % now. Window in the background: 11.9 % before, 1.2 % now. Private memory: 175 MB before, 122 MB now. One run each, so read them as an order of magnitude. |
+
+## Aviso proactivo de actualizaciones disponibles (2026-12-31)
+
+Rama `nc/native-4323881268939982-1798727859491` sobre `dev` (`2e475be`).
+Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3. No se tocó la app abierta
+del usuario (`%APPDATA%\ai.esagra.nativecode`, 0.9.3) ni `main`; no hubo
+release ni merge.
+
+### Cambios verificados
+
+- `notifications/updater.rs`: `Updater` persiste la versión descartada
+  (`native-code.dismissedUpdate`), guarda el error de instalación para la
+  tarjeta, limpia el descarte al instalar o cuando un check manual confirma una
+  versión nueva (un check fallido o al día conserva el descarte) y expone el
+  view-model `notice()`. Re-check al recuperar foco solo si la fase es
+  `Idle`/`Current` y pasaron ≥30 min desde el último check; el poll sigue cada
+  4 h y los fallos en segundo plano no emiten error visible.
+- `notifications/app_update.rs`: `AvailableUpdateNotice` renderiza la tarjeta
+  en la pila superior derecha compartida (mismo `Updater` que Ajustes y el pie
+  de barra lateral): notas del feed convertidas a viñetas limpias (máx. 12,
+  160 caracteres por viñeta, 3 visibles y «What's new» para expandir), botones
+  con anillo de foco y `tab_index`, progreso de descarga/instalación, error
+  inline con «Try again» y «Later»/X para descartar sin robar foco. Sin
+  animación añadida (compatible con reduce-motion).
+- `shell/notifications.rs`: la tarjeta se inserta en la pila solo cuando
+  `notice()` devuelve algo; los errores de instalación ya no duplican la
+  tarjeta genérica de error. `shell.rs` llama al re-check de foco al activarse
+  la ventana.
+- Builds sin instalación nativa (`Phase::Disabled`/`Idle`), versión al día
+  (`Current`) o descartada para esa versión: no se muestra nada; Ajustes sigue
+  ofreciendo la actualización y un check manual la vuelve a mostrar.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `HistoryRevision::matches` sin uso en `native-code-core`). |
+| `cargo test ... -p native-code-core --profile native-dev app_update -- --test-threads=1` | **OK — 11 passed, 0 failed** (feed firmado, versiones, artefactos, instalación/rollback). |
+| `cargo test ... --bin native-code --profile native-dev notifications:: -- --test-threads=1` | **OK — 23 passed, 0 failed**: incluye `notice_tracks_available_progress_dismissal_and_errors`, `stale_focus_check_waits_for_the_interval_and_skips_busy_phases`, `dismissed_version_loads_independently_of_the_feed_config`, `dismissed_versions_parse_from_json_or_plain_text`, `release_note_bullets_are_plain_and_limited` y el test visual `available_update_card_offers_update_now_progress_and_later` (tarjeta en pila 360 px a 12 px del borde, notas, expandir, progreso 42 %, click en **Update now** contra endpoint loopback rechazado → error inline y «Try again» visible, **Later** persiste la versión y oculta la tarjeta con `Action::Install` aún en Ajustes, nueva versión 9.9.10 reaparece). |
+| `npm run check:fast` | **OK** — higiene, versión y 32 tests de scripts (29 pass, 3 omitidos de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 259 includes, 515 enlaces, 963 archivos sin secretos). |
+| Linux x64 / macOS | **No compilado ni probado** en este hilo. El código nuevo es Rust/GPUI sin APIs de SO nuevas (solo `std::time::Instant`, `std::path` y el store existente). La integración de teclado/foco usa primitivas compartidas y el mismo layout de notificaciones multiplataforma. |
+| App real / capturas | **No ejecutada**: no se lanzó otra instancia para no interferir con la app abierta del usuario; la superficie se cubrió con el test visual GPUI de bounds/click. |
+
+## Conversación premium: burbuja con adjunto, tarjetas de background jobs y reentrancia GPUI (2026-12-31)
+
+Rama `nc/native-6486498129406169-1798722094971` sobre `dev` (`4bf2665`).
+Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3. La app abierta del usuario
+y `main` no se tocaron.
+
+### Causas encontradas
+
+1. **Burbuja de usuario con imagen.** En el chat layout, una prompt de una sola
+   fila no recibía ancho medido (`split_prompt_width` devolvía `None`) y el
+   contenedor de fotos (`flex_col().items_end()`) se dimensionaba por su
+   max-content. Con la captura adjunta la burbuja medía **3158 px** en una línea
+   y, al estar alineada a la derecha, desbordaba 2265 px por la izquierda
+   (`left=-2265` a 1000 px de ventana; el test de regresión lo reprodujo antes
+   del arreglo). Las filas de una sola prompt con adjuntos reciben ahora un
+   ancho definido con tope de 36rem y el wrapper/burbuja llevan `w_full` /
+   `max_w_full`, de modo que el texto envuelve dentro de la columna.
+2. **Background jobs largos en texto plano.** `Transcript::append` parte el JSON
+   de una interjección en filas de `ROW_BYTES`; `phases::job(&Row)` decodificaba
+   solo la primera fila, fallaba el parseo y `Body::Interjection` caía al
+   `note_card` gris con «Show more». El nuevo `phases::job_at(rows, at)` une
+   todas las filas del mensaje antes de decodificar; lo usan fases, panel de
+   actividad, caché de turnos, origen del job y el popover Workers. Cubierto con
+   un job de comando largo (> 2 KB) partido en varias filas.
+3. **`RefCell already borrowed` repetido en el log.** El aviso venía de
+   `gpui_util::log_error_with_caller` (target vacío) cuando `on_input` de
+   `gpui-pre` llamaba a `handle.update` con el `App` ya prestado: un diálogo
+   nativo modal (selector de archivos, etc.) bombea mensajes de la ventana
+   durante el `update` y los eventos se perdían. `on_input` encola esos eventos
+   y los entrega en orden al liberar el `RefCell`; test en `gpui_fork_tests`.
+
+### Cambios de UI/UX
+
+- `note_card` usa la misma superficie elevada y lenguaje de estado que las
+  tarjetas de job (tile de icono, chip de tono para avisos/bloqueos, cuerpo
+  plegable con fade de altura y «Show more» con foco visible).
+- El botón «Show more» de la prompt de usuario tiene foco de teclado y anillo
+  inset; las fotos adjuntas elevan borde/sombra al hover; los tiles de imagen
+  se abren con Enter/Espacio y muestran anillo de foco; los chips de archivo usan
+  el tinte de la tinta de la burbuja.
+- Se conserva el sistema de diseño y el modo de movimiento reducido.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente de `native-code-core`: `HistoryRevision::matches` sin uso). |
+| `cargo test ... transcript::follow_tests::a_user_message_with_a_photo_wraps_inside_a_narrow_chat` | **OK — 1 passed** (regresión: nada de desbordamiento a 1000/600/420 px, tope 576 px, texto envuelto). |
+| `cargo test ... expanded_user_chunks_paint_one_aligned_bubble` | **OK — 1 passed**. |
+| `cargo test ... transcript::activity_tests::` | **OK — 16 passed**: tarjetas de job (incluido el reporte largo partido en filas), notas plegables, conectores y asientos. |
+| `cargo test ... a_long_job_report_split_across_rows_keeps_its_result_card` | **OK — 1 passed** (hilo y chat de Bot). |
+| `cargo test ... workers_include_a_long_job_report_split_across_rows` | **OK — 1 passed** junto a `workers_snapshot_lists_active_tasks_and_recent_job_notices`. |
+| `cargo test ... input_sent_while_the_app_updates_is_delivered_afterwards` | **OK — 1 passed**; `a_window_notice_sent_while_the_app_updates_is_applied_afterwards` **OK**. |
+| `cargo test ... transcript::` (suite del módulo) | **238 passed, 1 failed**: el fallo es el preexistente ya documentado en `dev`, `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`; falla igual antes de este cambio y no guarda relación con él. |
+| `npm run check:fast` | **OK** — 29 pass, 3 skipped (macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+| `node scripts/gpui-fork/sync.mjs verify` | **OK** — upstream 0.3.9 + 5 parches reproducen `vendor/`. |
+| App real `--dev-data --jobs-fixture` con tour `NATIVE_CODE_JOBS_TOUR` (860 px, dark) | **OK** — captura revisada de `Jobs · Results` y `Jobs · Running`: tarjetas premium de background jobs/threads con estado, detalle y superficie; sin abrir la app del usuario. |
+
+No se probó Linux ni macOS en este hilo; el cambio de GPUI es común (solo usa
+`AsyncApp::update_window` y el ejecutor foreground), pero no se compiló allí.
+Las pruebas de UI se ejecutaron con la app en `--dev-data` aislada; no se
+reinició la app abierta del usuario.
+
 ## Hotfix 0.9.3 — Bot delegation startup, hidden steers and Bot dictation (2026-12-31)
 
 Branch `nc/native-3884839813711949-1798675902892` on `dev` (`8a32a70`). The
@@ -6641,3 +6779,36 @@ No se probó la app abierta con micrófono real ni la emisión de permisos de
 macOS; el atajo `Ctrl+Alt+V`/`⌘⌥V` y el rebinding se cubren por los tests de
 Keybindings y de la página Voice. Queda pendiente validar en cada escritorio
 real (Windows/macOS/Linux) el permiso de micrófono y la captura con hardware.
+
+## Email integrado: carga, avatares, papelera y envío con confirmación (2026-12-31)
+
+Rama `nc/native-928923669228218-1798723545492` desde `dev`/base `4bf2665`
+(v0.9.3). Windows 10.0.26300 x64, Rust 1.100.1. Diagnóstico sobre el código y
+tests con servidores IMAP/SMTP mock locales (`mock.rs`); **no se tocó la base
+`%APPDATA%\ai.esagra.nativecode\email\email.db` ni se abrió la app del usuario**.
+El rediseño toma como referencia la tarjeta de aprobación de envío y el flujo
+de lectura de OpenBot adaptados al sistema visual de Native Code.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `dead_code` en `store/shared.rs:127` y aviso de `imap-proto`). |
+| `cargo test -p native-code-core --lib --profile native-dev email:: -- --test-threads=1` | **OK — 88 passed, 0 failed**: sync poda UIDs desaparecidos, `fetch_body` elimina fila obsoleta con `NO_SUCH_MESSAGE_ERROR`, papelera/restaurar/borrado definitivo, archivo sobre `\All` con cache de atributo, `UID MOVE`/`UID COPY` validados (rechazan CR/LF), UTF-7 de carpetas, fallback de avatar con claves de caché separadas para favicon, solo https y validación de dominio del favicon, y badges de no leídos deduplicados por cuenta. Una pasada previa falló en `live::tests::connection_failure_backs_off_and_recovers_without_manual_action` por timeout de 3 s bajo carga; pasó aislada y en la repetición completa. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev email:: -- --test-threads=1` | **OK — 7 passed**: lista virtualizada, banner de imágenes remotas, confirmación inline de envío, confirmación de borrado definitivo y error de cuerpo con Retry. |
+| `cargo test -p native-code-gpui --bin native-code --profile native-dev shell::email_live -- --test-threads=1` | **OK — 3 passed**: badge de no leídos en la navegación y geometría de paneles/compose. |
+| `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+
+### Límites
+
+- Sin credenciales reales ni servidor IMAP de usuario: todo lo verificado usa
+  mocks locales (IMAP con IDLE/MOVE/UID SEARCH, SMTP de prueba). No se probó
+  contra un proveedor real (Gmail, Outlook) en este entorno.
+- No se capturaron capturas de la app en vivo: el directorio de datos aislado
+  no tiene cuentas configuradas y no se abrió la app del usuario. La UI se
+  verificó con tests de interacción GPUI (`debug_bounds` sobre nodos reales).
+- Solo se comprobó Windows x64; no se ejecutó el target Linux/macOS en este
+  hilo (el cambio no introduce APIs de SO: solo Rust estándar, SQLite, IMAP/SMTP
+  y GPUI).

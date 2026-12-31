@@ -365,23 +365,12 @@ impl Conversation {
             });
         }
         let transcript = self.transcript.read(cx);
+        let rows = transcript.source_rows();
         let mut recent = Vec::new();
-        for (at, row) in transcript.source_rows().iter().enumerate() {
-            if row.role != "interjection" || !row.first {
-                continue;
-            }
-            let Ok(note) =
-                serde_json::from_str::<native_code_core::transcript::Interjection>(&row.text)
-            else {
+        for (at, row) in rows.iter().enumerate() {
+            let Some(card) = crate::transcript::phases::job_at(rows, at) else {
                 continue;
             };
-            if note.is_hidden_marker() {
-                continue;
-            }
-            let card = note.card();
-            if !matches!(card.kind, NoticeKind::Job | NoticeKind::Process) {
-                continue;
-            }
             let state = State::from_notice(card.status);
             if state == State::Idle {
                 continue;
@@ -613,6 +602,53 @@ mod tests {
                     "completed notices have no duration in core"
                 );
                 assert!(workers[3].source.is_some());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn workers_include_a_long_job_report_split_across_rows(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/tmp").unwrap();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view.summary.has_messages = true;
+                    let note = native_code_core::transcript::Interjection {
+                        text: format!(
+                            "<system-notice>\nBackground job cargo-test (cargo test -- {} ) has completed.\nResume your work using the result below.\nFinished `dev` profile in 1.24s\n\nexit=0\n</system-notice>",
+                            "filter ".repeat(400)
+                        ),
+                        custom_type: "async-result".into(),
+                        severity: None,
+                    };
+                    let mut transcript = native_code_core::transcript::Transcript::default();
+                    transcript.begin("user");
+                    transcript.append("Run checks");
+                    transcript.begin("interjection");
+                    transcript.append(&serde_json::to_string(&note).unwrap());
+                    assert!(transcript.rows.len() > 2, "fixture splits the report");
+                    view.transcript.update(cx, |view, cx| {
+                        view.patch(0, transcript.rows, cx);
+                    });
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, cx| {
+                let workers = view.workers(cx);
+                assert_eq!(workers.len(), 1);
+                assert_eq!(workers[0].title, "Cargo test");
+                assert_eq!(workers[0].state, State::Completed);
+                assert_eq!(workers[0].source, Some(1));
             })
             .unwrap();
     }

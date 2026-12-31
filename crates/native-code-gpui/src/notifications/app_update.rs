@@ -1,11 +1,16 @@
 //! Installed-update card and bundled What's new content. The app updater itself
 //! is a separate backend concern; a successful installer records the marker.
 use crate::{
+    interaction_ui::{self, ButtonKind, Header},
     markdown::{self, MarkdownRow, Tone},
     markdown_model,
+    notifications::updater::{self, NoticePhase},
     theme::*,
 };
-use gpui::{Context, EventEmitter, FontWeight, Render, Role, Window, div, img, prelude::*, px};
+use gpui::{
+    App, Context, Entity, EventEmitter, FontWeight, Render, Role, Subscription, Window, div, img,
+    prelude::*, px,
+};
 use native_code_core::store::Store;
 use std::time::Instant;
 const MARKER: &str = "native-code.installedUpdate";
@@ -347,9 +352,352 @@ impl Render for WhatsNew {
     }
 }
 
+/// Proactive card shown when the shared updater has a newer release. It reads
+/// the same entity as Settings and the sidebar row, so progress/errors stay in
+/// sync everywhere. No focus is requested; the notification stack owns placement.
+pub(crate) struct AvailableUpdateNotice {
+    updater: Entity<updater::Updater>,
+    _observe: Subscription,
+    expanded: bool,
+}
+impl AvailableUpdateNotice {
+    pub(crate) fn new(updater: Entity<updater::Updater>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&updater, |_, _, cx| cx.notify());
+        Self {
+            updater,
+            _observe: observe,
+            expanded: false,
+        }
+    }
+    pub(crate) fn is_visible(&self, cx: &App) -> bool {
+        updater::notice(&self.updater, cx).is_some()
+    }
+}
+impl Render for AvailableUpdateNotice {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(notice) = updater::notice(&self.updater, cx) else {
+            return div().into_any_element();
+        };
+        let items = note_items(&notice.notes);
+        let available = matches!(notice.phase, NoticePhase::Available { .. });
+        let (overline, glyph) = match notice.phase {
+            NoticePhase::Available { .. } => ("UPDATE AVAILABLE", "arrow-down-circle"),
+            NoticePhase::Downloading { .. } => ("DOWNLOADING UPDATE", "arrow-down-circle"),
+            NoticePhase::Installing => ("INSTALLING UPDATE", "loader"),
+        };
+        let close = available.then(|| {
+            icon_button("dismiss-update-notice", "Dismiss update", "close")
+                .debug_selector(|| "dismiss-update-notice".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.expanded = false;
+                    let updater = this.updater.clone();
+                    updater.update(cx, |updater, cx| updater.dismiss(cx));
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        let mut card = super::surface::glass_frame()
+            .id("app-update-notice")
+            .debug_selector(|| "app-update-notice".into())
+            .role(Role::Status)
+            .aria_label(format!("Native Code {} is available", notice.version))
+            .w_full()
+            .occlude()
+            .border_color(content(0.12))
+            .bg(if is_light() {
+                floating_fill()
+            } else {
+                content(0.03)
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(interaction_ui::header(
+                        Header {
+                            overline: Some(overline.into()),
+                            title: format!("Native Code {}", notice.version).into(),
+                            subtitle: Some(format!("You’re on {}.", updater::version()).into()),
+                            glyph,
+                            glyph_tone: accent_color(),
+                            right: close,
+                        },
+                        true,
+                    )),
+            );
+        if !items.is_empty() {
+            let shown = if self.expanded {
+                items.len()
+            } else {
+                items.len().min(3)
+            };
+            let mut list = div().flex().flex_col().gap(px(5.));
+            for item in items.iter().take(shown) {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .mt(px(6.5))
+                                .size(px(4.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(accent_color().opacity(0.85)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .line_height(px(17.5))
+                                .text_color(content(0.72))
+                                .child(item.clone()),
+                        ),
+                );
+            }
+            let mut notes = div()
+                .id("update-release-notes")
+                .debug_selector(|| "app-update-notes".into())
+                .px(px(12.))
+                .pb(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(list);
+            if self.expanded {
+                notes = notes.max_h(px(160.)).overflow_y_scroll();
+            }
+            card = card.child(notes);
+            if items.len() > 3 {
+                let label = if self.expanded {
+                    "Show less"
+                } else {
+                    "What’s new"
+                };
+                card = card.child(
+                    div().px(px(12.)).pb(px(4.)).child(
+                        interaction_ui::button("update-whats-new", label, ButtonKind::Quiet, false)
+                            .h(px(24.))
+                            .px(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.expanded = !this.expanded;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+        }
+        if let NoticePhase::Available { error: Some(error) } = &notice.phase {
+            card = card.child(
+                div()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .flex()
+                    .items_start()
+                    .gap(px(7.))
+                    .child(
+                        icon("circle-alert", 14.)
+                            .flex_shrink_0()
+                            .text_color(status_fail()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .line_height(px(17.))
+                            .text_color(status_fail())
+                            .child(error.clone()),
+                    ),
+            );
+        }
+        let progress = match &notice.phase {
+            NoticePhase::Downloading { percent } => Some(("Downloading update…", *percent, true)),
+            NoticePhase::Installing => Some(("Installing update…", Some(100), false)),
+            NoticePhase::Available { .. } => None,
+        };
+        if let Some((label, percent, show_percent)) = progress {
+            let fraction = (percent.unwrap_or(0) as f32 / 100.).clamp(0., 1.);
+            let mut label_row = div().flex().items_center().justify_between().child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(content(0.78))
+                    .child(label),
+            );
+            if show_percent && let Some(percent) = percent {
+                label_row = label_row.child(
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(11.))
+                        .text_color(content(0.55))
+                        .child(format!("{percent}%")),
+                );
+            }
+            card = card.child(
+                div()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(label_row)
+                    .child(
+                        div()
+                            .id("update-progress-track")
+                            .debug_selector(|| "update-progress-track".into())
+                            .h(px(4.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(content(0.1))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(accent_color())
+                                    .w(gpui::relative(fraction)),
+                            ),
+                    ),
+            );
+        }
+        match &notice.phase {
+            NoticePhase::Available { error } => {
+                let label = if error.is_some() {
+                    "Try again"
+                } else {
+                    "Update now"
+                };
+                let install =
+                    interaction_ui::button("update-now", label, ButtonKind::Primary, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let updater = this.updater.clone();
+                            updater::install(&updater, cx);
+                        }));
+                let later =
+                    interaction_ui::button("update-later", "Later", ButtonKind::Secondary, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.expanded = false;
+                            let updater = this.updater.clone();
+                            updater.update(cx, |updater, cx| updater.dismiss(cx));
+                            cx.notify();
+                        }));
+                card = card.child(interaction_ui::footer(
+                    None,
+                    vec![later.into_any_element(), install.into_any_element()],
+                    12.,
+                ));
+            }
+            NoticePhase::Downloading { .. } => {
+                card = card.child(interaction_ui::footer(
+                    Some(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.48))
+                            .child("You can keep working while it downloads.")
+                            .into_any_element(),
+                    ),
+                    vec![],
+                    12.,
+                ));
+            }
+            NoticePhase::Installing => {
+                card = card.child(interaction_ui::footer(
+                    Some(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.48))
+                            .child("Native Code restarts to finish.")
+                            .into_any_element(),
+                    ),
+                    vec![],
+                    12.,
+                ));
+            }
+        }
+        card.into_any_element()
+    }
+}
+
+/// Turn release-note Markdown into short, plain bullets for the update card.
+fn note_items(notes: &str) -> Vec<String> {
+    const MAX_ITEMS: usize = 12;
+    const MAX_CHARS: usize = 160;
+    let mut items = Vec::new();
+    for line in notes.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let text = list_body(line).unwrap_or(line);
+        let cleaned = clean_note(text);
+        if cleaned.is_empty() {
+            continue;
+        }
+        items.push(truncate_note(&cleaned, MAX_CHARS));
+        if items.len() == MAX_ITEMS {
+            break;
+        }
+    }
+    items
+}
+fn list_body(line: &str) -> Option<&str> {
+    for marker in ["- ", "* ", "+ ", "• "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return Some(rest.trim());
+        }
+    }
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &line[digits..];
+        if let Some(rest) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some(rest.trim());
+        }
+    }
+    matches!(line, "-" | "*" | "+").then_some("")
+}
+fn clean_note(text: &str) -> String {
+    let mut out = text.replace("**", "").replace("__", "");
+    out = out.replace('`', "");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn truncate_note(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    let trimmed = out.trim_end().to_owned();
+    out = trimmed;
+    out.push('…');
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_note_bullets_are_plain_and_limited() {
+        let notes = "### Added\n\n- **Faster** `startup` with a much longer explanation that keeps going past the card width so it has to be shortened cleanly and still has more words after that to exceed the character budget for the preview row\n- Fixed sync\n  * Nested item\n1. Numbered item\n\nPlain closing line.";
+        let items = note_items(notes);
+        assert_eq!(items.len(), 5);
+        assert!(items[0].starts_with("Faster startup with"));
+        assert!(!items[0].contains(['*', '`']));
+        assert!(items[0].ends_with('…'));
+        assert_eq!(items[0].chars().count(), 160);
+        assert_eq!(items[1], "Fixed sync");
+        assert_eq!(items[2], "Nested item");
+        assert_eq!(items[3], "Numbered item");
+        assert_eq!(items[4], "Plain closing line.");
+        assert!(note_items("   \n### Fixed\n").is_empty());
+        let many = (0..20)
+            .map(|n| format!("- Item {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(note_items(&many).len(), 12);
+    }
     #[test]
     fn release_notes_parse_keep_a_changelog_sections() {
         let fixture = "# Changelog

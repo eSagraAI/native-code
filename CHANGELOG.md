@@ -5,6 +5,94 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Added
+
+- **Proactive update notice.** When the signed feed advertises a newer
+  release, Native Code shows an in-app update card in the notification stack
+  with release highlights, a collapsible notes list, a primary **Update now**
+  action with live download/install progress, clear errors with **Try again**,
+  and **Later** to silence that version. Dismissals persist per version and a
+  manual check in Settings that confirms a newer release resurfaces the card
+  (a failed or up-to-date check keeps it dismissed); the card shares the same
+  updater state as Settings and the sidebar row. Builds without a native
+  installation stay quiet, and window focus refreshes a stale check at most
+  every 30 minutes.
+- **In-app email send approval.** Pressing Send opens an approval sheet with
+  From, To, Cc, Bcc, Subject and a body preview; only "Send now" actually
+  sends (Back or Escape returns to the composer). It follows OpenBot's
+  send-approval card while agent tools still cannot send or permanently delete
+  mail.
+- **Message pagination, per-account image preference and quoted bodies.** The
+  list loads 100 rows per page with Load more and shows the total in the
+  header; Settings → Email adds an "Always show remote images" toggle per
+  account; reply and forward fetch the original body before quoting it.
+
+### Changed
+
+- **Bots are now Botijos.** The avatar system is a native Rust port of
+  [Botijo](https://github.com/zamarrowski/botijo) 0.4.0 (MIT, © Sergio
+  Zamarro), replacing Bloub and its 45 embedded textures. Every Bot is a shape
+  (18), a pair of eyes (6) and a finish (9: gloss, matte, pearl, glass, flat,
+  line, plush, crochet and fuzz) painted with its own colour, and moves on
+  springs, so any state flows into the next one.
+- **Avatars react to what the Bot is doing**: they think, work, talk while a
+  reply is being written, listen while you dictate, ask with a badge when they
+  need you, celebrate a finished turn and shake off a failed one. They look at
+  a nearby pointer and hop when hovered. Reduced motion keeps one still drawing
+  per state.
+- **New avatar editor** in the Bot menu and the Bot settings: a live preview to
+  play with, reactions to try, a shuffle button, and one group of options at a
+  time (cast, shape, eyes, finish, mood) above the colours.
+- Saved mascots migrate on their own: every id from earlier releases resolves
+  to a distinct Botijo, and expressions become moods. `mascot` also accepts
+  `botijo:<shape>/<eyes>/<finish>` with an optional `~<state>`, in the app
+  tools, room and template formats and on the phone.
+- **Conversation polish.** Plain note cards now share the elevated surface and
+  semantic state language of job cards (icon tile, tone chip, clamped body with
+  Show more); the prompt disclosure has a focus ring; attachment photos lift on
+  hover; image tiles open from the keyboard with a visible focus ring; and file
+  chips use the bubble's ink tint.
+
+### Fixed
+
+- **Integrated Email loads, refreshes and deletes reliably.** Every folder
+  sync now reconciles its cached rows against the server (`UID SEARCH ALL`),
+  dropping messages that were moved, expunged or deleted elsewhere; opening a
+  vanished message prunes its stale row and reports that it is no longer on
+  the server instead of failing as a bodyless message. Gmail's All Mail
+  (`\All`, localized names such as "Todos") is recognised as Archive, folder
+  names are decoded from IMAP's modified UTF-7 for display, and unread totals
+  and navigation badges count each message once across INBOX, labels and All
+  Mail instead of summing duplicated folder counters.
+- **Trash, restore and permanent delete.** Moving a message uses `UID MOVE`
+  when the server advertises it (COPY + `\Deleted` + EXPUNGE otherwise),
+  refreshes both source and target counters, and archiving on All Mail servers
+  removes the message from the current folder instead of copying it into All
+  Mail. Trash offers Restore and a confirmed permanent Delete; `#`/Delete
+  inside Trash asks for confirmation before deleting.
+- **Sender avatars show up.** Avatar photo lookup is no longer gated on the
+  remote-images switch, falls back from Gravatar to the domain favicon when no
+  photo exists (validating image bytes before caching), and the reading pane
+  resolves its sender even when it is not in the visible list.
+- **Reading errors keep the message usable.** A failed body download shows an
+  inline error with a Retry button; clicking the selected row retries instead
+  of doing nothing.
+- **User messages with image attachments wrap inside the chat.** A single-row
+  prompt in the chat layout now measures a definite bubble width (capped at
+  36rem), so a photo no longer lets the text grow past the column and clip off
+  the left edge of the window.
+- **Long background job reports keep their premium card.** Interjection rows
+  split across transcript chunks are rejoined before decoding, so jobs with a
+  long command or output no longer fall back to a plain notice; turn phases,
+  the activity panel and the Workers popover use the same split-aware reader.
+- **Re-entrant platform input is queued instead of dropped.** Input arriving
+  while the GPUI app is borrowed (for example a native modal dialog pumping
+  messages) is delivered in order once the update ends, instead of logging
+  `RefCell already borrowed` and losing the events.
+
+
 ## [0.9.3] - 2026-12-31
 
 ### Fixed

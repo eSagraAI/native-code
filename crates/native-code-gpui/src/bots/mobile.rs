@@ -209,8 +209,7 @@ impl Bots {
         }
         if let Some(mascot) = params["mascot"].as_str() {
             bot.mascot = native_code_core::project_appearance::resolve_mascot(mascot)
-                .ok_or("Unknown mascot")?
-                .into();
+                .ok_or("Unknown mascot")?;
         }
         if let Some(color) = params["color"].as_str() {
             bot.color = u32::from_str_radix(color.trim_start_matches('#'), 16)

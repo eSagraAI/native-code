@@ -33,6 +33,7 @@ pub(crate) struct Runner {
     busy: bool,
     name: &'static str,
     color: u32,
+    avatar: crate::bots::avatar::Handle,
     transcript: Entity<TranscriptView>,
     frame: Frame,
     /// The physics tick `frame` was stepped at.
@@ -53,8 +54,9 @@ impl Runner {
             anchor: Default::default(),
             started: Instant::now(),
             busy: false,
-            name: "invader",
+            name: "star",
             color: 0x459cf7,
+            avatar: Default::default(),
             transcript,
             frame: Default::default(),
             stepped: None,
@@ -130,8 +132,8 @@ impl Render for Runner {
         }
         let frame = self.frame.clone();
         let color: gpui::Hsla = gpui::rgb(self.color).into();
-        let name = self.name;
-        let bot_color = self.color;
+        let avatar = self.avatar.clone();
+        let subject = crate::bots::avatar::Subject::new(self.name, self.color, "working", false);
         // Conversation places the cached view; see `Runner::placement`.
         div().size_full().child(self.anchor.probe()).child(
             canvas(
@@ -145,17 +147,15 @@ impl Render for Runner {
                     let snap = |v: f32| (v * scale).round() / scale;
                     let left = snap(frame.x - side / 2.);
                     let top = snap(64. - frame.y - side);
-                    crate::bots::avatar::paint(
+                    avatar.paint(
                         gpui::Bounds::new(
                             bounds.origin + point(px(left), px(top)),
                             size(px(side), px(side)),
                         ),
+                        &subject,
+                        None,
                         window,
                         cx,
-                        name,
-                        bot_color,
-                        "working",
-                        false,
                     );
                     let sprite = |rows: &[String],
                                   x: f32,

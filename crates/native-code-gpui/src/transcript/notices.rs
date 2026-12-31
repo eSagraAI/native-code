@@ -108,6 +108,8 @@ pub(super) fn code_block(selector: String, failed: bool) -> Div {
 
 impl TranscriptView {
     /// A note written by someone: an advisor, a reminder, a plain message.
+    /// It shares the job card's elevated surface and state language, with a
+    /// quiet disclosure when the body runs longer than the preview.
     pub(super) fn note_card(
         &mut self,
         note: &Interjection,
@@ -125,80 +127,154 @@ impl TranscriptView {
             Some(weight) => format!("{}: {weight}", card.title),
             None => card.title.clone(),
         };
-        div()
-            .id(("note", start))
+        let glyph = match card.status {
+            NoticeStatus::Failed | NoticeStatus::Warning => "alert-circle",
+            NoticeStatus::Running => "loader",
+            NoticeStatus::Completed => "check",
+            NoticeStatus::Cancelled => "minus",
+            _ if card.kind == native_code_core::transcript::NoticeKind::Advisor => "ai-idea",
+            _ => "note",
+        };
+        let label = if open { "Show less" } else { "Show more" };
+        let surface =
+            super::job_card::surface((card.status == NoticeStatus::Failed).then(|| state.tone()));
+        surface
+            .id(("note-card", start))
             .debug_selector(move || format!("note-{start}"))
             .role(Role::Group)
             .aria_label(aria)
-            .my(px(4.))
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .pl(px(12.))
-            .border_l_2()
-            .border_color(if weight.is_some() {
-                state.indicator()
-            } else {
-                content(0.14)
-            })
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
+                    .items_start()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
                     .child(
                         div()
-                            .debug_selector(move || format!("note-title-{start}"))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(content(0.8))
-                            .child(card.title.clone()),
-                    )
-                    .when_some(weight, |d, weight| {
-                        d.child(div().text_color(state.tone()).child(weight))
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("note-body-{start}"))
-                    .min_w_0()
-                    .when(!open, |d| d.max_h(px(60.)).overflow_hidden())
-                    .text_size(px(13.5))
-                    .line_height(px(20.))
-                    .text_color(content(0.78))
-                    .child(card.detail.clone()),
-            )
-            .when(long, |d| {
-                let label = if open { "Show less" } else { "Show more" };
-                d.child(
-                    div().flex().child(
-                        div()
-                            .id(("note-expand", start))
-                            .debug_selector(move || format!("note-expand-{start}"))
-                            .role(Role::Button)
-                            .aria_expanded(open)
-                            .aria_label(label)
-                            .focusable()
-                            .tab_stop(true)
-                            .focus_visible(|style| {
-                                style.shadow(vec![crate::primitives::focus_ring_shadow()])
+                            .flex_shrink_0()
+                            .size(px(26.))
+                            .mt(px(1.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(if weight.is_some() {
+                                state.tone().opacity(0.26)
+                            } else {
+                                content(0.1)
                             })
-                            .cursor_pointer()
-                            .px(px(6.))
-                            .ml(px(-6.))
-                            .rounded(px(6.))
-                            .text_size(px(12.5))
-                            .line_height(px(20.))
-                            .text_color(content(0.55))
-                            .hover(|style| style.bg(content(0.06)).text_color(content(0.9)))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(start, cx))),
+                            .bg(if weight.is_some() {
+                                state.tone().opacity(if is_light() { 0.06 } else { 0.1 })
+                            } else {
+                                content(0.055)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(glyph, 13.).text_color(if weight.is_some() {
+                                state.tone()
+                            } else {
+                                content(0.68)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .debug_selector(move || format!("note-title-{start}"))
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(content(0.92))
+                                            .child(card.title.clone()),
+                                    )
+                                    .when_some(weight, |d, weight| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .h(px(18.))
+                                                .px(px(7.))
+                                                .rounded_full()
+                                                .bg(state.tone().opacity(0.14))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(11.))
+                                                .line_height(px(16.))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(state.tone())
+                                                .child(weight),
+                                        )
+                                    }),
+                            )
+                            .when(!card.detail.trim().is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("note-body-{start}"))
+                                        .min_w_0()
+                                        .when(!open, |d| d.max_h(px(58.)).overflow_hidden())
+                                        .text_size(px(13.))
+                                        .line_height(px(19.5))
+                                        .text_color(content(0.74))
+                                        .child(card.detail.clone()),
+                                )
+                            })
+                            .when(long, |d| {
+                                d.child(
+                                    div()
+                                        .id(("note-expand", start))
+                                        .debug_selector(move || format!("note-expand-{start}"))
+                                        .role(Role::Button)
+                                        .aria_expanded(open)
+                                        .aria_label(label)
+                                        .focusable()
+                                        .tab_stop(true)
+                                        .focus_visible(|style| {
+                                            style.shadow(vec![
+                                                crate::primitives::focus_ring_shadow(),
+                                            ])
+                                        })
+                                        .cursor_pointer()
+                                        .mt(px(1.))
+                                        .ml(px(-6.))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .text_size(px(12.))
+                                        .line_height(px(17.))
+                                        .text_color(content(0.58))
+                                        .hover(|style| {
+                                            style.bg(content(0.06)).text_color(content(0.92))
+                                        })
+                                        .child(
+                                            icon(
+                                                if open { "chevron-up" } else { "chevron-down" },
+                                                12.,
+                                            )
+                                            .text_color(content(0.52)),
+                                        )
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle(start, cx)
+                                        })),
+                                )
+                            }),
                     ),
-                )
-            })
+            )
             .into_any_element()
     }
 }

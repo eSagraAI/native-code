@@ -2139,3 +2139,138 @@ diff --git a/src/window/a11y.rs b/src/window/a11y.rs
      }
 
      // Node A is focused; node C (a child of the unfocused node B) claims the
+diff --git a/src/app/test_context.rs b/src/app/test_context.rs
+index b4d000d..1f920e2 100644
+--- a/src/app/test_context.rs
++++ b/src/app/test_context.rs
+@@ -3,7 +3,8 @@ use crate::{
+     BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DisplayId, DrawPhase,
+     Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global, InputEvent,
+     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+-    MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point, Render, Result, SharedString, Size,
++    MouseUpEvent, Pixels, Platform, PlatformInput, PlatformTextSystem, Point, Render, Result,
++    SharedString, Size,
+     SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TestPlatform,
+     TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
+     WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
+@@ -474,6 +475,18 @@ impl TestAppContext {
+         window.simulate_resize(size);
+     }
+
++    /// Dispatches input the way a platform does while the app is updating
++    /// (for example a modal dialog pumping window messages).
++    pub fn simulate_input_during_update(
++        &self,
++        window_handle: AnyWindowHandle,
++        event: PlatformInput,
++    ) {
++        let mut window = self.test_window(window_handle);
++        let _app = self.app.borrow_mut();
++        window.simulate_input(event);
++    }
++
+     /// Simulates a change in whether the platform is presenting the window.
+     pub fn simulate_window_visibility_change(
+         &self,
+diff --git a/src/window.rs b/src/window.rs
+index d27d945..e61f86f 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -50,6 +50,7 @@ use std::{
+     borrow::Cow,
+     cell::{Cell, RefCell},
+     cmp,
++    collections::VecDeque,
+     fmt::{Debug, Display},
+     hash::{Hash, Hasher},
+     marker::PhantomData,
+@@ -2061,14 +2062,59 @@ impl Window {
+         }));
+         platform_window.on_input({
+             let mut cx = cx.to_async();
++            // Win32 can dispatch input while an update is still on the stack
++            // (a modal dialog pumping messages, a nested window procedure).
++            // The app is a RefCell then, so a direct update would fail with
++            // "RefCell already borrowed" and drop the event. Queue those
++            // events and deliver them, in order, once the app is free again.
++            let pending: Rc<RefCell<VecDeque<PlatformInput>>> = Rc::default();
++            let draining = Rc::new(Cell::new(false));
+             Box::new(move |event| {
+-                handle
+-                    .update(&mut cx, |_, window, cx| {
++                let mut event = Some(event);
++                if pending.borrow().is_empty() {
++                    let result = handle.update(&mut cx, |_, window, cx| {
++                        let event = event.take().expect("input event was consumed once");
+                         let event = event.unzoomed(window.content_zoom);
+                         window.dispatch_event(event, cx)
+-                    })
+-                    .log_err()
+-                    .unwrap_or(DispatchEventResult::default())
++                    });
++                    if let Ok(result) = result {
++                        return result;
++                    }
++                    if let Some(event) = event.take() {
++                        pending.borrow_mut().push_back(event);
++                    }
++                } else {
++                    pending
++                        .borrow_mut()
++                        .push_back(event.take().expect("input event was consumed once"));
++                }
++                if !draining.replace(true) {
++                    let mut drain_cx = cx.clone();
++                    let queued = pending.clone();
++                    let draining = draining.clone();
++                    cx.foreground_executor()
++                        .spawn(async move {
++                            loop {
++                                let next = queued.borrow_mut().pop_front();
++                                let Some(event) = next else {
++                                    draining.set(false);
++                                    break;
++                                };
++                                let delivered = handle.update(&mut drain_cx, |_, window, cx| {
++                                    let event = event.unzoomed(window.content_zoom);
++                                    window.dispatch_event(event, cx)
++                                });
++                                if delivered.is_err() {
++                                    // The window or app is gone; no later event can land.
++                                    queued.borrow_mut().clear();
++                                    draining.set(false);
++                                    break;
++                                }
++                            }
++                        })
++                        .detach();
++                }
++                DispatchEventResult::default()
+             })
+         });
+         platform_window.on_hit_test_window_control({
+diff --git a/src/window.rs b/src/window.rs
+index e61f86f..ef8df8a 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -2104,10 +2104,18 @@ impl Window {
+                                     let event = event.unzoomed(window.content_zoom);
+                                     window.dispatch_event(event, cx)
+                                 });
+-                                if delivered.is_err() {
+-                                    // The window or app is gone; no later event can land.
++                                if let Err(error) = delivered {
++                                    // Foreground tasks run on the UI thread between
++                                    // updates and update_window takes the app borrow
++                                    // with try_borrow_mut, so this only happens when
++                                    // the window is gone or the app is quitting: no
++                                    // later frame can deliver the batch.
++                                    let dropped = 1 + queued.borrow().len();
+                                     queued.borrow_mut().clear();
+                                     draining.set(false);
++                                    log::warn!(
++                                        "dropping {dropped} queued input event(s): {error:#}"
++                                    );
+                                     break;
+                                 }
+                             }

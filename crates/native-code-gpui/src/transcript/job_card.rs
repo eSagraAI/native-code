@@ -381,7 +381,7 @@ pub(crate) fn sweep(id: SharedString, tone: Hsla, reduced: bool) -> Div {
 impl TranscriptView {
     /// The call in this chat that launched the job reported at `at`.
     pub(super) fn job_origin(&self, at: usize) -> Option<JobOrigin> {
-        let name = super::phases::job(&self.source[at])?.subject?;
+        let name = super::phases::job_at(&self.source, at)?.subject?;
         let (from, launch) = self.facts[..at.min(self.facts.len())]
             .iter()
             .enumerate()
@@ -786,7 +786,7 @@ impl TranscriptView {
     }
 }
 
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
