@@ -188,7 +188,7 @@ fn avatar_urls(address: &str, url: &str) -> Vec<String> {
 }
 
 fn fetch_avatar_url(cache_dir: &Path, address: &str, url: &str) -> Result<PathBuf, String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
+    if !url.starts_with("https://") {
         return Err("Unsupported avatar URL".into());
     }
     std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
@@ -302,6 +302,14 @@ mod tests {
             AvatarKind::Photo(path) => assert_eq!(path, cached),
             AvatarKind::Generated { .. } => panic!("expected cached photo"),
         }
+    }
+
+    #[test]
+    fn fetch_rejects_plain_http_avatars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = fetch_avatar_url(dir.path(), "alice@example.com", "http://example.com/a.png")
+            .expect_err("plain http is rejected before any request");
+        assert_eq!(error, "Unsupported avatar URL");
     }
 
     #[test]
