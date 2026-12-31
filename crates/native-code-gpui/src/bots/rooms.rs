@@ -1,7 +1,7 @@
 //! Bot rooms: shared conversations with several Bots and the user. Rooms live
 //! in the sidebar next to the Bots, keep a hidden transcript session, route
 //! messages to the mentioned Bots or the leader, and attribute every reply to
-//! its Bot with a avatar, name and colour.
+//! its Bot with an avatar, name and colour.
 use super::*;
 use native_code_core::{
     bot::{

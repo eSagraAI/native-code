@@ -187,13 +187,7 @@ fn still(
         None => {}
     }
     if stage.stills.len() >= SHELF {
-        let old = std::mem::take(&mut stage.stills);
-        RETIRED.with_borrow_mut(|retired| {
-            retired.extend(old.into_values().filter_map(|still| match still {
-                Still::Ready(picture) => picture,
-                Still::Pending(_) => None,
-            }));
-        });
+        shelve(stage);
     }
     let look = *look;
     // Tests have no frame loop to wait for a pending still: rasterise it in
