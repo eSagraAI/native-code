@@ -1,7 +1,7 @@
 {
   "name": "native-code",
   "private": true,
-  "version": "0.9.2",
+  "version": "0.9.3",
   "type": "module",
   "description": "Native Code — ADE nativo en Rust + GPUI",
   "scripts": {
