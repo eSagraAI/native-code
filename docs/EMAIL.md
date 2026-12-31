@@ -205,9 +205,13 @@ envían correo sin confirmación explícita del usuario**.
   `\Deleted` + EXPUNGE definitivo y borra la fila local. En cualquier otra
   vista `#`/Delete mueve a Papelera y Restore devuelve el mensaje a Recibidos.
 - **No leídos deduplicados**: el contador de la cuenta y el badge de navegación
-  cuentan mensajes distintos (por `Message-ID`), excluyendo Papelera, Spam y
-  Borradores; así Gmail no multiplica el total por aparecer el mismo correo en
-  INBOX, etiquetas y Todos. Los badges de cada carpeta siguen siendo por carpeta.
+  cuentan mensajes distintos (por `Message-ID`, prefijado con la cuenta), excluyendo
+  Papelera, Spam y Borradores; así Gmail no multiplica el total por aparecer el
+  mismo correo en INBOX, etiquetas y Todos. Los badges de cada carpeta siguen
+  siendo por carpeta. *Límite conocido*: con proveedores que muestran el mismo
+  correo en varias carpetas, los mensajes sin cabecera `Message-ID` se cuentan
+  una vez por fila local porque no hay identificador canónico guardado (Gmail
+  suele enviar `Message-ID`; el caso es raro).
 - Reglas gestionables desde la propia sección (panel Reglas) y desde
   Settings → Email: match por remitente, asunto y carpeta (case-insensitive;
   los campos vacíos coinciden con todo) → acciones marcar leído, destacar,
