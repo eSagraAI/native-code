@@ -102,7 +102,7 @@ impl Updater {
             Ok(config) => (Some(config), None),
             Err(error) => (None, Some(error)),
         };
-        let dismissed = config.as_ref().and_then(|_| load_dismissed(&store));
+        let dismissed = load_dismissed(&store);
         let mut this = Self {
             phase: if config.is_some() {
                 Phase::Idle
@@ -931,6 +931,17 @@ mod tests {
 #[cfg(test)]
 mod dismiss_tests {
     use super::*;
+    #[test]
+    fn dismissed_version_loads_independently_of_the_feed_config() {
+        let store: Database = Arc::new(Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        locked(&store)
+            .unwrap()
+            .save_setting(DISMISSED_KEY, r#"{"version":"0.4.0"}"#)
+            .unwrap();
+        assert_eq!(load_dismissed(&store).as_deref(), Some("0.4.0"));
+    }
     #[test]
     fn dismissed_versions_parse_from_json_or_plain_text() {
         assert_eq!(
