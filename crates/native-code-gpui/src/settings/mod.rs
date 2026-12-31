@@ -171,6 +171,8 @@ pub(crate) enum SettingsEvent {
     ProactivityAction(crate::bots::ProactivityAction),
     /// Open the chat or source behind one follow-up.
     ProactivityOpen(String),
+    /// Open the voluntary feedback dialog from Settings.
+    SendFeedback,
     BotSidebar(String, bool, bool),
     BotArchive(String, bool),
     /// Portable Bot/team templates: save one Bot or the whole roster, or open
@@ -349,6 +351,8 @@ pub(crate) struct SettingsView {
     disclosures: HashMap<&'static str, bool>,
     diagnostics_copied: bool,
     diagnostics_feedback: Option<String>,
+    /// The install id shown on Privacy & feedback, read once per visit.
+    privacy_install_id: Option<Result<String, String>>,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
     desktops: pages::DesktopsState,
@@ -526,6 +530,7 @@ impl SettingsView {
             disclosures: HashMap::new(),
             diagnostics_copied: false,
             diagnostics_feedback: None,
+            privacy_install_id: None,
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
             desktops: pages::DesktopsState::default(),
@@ -680,6 +685,7 @@ impl SettingsView {
             self.recording = None;
             self.diagnostics_copied = false;
             self.diagnostics_feedback = None;
+            self.privacy_install_id = None;
             self.proactivity.reset_transient();
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();

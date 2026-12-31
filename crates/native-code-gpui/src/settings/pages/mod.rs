@@ -16,6 +16,7 @@ mod instructions;
 mod keybindings;
 mod mcp;
 mod mobile;
+mod privacy;
 mod proactivity;
 mod providers;
 mod sandbox;
@@ -80,6 +81,7 @@ impl SettingsView {
             Section::Keybindings => self.keybindings_page(cx),
             Section::Vault => self.vault_page(window, cx),
             Section::Diagnostics => self.diagnostics_page(cx),
+            Section::Privacy => self.privacy_page(cx),
             Section::Backup => self.backup_page(window, cx),
             Section::Chat => self.chat_page(cx),
             Section::Voice => self.voice_page(cx),

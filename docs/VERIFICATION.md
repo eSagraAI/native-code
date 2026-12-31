@@ -6798,6 +6798,7 @@ de lectura de OpenBot adaptados al sistema visual de Native Code.
 | `cargo test -p native-code-core --lib --profile native-dev email:: -- --test-threads=1` | **OK — 88 passed, 0 failed**: sync poda UIDs desaparecidos, `fetch_body` elimina fila obsoleta con `NO_SUCH_MESSAGE_ERROR`, papelera/restaurar/borrado definitivo, archivo sobre `\All` con cache de atributo, `UID MOVE`/`UID COPY` validados (rechazan CR/LF), UTF-7 de carpetas, fallback de avatar con claves de caché separadas para favicon, solo https y validación de dominio del favicon, y badges de no leídos deduplicados por cuenta. Una pasada previa falló en `live::tests::connection_failure_backs_off_and_recovers_without_manual_action` por timeout de 3 s bajo carga; pasó aislada y en la repetición completa. |
 | `cargo test -p native-code-gpui --bin native-code --profile native-dev email:: -- --test-threads=1` | **OK — 7 passed**: lista virtualizada, banner de imágenes remotas, confirmación inline de envío, confirmación de borrado definitivo y error de cuerpo con Retry. |
 | `cargo test -p native-code-gpui --bin native-code --profile native-dev shell::email_live -- --test-threads=1` | **OK — 3 passed**: badge de no leídos en la navegación y geometría de paneles/compose. |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev app_log:: -- --test-threads=1` (tras el fix del hook de pánico) | **OK — 8 passed**: incluye `crash_marker_log_tail_includes_the_synchronously_written_panic_entry` (flush de la cola + entrada de pánico síncrona antes de leer la cola del log). |
 | `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS). |
 | `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
 
@@ -6812,6 +6813,39 @@ de lectura de OpenBot adaptados al sistema visual de Native Code.
 - Solo se comprobó Windows x64; no se ejecutó el target Linux/macOS en este
   hilo (el cambio no introduce APIs de SO: solo Rust estándar, SQLite, IMAP/SMTP
   y GPUI).
+
+## Feedback voluntario e informes de crash opt-in (2026-12-31)
+
+Rama `nc/native-7369160441463983-1798737346473` desde `dev`. Windows 10.0.26300
+x64, Rust 1.100.1. Verificado sobre código real y mocks HTTP locales
+(`TcpListener` en loopback); no se contactó `hooks.zeryn.pro` ni se abrió la app
+del usuario. Aplica los guardrails de privacidad: install id completo visible en
+el diálogo, backtrace y cola de log exactos y editables en el preview de crash,
+y la app solo envía `kind: "feedback" | "crash"` (sin crear issues).
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --manifest-path crates/native-code-core/Cargo.toml --locked --all-targets --profile native-dev` | **OK** (solo el aviso preexistente `dead_code` en `store/shared.rs:127`). |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK**. |
+| `cargo test --manifest-path crates/native-code-core/Cargo.toml --lib --profile native-dev feedback:: -- --test-threads=1` | **OK — 10 passed**: endpoint por defecto y override, install id UUID v4 creado/persistido/normalizado/reemplazado si corrupto, payload schema 1 exacto, validación 4000/200, redacción de secretos + home/usuario, truncación visible de backtrace/cola de log, marcador saneado y ≤16 KB, marcadores corruptos borrados, payload crash con `details.crash` editado, POST único con cabeceras mínimas sin cookies y error HTTP 400 sin reintentos. |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev -- --test-threads=1 report:: shell::feedback:: app_log:: settings::model::tests::privacy` | **OK — 18 passed**: diálogo de feedback con UUID completo visible, POST único + confirmación con id + mensaje limpiado, Cancel sin POST, límites de longitud bloquean Send, preview de crash editable enviado verbatim + marcador borrado, Don't send / Turn off voluntary reports sin POST y marcador borrado; hook de pánico no escribe marcador con opt-in OFF y lo sanea con ON; opt-in OFF limpia marcadores obsoletos sin popup; marcador corrupto ignorado y borrado; aviso de crash con opt-in ON (Don't send sin POST; Send report = un POST `kind:"crash"` y borra marcador); botón del rail abre el diálogo; sección Privacy & feedback buscable y `voluntary_reports` OFF por defecto. |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev settings::layout_tests::privacy -- --test-threads=1` | **OK — 1 passed**: filas, toggle OFF→ON→OFF sin envíos. |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev -- --test-threads=1 settings::layout_tests::diagnostics settings::layout_tests::pages_never_repeat` | **OK — 2 passed**: botón `Report a problem` visible en Diagnostics y ningún id repetido en ninguna sección (incluida Privacy). |
+| `npm run check:fast` | **OK** — 32 tests de scripts (29 pass, 3 skipped de macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (enlaces Markdown de `docs/PRIVACY.md` incluidos). |
+
+### Límites
+
+- Sin servidor real: los POST se verifican contra mocks HTTP locales; el
+  contrato con `hooks.zeryn.pro` (DevOps) es el schema 1 documentado en
+  `docs/PRIVACY.md`.
+- Solo se comprobó Windows x64; el código nuevo no usa APIs de SO específicas
+  (solo `std::env::consts`, `std::fs`, `std::net` y `ureq`).
+- No se probó visualmente la app en vivo (no se reinició la app del usuario);
+  la UI se verificó con tests GPUI de interacción sobre nodos reales.
 
 ## Usage: cobertura de precios, suscripciones locales y pulido del dashboard (2026-12-31)
 
@@ -6846,7 +6880,6 @@ mató ni reinició la app abierta.
 
 | Comprobación | Resultado observado |
 | --- | --- |
-| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
 | `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente `dead_code` en `store/shared.rs:127` y aviso de `imap-proto`). |
 | `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage_ledger` | **OK — 15 passed, 0 failed**. Incluye precios nuevos, rutas de proveedor, `-latest`/fechas/sufijos y alias. |
 | `cargo test -p native-code-core --lib --profile native-dev -- --test-threads=1 usage::` | **OK — 36 passed, 0 failed**. Incluye `usage::subscriptions::tests` (fixtures de Claude/Codex/OpenCode Go/Devin/Pi, precedencia de `OPENCODE_AUTH_CONTENT`, firma stat) y precedencia de clave OpenCode Go. |

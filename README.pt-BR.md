@@ -86,7 +86,7 @@ sessões: não vende tokens nem precisa de chaves próprias.
   `.ncbak` criptografada com restauração com rollback e logs com segredos
   redigidos antes de tocar o disco.
 - **Uso e custo local** — ledger por turno de tokens e custo estimado,
-  dashboard e cotas. Tudo local, sem telemetria.
+  dashboard e cotas. Tudo local, sem telemetria automática; feedback e relatos são opcionais e só você os envia.
 - **CLI headless** — `run`, `wait`, `status`, `stop`, `export` e
   `automations run` com JSON estável para scripts e outros agentes.
 
@@ -113,6 +113,7 @@ npm run check   # CI local completa: fmt, clippy, tests
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·
 [Limitações](docs/LIMITATIONS.md) ·
+[Privacidade](docs/PRIVACY.md) ·
 [Verificação](docs/VERIFICATION.md) ·
 [Contribuir](CONTRIBUTING.md) ·
 [Segurança](SECURITY.md) ·

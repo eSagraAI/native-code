@@ -979,12 +979,49 @@
   página abre la carpeta/último log, copia un resumen de diagnóstico redactado
   (versión, SO, estado y últimas 200 líneas) y la acción `app logs.path {}`
   expone `{path,file}` a Operator/MCP/CLI. Detalle en [`LOGS.md`](LOGS.md).
+- **Settings → Privacy & feedback** (`settings/pages/privacy.rs`): interruptor
+  **Voluntary reports** (persistido en `Preferences.voluntary_reports`,
+  **off** por defecto), el install id anónimo completo y el botón **Send
+  feedback…**. Ver la sección siguiente y [`PRIVACY.md`](PRIVACY.md).
 - **Settings → Providers (instalación gestionada):** el grupo **Agents** lista
   cada CLI con su origen y versión, el interruptor del model picker e
   **Install/Update/Retry** con progreso o error legible; el detalle del CLI y
   los agentes no instalados quedan en desplegables, y **Check for updates**
   fuerza la comprobación upstream. Toda la E/S (descarga, SHA-256, extracción,
   descubrimiento y check) ocurre en workers; el render solo consume el estado.
+
+## Feedback voluntario e informes de crash (opt-in)
+
+- **Cero telemetría automática.** La app no envía nada por su cuenta; solo un
+  clic explícito en **Send** / **Send report** hace un único `POST`.
+- **Core** (`crates/native-code-core/src/feedback.rs`): constante única
+  `ENDPOINT = https://hooks.zeryn.pro/nc-feedback/v1/feedback` (override por
+  `NATIVE_CODE_FEEDBACK_URL`), esquema 1 `{schema, kind, install_id,
+  app_version, os, arch, message, contact, occurred_at, details}` con
+  `kind: "feedback" | "crash"`, validación (4000/200 caracteres, 256 KB de
+  payload), `ensure_install_id(<datos>/install_id)` con UUID v4 aleatorio,
+  `send_to` con `ureq` (~10 s, sin cookies, `User-Agent: NativeCode/<versión>`,
+  sin reintentos ni redirecciones), redacción de secretos compartida
+  (`redact_secrets`, usada por `app_log::redact`) y saneado/almacenamiento del
+  marcador de crash (`build_crash_marker`, `write_crash_marker`,
+  `read_crash_marker`, `clear_crash_marker`).
+- **Marcador de crash** (`<datos>/crash/last-crash.json`): solo lo escribe el
+  hook de pánico de `app_log.rs` cuando `app_log::set_crash_reports(true)`
+  (el Shell lo sincroniza desde `Preferences.voluntary_reports` en
+  `apply_preferences`). Incluye versión, SO/arquitectura, hora UTC, mensaje,
+  ubicación, backtrace y cola del log, redactados y con el directorio del
+  usuario y su nombre eliminados; truncación visible; ≤ 16 KB serializado. Con
+  el opt-in OFF no se escribe nada y los marcadores obsoletos se borran.
+- **UI** (`crates/native-code-gpui/src/report.rs`, `shell/feedback.rs`): un
+  único diálogo `ReportDialog` sirve para feedback y para el aviso de crash del
+  siguiente arranque (`prompt_pending_crash`). Muestra el payload exacto
+  (install id completo, versión, SO/arq, timestamp), permite editar el mensaje,
+  el contacto y los campos de crash (mensaje, ubicación, backtrace y cola de
+  log completos y desplazables) y envía en segundo plano sin bloquear la UI.
+  Entradas: pie del rail/project rail, menú **Help → Send Feedback…**, paleta
+  de comandos y **Report a problem** en Diagnostics. Un marcador corrupto se
+  borra sin mostrar aviso.
+- **Privacidad**: [`PRIVACY.md`](PRIVACY.md).
 
 ## Onboarding, estados vacíos y foco
 
@@ -1593,6 +1630,9 @@ entidad `Bots`.
   streaming a 20 veces lo que costó el último, entre 650 ms y 5 s.
 - Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
   datos (p. ej. `native-code.db.gpui.sqlite3`).
+- Feedback/crash: `<datos>/install_id` (UUID v4 aleatorio) y
+  `<datos>/crash/last-crash.json` (marcador pendiente, solo con *Voluntary
+  reports* activado).
 - Directorio de **desarrollo**:
   - macOS: `~/Library/Application Support/Native Code Development/`
   - Linux: `$XDG_DATA_HOME/Native Code Development/` o `~/.local/share/Native Code Development/`

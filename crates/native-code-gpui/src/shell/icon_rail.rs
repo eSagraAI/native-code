@@ -586,6 +586,31 @@ impl Shell {
             .child(div().flex_1())
             .child(
                 div()
+                    .id("icon-rail-feedback")
+                    .debug_selector(|| "icon-rail-feedback".into())
+                    .role(Role::Button)
+                    .aria_label("Send feedback")
+                    .group("icon-rail-button")
+                    .cursor_pointer()
+                    .size(px(BUTTON))
+                    .flex_shrink_0()
+                    .rounded(px(11.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.08)))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| RailTooltip("Send feedback".to_owned())).into()
+                    })
+                    .child(
+                        icon("message-square", 20.)
+                            .text_color(content(0.55))
+                            .group_hover("icon-rail-button", |s| s.text_color(content(1.))),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.open_feedback_dialog(cx))),
+            )
+            .child(
+                div()
                     .id("icon-rail-settings")
                     .debug_selector(|| "icon-rail-settings".into())
                     .role(Role::Button)

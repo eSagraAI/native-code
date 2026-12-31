@@ -15,6 +15,7 @@ pub(crate) mod dock;
 mod email_live;
 mod environments;
 mod external_commands;
+mod feedback;
 mod file_panes;
 mod github_star;
 #[cfg(test)]
@@ -184,6 +185,7 @@ actions!(
         OpenMarketplace,
         OpenWebSettings,
         OpenProjects,
+        SendFeedback,
         CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
@@ -835,6 +837,14 @@ pub(crate) struct Shell {
     settings_stale: bool,
     /// Where the store lives, read once: it never moves while the app runs.
     settings_data_dir: std::cell::OnceCell<std::path::PathBuf>,
+    /// App data folder for the install id and the crash marker.
+    feedback_data_dir: std::path::PathBuf,
+    /// Test/staging override for the feedback endpoint.
+    pub(crate) feedback_url_override: Option<String>,
+    /// The open voluntary report dialog (feedback or crash prompt).
+    pub(crate) feedback_dialog: Option<(Entity<crate::report::ReportDialog>, Subscription)>,
+    /// Focus the report dialog's first field on its next paint.
+    feedback_focus_pending: bool,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
     /// The control focused before Settings opened, restored when it closes.
@@ -1183,7 +1193,9 @@ impl Shell {
             })
         })
         .detach();
-        let remote = Arc::new(native_code_core::remote::Connections::new(remote_dir));
+        let remote = Arc::new(native_code_core::remote::Connections::new(
+            remote_dir.clone(),
+        ));
         native_code_core::remote::set_default_connections(remote.clone());
         startup_step!("remote connections");
         let quit_remote = remote.clone();
@@ -1442,6 +1454,10 @@ impl Shell {
             settings: None,
             settings_stale: false,
             settings_data_dir: Default::default(),
+            feedback_data_dir: remote_dir.clone(),
+            feedback_url_override: None,
+            feedback_dialog: None,
+            feedback_focus_pending: false,
             settings_events: None,
             settings_overlay_watch: None,
             settings_restore: None,
@@ -1725,6 +1741,7 @@ impl Shell {
         this.update_chat_visibility(cx);
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
+        this.prompt_pending_crash(cx);
         log::info!(
             target: "native_code_gpui::app_log",
             "Startup: Shell constructed in {} ms ({})",
@@ -9864,6 +9881,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &SendFeedback, _, cx| this.open_feedback_dialog(cx)))
             .on_action(
                 cx.listener(|this, _: &OpenNeedsYou, window, cx| this.open_needs_you(window, cx)),
             )
@@ -10295,6 +10313,7 @@ impl Render for Shell {
             .children(self.search_modal(window, cx))
             .children(self.remote_project_modal(window, cx))
             .children(self.notice_modals(window, cx))
+            .children(self.feedback_modal(window, cx))
             .children(self.folder_picker_popover(window, cx))
             .children(self.onboarding_modal(window, cx))
             .children(crate::usage_dashboard::get(cx))
