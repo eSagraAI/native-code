@@ -194,6 +194,10 @@ pub(crate) struct Preferences {
     pub dock_offset: f32,
     /// A tray balloon when a turn finishes while the window is in the tray.
     pub tray_finish_notifications: bool,
+    /// Voluntary reports (feedback and, after a crash, an optional report).
+    /// Off by default: while off no crash marker is written and nothing is
+    /// ever sent without the user pressing Send.
+    pub voluntary_reports: bool,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -335,6 +339,7 @@ impl Default for Preferences {
             dock_bots: None,
             dock_offset: 0.5,
             tray_finish_notifications: true,
+            voluntary_reports: false,
             show_archived: false,
             keybindings: HashMap::new(),
         }

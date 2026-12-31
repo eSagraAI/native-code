@@ -979,12 +979,49 @@
   página abre la carpeta/último log, copia un resumen de diagnóstico redactado
   (versión, SO, estado y últimas 200 líneas) y la acción `app logs.path {}`
   expone `{path,file}` a Operator/MCP/CLI. Detalle en [`LOGS.md`](LOGS.md).
+- **Settings → Privacy & feedback** (`settings/pages/privacy.rs`): interruptor
+  **Voluntary reports** (persistido en `Preferences.voluntary_reports`,
+  **off** por defecto), el install id anónimo completo y el botón **Send
+  feedback…**. Ver la sección siguiente y [`PRIVACY.md`](PRIVACY.md).
 - **Settings → Providers (instalación gestionada):** el grupo **Agents** lista
   cada CLI con su origen y versión, el interruptor del model picker e
   **Install/Update/Retry** con progreso o error legible; el detalle del CLI y
   los agentes no instalados quedan en desplegables, y **Check for updates**
   fuerza la comprobación upstream. Toda la E/S (descarga, SHA-256, extracción,
   descubrimiento y check) ocurre en workers; el render solo consume el estado.
+
+## Feedback voluntario e informes de crash (opt-in)
+
+- **Cero telemetría automática.** La app no envía nada por su cuenta; solo un
+  clic explícito en **Send** / **Send report** hace un único `POST`.
+- **Core** (`crates/native-code-core/src/feedback.rs`): constante única
+  `ENDPOINT = https://hooks.zeryn.pro/nc-feedback/v1/feedback` (override por
+  `NATIVE_CODE_FEEDBACK_URL`), esquema 1 `{schema, kind, install_id,
+  app_version, os, arch, message, contact, occurred_at, details}` con
+  `kind: "feedback" | "crash"`, validación (4000/200 caracteres, 256 KB de
+  payload), `ensure_install_id(<datos>/install_id)` con UUID v4 aleatorio,
+  `send_to` con `ureq` (~10 s, sin cookies, `User-Agent: NativeCode/<versión>`,
+  sin reintentos ni redirecciones), redacción de secretos compartida
+  (`redact_secrets`, usada por `app_log::redact`) y saneado/almacenamiento del
+  marcador de crash (`build_crash_marker`, `write_crash_marker`,
+  `read_crash_marker`, `clear_crash_marker`).
+- **Marcador de crash** (`<datos>/crash/last-crash.json`): solo lo escribe el
+  hook de pánico de `app_log.rs` cuando `app_log::set_crash_reports(true)`
+  (el Shell lo sincroniza desde `Preferences.voluntary_reports` en
+  `apply_preferences`). Incluye versión, SO/arquitectura, hora UTC, mensaje,
+  ubicación, backtrace y cola del log, redactados y con el directorio del
+  usuario y su nombre eliminados; truncación visible; ≤ 16 KB serializado. Con
+  el opt-in OFF no se escribe nada y los marcadores obsoletos se borran.
+- **UI** (`crates/native-code-gpui/src/report.rs`, `shell/feedback.rs`): un
+  único diálogo `ReportDialog` sirve para feedback y para el aviso de crash del
+  siguiente arranque (`prompt_pending_crash`). Muestra el payload exacto
+  (install id completo, versión, SO/arq, timestamp), permite editar el mensaje,
+  el contacto y los campos de crash (mensaje, ubicación, backtrace y cola de
+  log completos y desplazables) y envía en segundo plano sin bloquear la UI.
+  Entradas: pie del rail/project rail, menú **Help → Send Feedback…**, paleta
+  de comandos y **Report a problem** en Diagnostics. Un marcador corrupto se
+  borra sin mostrar aviso.
+- **Privacidad**: [`PRIVACY.md`](PRIVACY.md).
 
 ## Onboarding, estados vacíos y foco
 
@@ -1079,11 +1116,20 @@
   (`UsageSummary`, `UsageRange`) salen de consultas SQL agrupadas e indexadas
   por día/modelo/agente/harness; no se recalcula el transcript en cada render.
 - **Precios (`usage_ledger/pricing.rs`):** tabla USD/MTok por modelo con
-  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Gemini),
-  tarifas estándar de contexto corto y `None` cuando el modelo o una categoría
-  usada no tiene precio conocido (nunca coste cero inventado). Se puede
+  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Google
+  Gemini 4, OpenDesign Router y Malibu), tarifas estándar de contexto corto y
+  `None` cuando el modelo o una categoría usada no tiene precio conocido (nunca
+  coste cero inventado). `price_for` resuelve rutas `proveedor/modelo`, ids
+  con punto, sufijos de snapshot (`-latest`, `YYYYMMDD`, `-MMDD` válido cuando
+  la base existe) y alias cortos de harness (`opus`, `codex`). Se puede
   sobrescribir con JSON validado en el ajuste `usage-pricing`
   (`Store::save_usage_pricing_override`).
+- **Suscripciones locales (`usage/subscriptions.rs`):** detecta planes/claves
+  de Claude Code, Codex CLI, OpenCode Go, Devin y Pi leyendo solo archivos
+  locales (`~/.claude*`, `CODEX_HOME`, `opencode.json`/`auth.json`, Devin y Pi
+  `auth.json`); nunca hace peticiones de red ni muestra tokens. El dashboard
+  pinta una tarjeta «Subscriptions» y se refresca al abrir/enfocar y cuando
+  cambia la firma stat de esos archivos o el contador `usage_epoch` del ledger.
 - **Presupuestos de gasto (`crates/native-code-core/src/usage_ledger/budget.rs`,
   `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,bots/budgets,settings/pages/usage}.rs`):**
   el ajuste nativo `usage-budgets` (JSON versionado `version: 1`) guarda un
@@ -1584,6 +1630,9 @@ entidad `Bots`.
   streaming a 20 veces lo que costó el último, entre 650 ms y 5 s.
 - Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
   datos (p. ej. `native-code.db.gpui.sqlite3`).
+- Feedback/crash: `<datos>/install_id` (UUID v4 aleatorio) y
+  `<datos>/crash/last-crash.json` (marcador pendiente, solo con *Voluntary
+  reports* activado).
 - Directorio de **desarrollo**:
   - macOS: `~/Library/Application Support/Native Code Development/`
   - Linux: `$XDG_DATA_HOME/Native Code Development/` o `~/.local/share/Native Code Development/`
@@ -1598,6 +1647,41 @@ entidad `Bots`.
   forma explícita `com.monocode.desktop/monocode.db`; solo en ese modo se leen
   las preferencias web originales. Native Code no lee ni modifica datos de
   Monocode automáticamente (corte limpio, ver ADR 0007).
+
+## Single instance per data directory
+
+- `crates/native-code-core/src/single_instance.rs` acquires an exclusive lock
+  before the app opens the store, applies backup restores, builds the Shell or
+  starts the external grant server. The key is the resolved data directory
+  (`native-code.db`'s parent), so the installed desktop data, the development
+  data and any `NATIVE_CODE_DATA_DIR` sandbox are independent: one instance
+  per data directory, not one per user session.
+- **Windows:** named mutex `Local\NativeCode.SingleInstance.<hash>`; a named
+  auto-reset event `Local\NativeCode.Focus.<hash>` carries focus requests.
+  **macOS/Linux:** `flock(LOCK_EX | LOCK_NB)` on
+  `<data_dir>/native-code.instance.lock` (pid is written for diagnostics only)
+  and a Unix socket in the system temp directory for focus requests. The
+  kernel drops both on process death, so a crashed run never leaves a lock
+  that blocks the next launch; stale lock/socket files are cleaned on acquire.
+- A second launch (`Acquired::Secondary`) signals the primary and exits with
+  code 0 before logging into the workspace, opening the database or writing
+  `external-access.json`. The primary listens on the focus channel and runs
+  `shell::focus_existing`, which restores a hidden/minimized window and
+  activates the app.
+- **Relaunch/update:** the updater (`app_update::schedule_relaunch`, NSIS
+  `/UPDATEPID`) and the GPUI/Settings restart scripts (`cx.restart()`) wait
+  for the old process to exit before starting the new one. The lock is
+  therefore released by normal process exit; no bypass flag is needed and a
+  relaunch cannot collide with its predecessor. There is no supported
+  "new window" launch that starts a second process: chat pop-ups and the dock
+  are windows of the same process.
+- **Grant hardening:** `external_bridge::write_grant` writes a unique temp
+  file next to the grant and renames it into place; `Server::start` refuses to
+  replace an existing grant whose loopback endpoint still accepts connections.
+  The `Drop` cleanup still removes the file only when the token is its own.
+- `--check-data` and CLI bridge subcommands (`run`, `app`, `mcp serve`, etc.)
+  never acquire the lock: they read the store read-only or talk to the
+  running app through its grant file.
 
 ## Rendimiento y concurrencia
 

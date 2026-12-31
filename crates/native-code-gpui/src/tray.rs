@@ -103,10 +103,10 @@ mod platform {
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         GDI_IMAGE_TYPE, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IMAGE_FLAGS,
         IsWindow, IsWindowVisible, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW,
-        RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow,
-        ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
-        WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-        WS_EX_TOOLWINDOW,
+        RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SetForegroundWindow,
+        ShowWindow, ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+        WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
     };
     use windows::core::PCWSTR;
 
@@ -188,7 +188,7 @@ mod platform {
     pub(crate) fn show(window: &mut Window) {
         if let Some(hwnd) = hwnd_of(window) {
             unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             let _ = take_foreground(hwnd);
             window.activate_window();

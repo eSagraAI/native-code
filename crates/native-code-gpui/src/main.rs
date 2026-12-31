@@ -96,6 +96,7 @@ mod questions;
 mod quick_composer;
 mod quick_open;
 mod reflow_motion;
+mod report;
 mod resource_pressure;
 mod response_actions;
 mod reveal;
@@ -290,6 +291,36 @@ fn main() {
         cwd,
         ..
     } = options;
+    let database = if use_desktop {
+        desktop_db.clone()
+    } else {
+        data_dir().join("native-code.db")
+    };
+    // One process per data directory: a second launch must not open the store,
+    // start the external grant server or overwrite the live instance's grant.
+    // It asks the running window to come forward and exits cleanly.
+    let _instance_lock = if check_data {
+        None
+    } else {
+        let data_root = database
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        match native_code_core::single_instance::acquire(&data_root) {
+            Ok(native_code_core::single_instance::Acquired::Primary(lock)) => Some(lock),
+            Ok(native_code_core::single_instance::Acquired::Secondary) => {
+                eprintln!(
+                    "Native Code is already running for this data directory; focusing its window."
+                );
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    };
+    let focus_requests = _instance_lock.as_ref().map(|lock| lock.focus_requests());
     let log_dir = app_log::log_dir_for(
         std::env::var_os("NATIVE_CODE_DATA_DIR")
             .map(PathBuf::from)
@@ -321,11 +352,6 @@ fn main() {
         .unwrap_or(cwd)
         .to_string_lossy()
         .to_string();
-    let database = if use_desktop {
-        desktop_db
-    } else {
-        data_dir().join("native-code.db")
-    };
     if !use_desktop
         && database
             .canonicalize()
@@ -739,6 +765,14 @@ fn main() {
             },
         )
         .unwrap_or_else(|error| platform::no_window(&error));
+        if let Some(requests) = focus_requests {
+            cx.spawn(async move |cx| {
+                while requests.recv().await.is_ok() {
+                    cx.update(|cx| crate::shell::focus_existing(cx));
+                }
+            })
+            .detach();
+        }
         cx.activate(true);
     });
     app_log::shutdown();

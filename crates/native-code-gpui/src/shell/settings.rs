@@ -202,6 +202,7 @@ impl Shell {
                 SettingsEvent::WhatsNew => {
                     this.open_whats_new(crate::notifications::updater::version().into(), cx)
                 }
+                SettingsEvent::SendFeedback => this.open_feedback_dialog(cx),
                 SettingsEvent::CheckAppUpdates => {
                     this.notification_state
                         .updater
@@ -479,6 +480,10 @@ impl Shell {
         .detach();
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
+        crate::app_log::set_crash_reports(self.workspace.preferences.voluntary_reports);
+        if !self.workspace.preferences.voluntary_reports {
+            let _ = native_code_core::feedback::clear_crash_marker(&self.feedback_data_dir);
+        }
         self.refresh_notification_permission();
         self.configure_quick_composer(cx);
         self.configure_ask_screen(cx);

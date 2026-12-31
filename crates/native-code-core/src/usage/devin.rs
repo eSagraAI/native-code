@@ -140,7 +140,7 @@ struct Credentials {
     api_server: String,
 }
 
-fn credentials_candidates() -> Vec<PathBuf> {
+pub(crate) fn credentials_candidates() -> Vec<PathBuf> {
     let env = |key: &str| {
         std::env::var_os(key)
             .filter(|value| !value.is_empty())
@@ -188,6 +188,17 @@ fn read_credentials() -> Option<Credentials> {
     credentials_candidates()
         .into_iter()
         .find_map(|path| parse_credentials(&std::fs::read_to_string(path).ok()?))
+}
+
+/// Whether any candidate file holds a Devin key, without reading the plan
+/// (which requires the network). Never returns the key.
+pub(crate) fn credentials_present_at(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| parse_credentials(&raw))
+            .is_some()
+    })
 }
 
 fn parse_credentials(raw: &str) -> Option<Credentials> {

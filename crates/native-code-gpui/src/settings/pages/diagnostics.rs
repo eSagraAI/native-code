@@ -3,7 +3,7 @@
 use crate::{
     app_log,
     settings::{
-        SettingsView,
+        SettingsEvent, SettingsView,
         widgets::{Tone, notice, secondary_button, titled},
     },
 };
@@ -64,10 +64,30 @@ impl SettingsView {
         }))
         .into_any_element();
 
+        let report_problem = secondary_button(
+            "diagnostics-report-problem",
+            "Report a problem",
+            false,
+            false,
+        )
+        .debug_selector(|| "diagnostics-report-problem".into())
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SendFeedback)))
+        .into_any_element();
+
         let logs = vec![
             self.row(
-                Some("diagnostics-folder"),
+                Some("diagnostics-report"),
                 true,
+                titled(
+                    "Report a problem",
+                    "Opens the feedback dialog. Logs are never attached automatically; you review and edit everything before Send.",
+                ),
+                None,
+                vec![report_problem],
+            ),
+            self.row(
+                Some("diagnostics-folder"),
+                false,
                 titled("Log folder", dir.display().to_string()),
                 None,
                 vec![open_folder],

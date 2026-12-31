@@ -1,11 +1,16 @@
 //! Model price table (USD per million tokens) and deterministic cost estimates.
 //!
-//! Built-in prices are list prices documented on 2026-12-20 from:
+//! Built-in prices are list prices documented on 2026-12-31 from:
 //! - Anthropic: <https://platform.claude.com/docs/en/about-claude/pricing>
 //! - OpenAI: <https://developers.openai.com/api/docs/pricing.md>
 //! - xAI: <https://docs.grok.com/developers/pricing>
 //! - OpenCode Go: <https://opencode.ai/inference/go/v1/models>
-//! - Google Gemini 4 Argon: <https://cloud.google.com/model-garden/pricing>
+//! - Google Gemini 4: <https://cloud.google.com/model-garden/pricing>
+//! - OpenDesign Router (DeepSeek/Moonshot economy tiers):
+//!   <https://router.open-design.ai/providers/deepseek/>,
+//!   <https://router.open-design.ai/models/kimi-k3-2-flash-eco>
+//! - Malibu live rate card (`GET /v1/rate-card?include_routed=1`):
+//!   <https://malibu.tech/docs/guides/economics>
 //!
 //! Estimates use standard (non-batch, non-priority) short-context rates. A
 //! model, or a token category for a model, without a documented price yields
@@ -106,8 +111,24 @@ const BUILTIN: &[BuiltinPrice] = &[
         Some(10.),
     ),
     price(
+        "claude-mythos-5-2",
+        "Claude Mythos 5.2",
+        8.,
+        40.,
+        Some(0.20),
+        Some(10.),
+    ),
+    price(
         "claude-fable-5-1",
         "Claude Fable 5.1",
+        10.,
+        50.,
+        Some(0.25),
+        Some(12.5),
+    ),
+    price(
+        "claude-mythos-5-1",
+        "Claude Mythos 5.1",
         10.,
         50.,
         Some(0.25),
@@ -120,6 +141,22 @@ const BUILTIN: &[BuiltinPrice] = &[
         50.,
         Some(1.),
         Some(12.5),
+    ),
+    price(
+        "claude-mythos-5",
+        "Claude Mythos 5",
+        10.,
+        50.,
+        Some(1.),
+        Some(12.5),
+    ),
+    price(
+        "claude-opus-5-6",
+        "Claude Opus 5.6",
+        4.,
+        20.,
+        Some(0.20),
+        Some(5.),
     ),
     price(
         "claude-opus-5-5",
@@ -168,6 +205,14 @@ const BUILTIN: &[BuiltinPrice] = &[
         25.,
         Some(0.50),
         Some(6.25),
+    ),
+    price(
+        "claude-sonnet-5-6",
+        "Claude Sonnet 5.6",
+        2.,
+        10.,
+        Some(0.10),
+        Some(2.5),
     ),
     price(
         "claude-sonnet-5-5",
@@ -417,7 +462,132 @@ const BUILTIN: &[BuiltinPrice] = &[
         Some(0.40),
         Some(4.),
     ),
-    // Google Gemini 4 Argon (global endpoint, standard tier).
+    price("qwen4-max", "Qwen4 Max", 1.5, 4.5, Some(0.075), Some(1.875)),
+    price(
+        "longcat-2.5",
+        "LongCat-2.5",
+        0.30,
+        1.20,
+        Some(0.006),
+        Some(0.),
+    ),
+    price("hy4-flash", "Hy4.1 Flash", 0.07, 0.281, Some(0.003), None),
+    price(
+        "kimi-k3.2-flash",
+        "Kimi K3.2 Flash",
+        0.30,
+        1.20,
+        Some(0.006),
+        Some(0.30),
+    ),
+    price(
+        "muse-ember-1.1",
+        "Muse Ember 1.1",
+        0.07,
+        0.35,
+        Some(0.002),
+        None,
+    ),
+    price(
+        "subq-savant-1.4",
+        "SubQ Savant 1.4",
+        0.10,
+        0.50,
+        Some(0.01),
+        None,
+    ),
+    price(
+        "subq-savant-1.5",
+        "SubQ Savant 1.5",
+        0.10,
+        0.50,
+        Some(0.01),
+        None,
+    ),
+    price(
+        "iceman-contributor-free",
+        "Iceman Contributor Free",
+        0.,
+        0.,
+        Some(0.),
+        None,
+    ),
+    price(
+        "beam-contributor",
+        "Beam Contributor",
+        0.,
+        0.,
+        Some(0.),
+        None,
+    ),
+    // OpenDesign Router standard tier (DeepSeek/Moonshot economy routes).
+    price(
+        "deepseek-v4.1-flash-eco",
+        "DeepSeek V4.1 Flash Eco",
+        0.30,
+        1.20,
+        Some(0.006),
+        None,
+    ),
+    price(
+        "kimi-k3.2-flash-eco",
+        "Kimi K3.2 Flash Eco",
+        0.30,
+        1.20,
+        Some(0.006),
+        Some(0.30),
+    ),
+    // Malibu live rate card (routed/uncensored snapshots).
+    price(
+        "deepseek-v4-pro-0813",
+        "DeepSeek V4 Pro (0813)",
+        1.20,
+        2.45,
+        Some(0.12),
+        None,
+    ),
+    price(
+        "deepseek-v4.1-flash-1214-uncensored",
+        "DeepSeek V4.1 Flash 1214 Uncensored",
+        0.14,
+        0.48,
+        Some(0.024),
+        None,
+    ),
+    price(
+        "deepseek-v4.1-flash-1214-uncensored-fast",
+        "DeepSeek V4.1 Flash 1214 Uncensored Fast",
+        0.59,
+        2.35,
+        Some(0.06),
+        None,
+    ),
+    price(
+        "deepseek-v4.1-flash-1214-uncensored-tee",
+        "DeepSeek V4.1 Flash 1214 Uncensored TEE",
+        0.58,
+        1.79,
+        Some(0.082),
+        None,
+    ),
+    price(
+        "deepseek-v4.1-flash-uncensored",
+        "DeepSeek V4.1 Flash Uncensored",
+        0.15,
+        0.56,
+        Some(0.03),
+        None,
+    ),
+    price(
+        "glm-5.3-flash-uncensored",
+        "GLM-5.3 Flash Uncensored",
+        0.096,
+        0.32,
+        Some(0.024),
+        None,
+    ),
+    // Google Gemini 4 (global endpoint, standard tier, short context).
+    // Cache writes are only priced from 2027-01-12, so they stay unlisted.
     price(
         "gemini-4-argon",
         "Gemini 4 Argon",
@@ -426,14 +596,97 @@ const BUILTIN: &[BuiltinPrice] = &[
         Some(0.20),
         None,
     ),
+    price(
+        "gemini-4-carbon",
+        "Gemini 4 Carbon",
+        4.,
+        20.,
+        Some(0.20),
+        None,
+    ),
+    price("gemini-4-neon", "Gemini 4 Neon", 3., 15., Some(0.15), None),
+    price(
+        "gemini-4-hydrogen",
+        "Gemini 4 Hydrogen",
+        1.5,
+        7.5,
+        Some(0.075),
+        None,
+    ),
 ];
+
+/// Unambiguous short harness aliases recorded in the ledger when the CLI did
+/// not report a model id. Mapped to the harness's current documented default:
+/// Claude Code's `opus` alias resolves to the latest Opus model, and Codex
+/// CLI's default model is `gpt-6.3-astra` since v0.178.0 (2026-12-15).
+const ALIASES: &[(&str, &str)] = &[("opus", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")];
+
+fn alias_target(key: &str) -> Option<&'static str> {
+    ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == key)
+        .map(|(_, target)| *target)
+}
+
+/// A trailing snapshot marker: `-latest`, an 8-digit `YYYYMMDD` date, or a
+/// 4-digit `MMDD`/`YYYY` version suffix (`deepseek-v4.1-flash-1214`). The
+/// caller only uses the base when it exists in the table, so distinct ids
+/// such as `deepseek-v4-pro-0813` (listed explicitly) keep their own row.
+fn snapshot_base(key: &str) -> Option<&str> {
+    if let Some(base) = key.strip_suffix("-latest") {
+        return Some(base);
+    }
+    let (base, tail) = key.rsplit_once('-')?;
+    if base.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if tail.len() == 8 {
+        return Some(base);
+    }
+    if tail.len() == 4 {
+        let month = tail[..2].parse::<u32>().ok()?;
+        let day = tail[2..].parse::<u32>().ok()?;
+        if (1..=12).contains(&month) && (1..=31).contains(&day) {
+            return Some(base);
+        }
+    }
+    None
+}
+
+/// Candidate table keys in lookup order: the normalized id, an explicit
+/// harness alias, dotted Claude ids (`claude-sonnet-4.5`), and snapshot bases.
+fn candidate_keys(key: &str) -> Vec<String> {
+    let mut keys = Vec::with_capacity(4);
+    let mut push = |candidate: &str| {
+        if !keys.iter().any(|existing| existing == candidate) {
+            keys.push(candidate.to_owned());
+        }
+    };
+    push(key);
+    if let Some(target) = alias_target(key) {
+        push(target);
+    }
+    if key.starts_with("claude-") && key.contains('.') {
+        push(&key.replace('.', "-"));
+    }
+    if let Some(base) = snapshot_base(key) {
+        push(base);
+        if let Some(target) = alias_target(base) {
+            push(target);
+        }
+        if base.starts_with("claude-") && base.contains('.') {
+            push(&base.replace('.', "-"));
+        }
+    }
+    keys
+}
 
 /// Stable display label for a built-in model; unknown ids keep their raw name.
 pub fn model_display_name(model: &str) -> String {
     let key = PricingTable::normalize_model(model);
-    BUILTIN
-        .iter()
-        .find(|entry| entry.id == key)
+    candidate_keys(&key)
+        .into_iter()
+        .find_map(|candidate| BUILTIN.iter().find(|entry| entry.id == candidate))
         .map(|entry| entry.label.to_owned())
         .unwrap_or_else(|| model.trim().to_owned())
 }
@@ -507,19 +760,11 @@ impl PricingTable {
 
     pub fn price_for(&self, model: &str) -> Option<&ModelPrice> {
         let key = Self::normalize_model(model);
-        if let Some(price) = self.models.get(&key) {
-            return Some(price);
-        }
-        // Dated snapshots (for example claude-haiku-4-5-20251001) inherit the
-        // documented alias price when its base id is in the table.
-        let snapshot = key
-            .strip_suffix("-latest")
-            .or_else(|| {
-                let (base, date) = key.rsplit_once('-')?;
-                (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(base)
-            })
-            .unwrap_or(&key);
-        self.models.get(snapshot)
+        // Exact match first; then aliases, dotted Claude ids and dated
+        // snapshots inherit the documented price only when their base exists.
+        candidate_keys(&key)
+            .into_iter()
+            .find_map(|candidate| self.models.get(&candidate))
     }
 
     pub fn label(&self, model: &str) -> String {
@@ -635,6 +880,108 @@ mod tests {
         assert_eq!(
             table.estimate_usd("gpt-6.1-sol", &tokens(1_000_000, 1_000_000, 0, 0)),
             Some(12.0)
+        );
+    }
+
+    #[test]
+    fn current_catalog_models_and_snapshot_aliases_resolve() {
+        let table = PricingTable::builtin();
+        // Claude Opus 5.6 / Sonnet 5.6 list prices (2026-12-21).
+        assert_eq!(
+            table.estimate_usd("claude-opus-5-6", &tokens(1_000_000, 1_000_000, 0, 0)),
+            Some(24.0)
+        );
+        assert_eq!(
+            table.estimate_usd(
+                "anthropic/claude-sonnet-5-6",
+                &tokens(1_000_000, 1_000_000, 1_000_000, 1_000_000)
+            ),
+            Some(2.0 + 10.0 + 0.10 + 2.5)
+        );
+        // Provider routes resolve to the leaf model.
+        for route in [
+            "opencode-go/deepseek-v4.1-flash",
+            "malibu/deepseek-v4.1-flash",
+        ] {
+            assert_eq!(
+                table.estimate_usd(route, &tokens(1_000_000, 0, 0, 0)),
+                Some(0.15),
+                "{route}"
+            );
+        }
+        // -1214 snapshots inherit their documented base price.
+        assert_eq!(
+            table.estimate_usd(
+                "malibu/deepseek-v4.1-flash-1214",
+                &tokens(1_000_000, 0, 0, 0)
+            ),
+            Some(0.15)
+        );
+        assert_eq!(
+            table.estimate_usd(
+                "opendesign/deepseek-v4.1-flash-eco-1214",
+                &tokens(1_000_000, 0, 0, 0)
+            ),
+            Some(0.30)
+        );
+        assert_eq!(
+            table.estimate_usd("deepseek-v4.1-flash-eco", &tokens(1_000_000, 0, 0, 0)),
+            Some(0.30)
+        );
+        // -latest, 8-digit dates and dotted Claude ids also resolve.
+        assert_eq!(
+            table.estimate_usd("claude-opus-5-6-latest", &tokens(1_000_000, 0, 0, 0)),
+            Some(4.0)
+        );
+        assert_eq!(
+            table.estimate_usd("claude-opus-5-6-20261221", &tokens(1_000_000, 0, 0, 0)),
+            Some(4.0)
+        );
+        assert_eq!(
+            table.estimate_usd("anthropic/claude-opus-5.6", &tokens(1_000_000, 0, 0, 0)),
+            Some(4.0)
+        );
+        // Short harness aliases.
+        assert_eq!(table.label("opus"), "Claude Opus 5.6");
+        assert_eq!(table.label("codex"), "GPT-6.3 Astra");
+        assert_eq!(
+            table.estimate_usd("opus", &tokens(1_000_000, 0, 0, 0)),
+            Some(4.0)
+        );
+        assert_eq!(
+            table.estimate_usd("codex", &tokens(1_000_000, 0, 0, 0)),
+            Some(8.0)
+        );
+        // New Google and OpenCode Go catalog rows.
+        assert_eq!(
+            table.estimate_usd("gemini-4-neon", &tokens(1_000_000, 1_000_000, 0, 0)),
+            Some(18.0)
+        );
+        assert_eq!(
+            table.estimate_usd(
+                "qwen4-max",
+                &tokens(1_000_000, 1_000_000, 1_000_000, 1_000_000)
+            ),
+            Some(1.5 + 4.5 + 0.075 + 1.875)
+        );
+        // Distinct real ids with a 4-digit tail keep their own row or stay
+        // unpriced instead of inheriting an unrelated base model.
+        assert_eq!(
+            table.estimate_usd("deepseek-v4-pro-0813", &tokens(1_000_000, 0, 0, 0)),
+            Some(1.20)
+        );
+        assert_eq!(
+            table.estimate_usd("qwen3-30b-a3b-instruct-2507", &tokens(1_000_000, 0, 0, 0)),
+            None
+        );
+        assert_eq!(
+            table.estimate_usd("qwen4-35b-a3b-gsq-rco-iq3_xxs", &tokens(1_000, 1_000, 0, 0)),
+            None
+        );
+        assert_eq!(model_display_name("opus"), "Claude Opus 5.6");
+        assert_eq!(
+            model_display_name("deepseek-v4.1-flash-1214"),
+            "DeepSeek V4.1 Flash"
         );
     }
 

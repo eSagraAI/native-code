@@ -75,7 +75,7 @@ Native Code 复用你的 CLI 及其会话：不卖 token，也不需要自有密
 - **预算、备份与日志** — 支出上限在 100% 时暂停、加密 `.ncbak` 备份
   带回滚恢复、日志在落盘前已脱敏秘密。
 - **本地用量与成本** — 每回合 token 与预估成本账本、仪表盘和配额。
-  全部本地，无遥测。
+  全部本地，无自动遥测；反馈和报告为可选，仅由你发送。
 - **无头 CLI** — `run`、`wait`、`status`、`stop`、`export` 和
   `automations run`，带稳定 JSON，供脚本和其他智能体使用。
 
@@ -102,6 +102,7 @@ npm run check   # 完整本地 CI：fmt、clippy、tests
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·
 [限制](docs/LIMITATIONS.md) ·
+[隐私](docs/PRIVACY.md) ·
 [验证](docs/VERIFICATION.md) ·
 [贡献](CONTRIBUTING.md) ·
 [安全](SECURITY.md) ·

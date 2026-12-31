@@ -1113,12 +1113,49 @@ fn diagnostics_page_exposes_log_actions(cx: &mut TestAppContext) {
         "diagnostics-open-folder",
         "diagnostics-open-log",
         "diagnostics-copy-summary",
+        "diagnostics-report-problem",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
             "{selector} should be rendered in Settings -> Diagnostics"
         );
     }
+}
+
+#[gpui::test]
+fn privacy_page_defaults_off_and_toggles_without_sending(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Privacy, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-row-voluntary-reports",
+        "settings-toggle-voluntary-reports",
+        "settings-row-install-id",
+        "settings-row-feedback-manual",
+        "settings-send-feedback",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in Settings -> Privacy & feedback"
+        );
+    }
+    window
+        .read_with(visual, |view, _| {
+            assert!(!view.prefs.voluntary_reports, "default is OFF")
+        })
+        .unwrap();
+    click_selector(visual, "settings-toggle-voluntary-reports");
+    window
+        .read_with(visual, |view, _| {
+            assert!(view.prefs.voluntary_reports, "toggle turns it on")
+        })
+        .unwrap();
+    click_selector(visual, "settings-toggle-voluntary-reports");
+    window
+        .read_with(visual, |view, _| {
+            assert!(!view.prefs.voluntary_reports, "toggle turns it back off")
+        })
+        .unwrap();
 }
 
 #[gpui::test]
