@@ -485,18 +485,31 @@ impl EmailStore {
             }
         }
         drop(stmt);
-        for id in &stale {
-            sql(self
-                .conn
-                .execute("DELETE FROM email_attachments WHERE message_id=?1", [id]))?;
-            sql(self
-                .conn
-                .execute("DELETE FROM email_messages WHERE id=?1", [id]))?;
-            self.doc_cache.borrow_mut().remove(id);
+        if stale.is_empty() {
+            return Ok(0);
         }
-        if !stale.is_empty() {
-            self.refresh_folder_counters(folder_id)?;
+        // One transaction and chunked bulk DELETEs instead of one round-trip
+        // per message: a Gmail folder can prune hundreds of rows at once.
+        let tx = sql(self.conn.unchecked_transaction())?;
+        for chunk in stale.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            sql(tx.execute(
+                &format!("DELETE FROM email_attachments WHERE message_id IN ({placeholders})"),
+                rusqlite::params_from_iter(chunk.iter()),
+            ))?;
+            sql(tx.execute(
+                &format!("DELETE FROM email_messages WHERE id IN ({placeholders})"),
+                rusqlite::params_from_iter(chunk.iter()),
+            ))?;
         }
+        sql(tx.commit())?;
+        {
+            let mut cache = self.doc_cache.borrow_mut();
+            for id in &stale {
+                cache.remove(id);
+            }
+        }
+        self.refresh_folder_counters(folder_id)?;
         Ok(stale.len())
     }
 
