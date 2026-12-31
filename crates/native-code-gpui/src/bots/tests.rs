@@ -1540,6 +1540,116 @@ fn app_actions_are_project_scoped_and_mutation_retries_are_idempotent(cx: &mut T
         assert!(m.hidden_session(child));
     });
 }
+
+#[gpui::test]
+fn bot_launched_session_sends_its_prompt_without_opening_the_view(cx: &mut TestAppContext) {
+    let s = setup_shared(cx);
+    // Hold the provider boundary: the accepted prompt leaves the draft queue
+    // and reaches launch_prompt, which refuses an unknown account before any
+    // CLI starts.
+    let source = s
+        .manager
+        .read_with(cx, |m, _| m.chats.get(&s.id).cloned())
+        .expect("the Bot chat is open");
+    assert!(
+        source.read_with(cx, |chat, _| chat.bot_history_ready()),
+        "a Bot chat created after the reader opened still loads"
+    );
+    source.update(cx, |chat, _| {
+        chat.settings.account.id = "missing-account".into();
+    });
+    let started = call(
+        &s,
+        "start-send",
+        "sessions.start",
+        json!({"project": s.project, "prompt": "Review the project", "title": "Review now"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    let owner = cx.update(|cx| s.manager.read(cx).owner.upgrade().unwrap());
+    // Only background work ran: no tab, no visibility event, no manual load.
+    cx.update(|cx| {
+        let shell = owner.read(cx);
+        assert!(!shell.workspace.open_sessions().contains(&child));
+        let view = shell
+            .bot_session_entity(child)
+            .expect("the launch has a view");
+        let view = view.read(cx);
+        let (_, status) = view.bot_outcome_status();
+        assert!(
+            view.bot_history_ready(),
+            "history must load before the view is opened: {status}"
+        );
+        assert!(view.summary.has_messages);
+    });
+    let state = locked(&s.store).unwrap().follow_ups(child).unwrap();
+    assert!(
+        state.draft.is_none(),
+        "the accepted prompt left draft state"
+    );
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|message| message.text == "Review the project"),
+        "the accepted prompt reached the queue: {:?}",
+        state.messages
+    );
+}
+
+#[gpui::test]
+fn sessions_send_steers_a_hidden_thread_created_after_the_reader_opened(cx: &mut TestAppContext) {
+    use native_code_core::agent::Decision;
+    let s = setup_shared(cx);
+    let id = locked(&s.store)
+        .unwrap()
+        .create("codex", &s.project)
+        .unwrap()
+        .id;
+    let owner = cx.update(|cx| s.manager.read(cx).owner.upgrade().unwrap());
+    cx.update(|cx| {
+        owner.update(cx, |shell, cx| shell.bot_track_sessions(vec![id], cx));
+    });
+    cx.run_until_parked();
+    let view = cx.update(|cx| owner.update(cx, |shell, cx| shell.bot_ensure_session(id, cx)));
+    let view = view.expect("the tracked session opens");
+    view.update(cx, |view, cx| view.load(cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            view.read(cx).bot_history_ready(),
+            "history loads through the shared read connection"
+        );
+        assert!(!owner.read(cx).workspace.open_sessions().contains(&id));
+    });
+    let rx = view.update(cx, |view, cx| view.bot_test_steerable_turn("codex", cx));
+    let sent = call(
+        &s,
+        "steer-hidden",
+        "sessions.send",
+        json!({"sessionId": id, "prompt": "Change direction", "mode": "steer"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(sent["steered"], true);
+    assert_eq!(sent["status"], "steered");
+    let control = rx
+        .try_recv()
+        .expect("the hidden thread's active turn receives the steer");
+    let Decision::Steer(message) = control.decision else {
+        panic!("expected steer decision");
+    };
+    assert_eq!(message.text, "Change direction");
+    cx.update(|cx| {
+        assert!(!owner.read(cx).workspace.open_sessions().contains(&id));
+    });
+}
+
 #[gpui::test]
 fn bot_launches_ignore_tab_reveal_and_keep_the_current_chat(cx: &mut TestAppContext) {
     let s = setup(cx);

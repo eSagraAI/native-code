@@ -1026,15 +1026,30 @@ impl Store {
             }
         }
         if let Some(shared) = &self.shared {
-            shared
-                .ids
-                .borrow()
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| "Session no longer exists".into())
-        } else {
-            Ok(id.to_string())
+            if let Some(original) = shared.ids.borrow().get(&id).cloned() {
+                return Ok(original);
+            }
+            return self.shared_resolve_persisted_id(id);
         }
+        Ok(id.to_string())
+    }
+    /// A cached read connection registers only the identities that existed
+    /// when it opened; sessions created later are known only to the writer.
+    /// Resolve a missing handle from the database and remember it, so a
+    /// reader never reports a live session as gone.
+    fn shared_resolve_persisted_id(&self, id: i64) -> Result<String, String> {
+        let mut query = sql(self
+            .conn
+            .prepare(&format!("SELECT id FROM {}", self.shared_metadata())))?;
+        let ids = sql(query.query_map([], |row| row.get::<_, String>(0)))?;
+        for original in ids {
+            let original = sql(original)?;
+            if handle(&original) == id {
+                self.shared_register(&original)?;
+                return Ok(original);
+            }
+        }
+        Err("Session no longer exists".into())
     }
     pub fn resolve_session_id(&self, id: &str) -> Result<i64, String> {
         if let Some(shared) = &self.shared {
