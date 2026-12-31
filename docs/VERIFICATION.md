@@ -27,7 +27,8 @@ release ni merge.
 
 - `notifications/updater.rs`: `Updater` persiste la versión descartada
   (`native-code.dismissedUpdate`), guarda el error de instalación para la
-  tarjeta, limpia el descarte en instalación o check manual y expone el
+  tarjeta, limpia el descarte al instalar o cuando un check manual confirma una
+  versión nueva (un check fallido o al día conserva el descarte) y expone el
   view-model `notice()`. Re-check al recuperar foco solo si la fase es
   `Idle`/`Current` y pasaron ≥30 min desde el último check; el poll sigue cada
   4 h y los fallos en segundo plano no emiten error visible.

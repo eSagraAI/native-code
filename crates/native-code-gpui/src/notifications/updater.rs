@@ -154,11 +154,6 @@ impl Updater {
         if self.busy() {
             return;
         }
-        // Asking from Settings or the app menu is explicit: a previously
-        // dismissed version may show its card again.
-        if manual {
-            self.clear_dismissed(cx);
-        }
         let Some(config) = self.config.clone() else {
             self.changed(cx);
             return;
@@ -178,37 +173,49 @@ impl Updater {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok((installation, update)) => {
-                        this.installation = Some(installation);
-                        this.phase = if update.is_some() {
-                            Phase::Available
-                        } else {
-                            Phase::Current
-                        };
-                        if update.is_some() {
-                            this.install_error = None;
-                        }
-                        this.pending = update;
-                    }
-                    Err(error) => {
-                        if this.pending.is_some() {
-                            // Keep the pending update's own card/error intact.
-                            this.phase = Phase::Available;
-                        } else {
-                            this.phase = Phase::Idle;
-                            this.message = Some(error.clone());
-                        }
-                        if manual {
-                            cx.emit(Event::Error(format!("Couldn’t check for updates: {error}")));
-                        }
-                    }
-                }
-                this.changed(cx);
-            });
+            let _ = this.update(cx, |this, cx| this.apply_check(result, manual, cx));
         })
         .detach();
+    }
+    fn apply_check(
+        &mut self,
+        result: Result<(Installation, Option<Update>), String>,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((installation, update)) => {
+                self.installation = Some(installation);
+                // Asking from Settings or the app menu is explicit, but only a
+                // confirmed newer release clears a dismissal: a failed or
+                // current check keeps the preference intact.
+                if manual && update.is_some() {
+                    self.clear_dismissed(cx);
+                }
+                self.phase = if update.is_some() {
+                    Phase::Available
+                } else {
+                    Phase::Current
+                };
+                if update.is_some() {
+                    self.install_error = None;
+                }
+                self.pending = update;
+            }
+            Err(error) => {
+                if self.pending.is_some() {
+                    // Keep the pending update's own card/error intact.
+                    self.phase = Phase::Available;
+                } else {
+                    self.phase = Phase::Idle;
+                    self.message = Some(error.clone());
+                }
+                if manual {
+                    cx.emit(Event::Error(format!("Couldn’t check for updates: {error}")));
+                }
+            }
+        }
+        self.changed(cx);
     }
     pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
         let version = self.pending_version();
@@ -811,11 +818,22 @@ mod tests {
             .expect("new version shows again");
         assert_eq!(next.version, "0.3.0");
 
-        // Manual checks resurface a dismissed version.
+        // Manual checks resurface a dismissed version only when the check
+        // confirms the newer release; a failing check keeps the preference.
         updater.update(cx, |view, _| view.pending = Some(update.clone()));
         updater.update(cx, |view, cx| view.dismiss(cx));
         assert!(cx.update(|cx| notice(&updater, cx)).is_none());
-        updater.update(cx, |view, cx| view.check(true, cx));
+        updater.update(cx, |view, cx| {
+            view.apply_check(Err("offline".into()), true, cx)
+        });
+        assert!(cx.update(|cx| notice(&updater, cx)).is_none());
+        updater.update(cx, |view, cx| {
+            let installation = Installation {
+                kind: native_code_core::app_update::PackageKind::Nsis,
+                path: std::path::PathBuf::from("native-code.exe"),
+            };
+            view.apply_check(Ok((installation, Some(update.clone()))), true, cx);
+        });
         assert!(cx.update(|cx| notice(&updater, cx)).is_some());
         cx.run_until_parked();
 

@@ -14,7 +14,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   with release highlights, a collapsible notes list, a primary **Update now**
   action with live download/install progress, clear errors with **Try again**,
   and **Later** to silence that version. Dismissals persist per version and a
-  manual check in Settings resurfaces the card; the card shares the same
+  manual check in Settings that confirms a newer release resurfaces the card
+  (a failed or up-to-date check keeps it dismissed); the card shares the same
   updater state as Settings and the sidebar row. Builds without a native
   installation stay quiet, and window focus refreshes a stale check at most
   every 30 minutes.

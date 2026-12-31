@@ -117,7 +117,8 @@
   (`notifications/app_update.rs`, `AvailableUpdateNotice`) en la pila de avisos
   superior derecha con notas del feed, **Update now** con progreso real y
   **Later**, que persiste la versión descartada (`native-code.dismissedUpdate`)
-  hasta la siguiente release o hasta un check manual desde Ajustes. La misma
+  hasta la siguiente release o hasta que un check manual desde Ajustes confirme
+  esa versión nueva. La misma
   entidad `Updater` alimenta Ajustes, la tarjeta y el aviso discreto del pie de
   la barra lateral; las builds sin instalación nativa no muestran tarjeta.
 - **Releases:** `scripts/release-native.mjs` (`npm run release`) compila
