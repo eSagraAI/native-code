@@ -7,6 +7,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Bot delegation launches start without opening the thread.** The cached
+  read-only store connection registered session identities only when it
+  opened, so a session created later (such as a Bot's `sessions.start`) made
+  `Conversation::load` fail with `Session no longer exists` while reading its
+  follow-ups, leaving the accepted prompt in its draft block until the thread
+  became visible. Readers now resolve and remember missing session handles
+  from the database, so Bot starts, hidden `sessions.send` steers and Bot
+  delegation dispatch run without a tab or visibility event.
+
+### Added
+
+- **On-device dictation in Bot chats.** The Bot composer now shows the same
+  microphone button and live dictation status as the thread composer, inserts
+  the transcript into the Bot's own input without sending it, cancels with
+  Esc and respects the dictation preference and shortcut.
+
 ## [0.9.2] - 2026-12-30
 
 ### Added

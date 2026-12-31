@@ -112,6 +112,8 @@ modelos ausentes, descarga/checksum, carga de modelo o idioma no incluido.
 
 - Botón de micrófono en la barra del composer, junto a adjuntar/enviar
   (`composer-dictation`), visible si Ajustes → Voice → Dictation está activo.
+  Está también en el composer de los chats de Bot (mismo componente, estados,
+  `Esc`, preferencia y atajo).
   Estados: micrófono (inactivo), cuadrado (grabando: un clic para), spinner
   (transcribiendo/descargando). Respeta `reduce-motion`, foco visible y
   `aria_label` por estado.
@@ -178,8 +180,9 @@ modelos ausentes, descarga/checksum, carga de modelo o idioma no incluido.
 - Pruebas GPUI: `dictation_tests` en `conversation.rs` renderizan estados
   (grabando/parcial/transcribiendo/descarga/error), comprueban el botón y el
   indicador, la inserción del texto final en el cursor sin enviar, el aviso sin
-  habla y la cancelación con `Esc`; `dictation::tests` cubre la cara del botón
-  por estado. Los tests de `Settings` cubren la página Voice.
+  habla y la cancelación con `Esc`; `conversation::bot::tests` cubre el composer
+  de Bot; `dictation::tests` cubre la cara del botón por estado. Los tests de
+  `Settings` cubren la página Voice.
 
 ### Límites conocidos
 

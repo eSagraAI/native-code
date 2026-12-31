@@ -188,6 +188,30 @@ fn read_connection_sees_later_writes_without_the_writer_lock() {
 }
 
 #[test]
+fn read_connection_resolves_sessions_created_after_it_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let mut writer = Store::open_desktop(&path).unwrap();
+    let reader = writer.open_reader().unwrap();
+    // Created after the reader connected: only the writer registered it.
+    let session = writer.create("codex", "/project").unwrap();
+    let id = session.id;
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.begin("user");
+    transcript.append("created later");
+    writer.write_rows(id, 0, &transcript.rows).unwrap();
+    let original = writer.persisted_session_id(id).unwrap();
+    assert_eq!(reader.persisted_session_id(id).unwrap(), original);
+    assert!(reader
+        .load(id)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.text == "created later"));
+    assert!(reader.follow_ups(id).is_ok());
+}
+
+#[test]
 fn writer_cache_reuses_blocks_until_another_connection_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native-code.db");
