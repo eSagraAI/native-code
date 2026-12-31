@@ -31,6 +31,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 - **Reading errors keep the message usable.** A failed body download shows an
   inline error with a Retry button; clicking the selected row retries instead
   of doing nothing.
+- **User messages with image attachments wrap inside the chat.** A single-row
+  prompt in the chat layout now measures a definite bubble width (capped at
+  36rem), so a photo no longer lets the text grow past the column and clip off
+  the left edge of the window.
+- **Long background job reports keep their premium card.** Interjection rows
+  split across transcript chunks are rejoined before decoding, so jobs with a
+  long command or output no longer fall back to a plain notice; turn phases,
+  the activity panel and the Workers popover use the same split-aware reader.
+- **Re-entrant platform input is queued instead of dropped.** Input arriving
+  while the GPUI app is borrowed (for example a native modal dialog pumping
+  messages) is delivered in order once the update ends, instead of logging
+  `RefCell already borrowed` and losing the events.
 
 ### Added
 
@@ -43,6 +55,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   list loads 100 rows per page with Load more and shows the total in the
   header; Settings → Email adds an "Always show remote images" toggle per
   account; reply and forward fetch the original body before quoting it.
+
+### Changed
+
+- **Conversation polish.** Plain note cards now share the elevated surface and
+  semantic state language of job cards (icon tile, tone chip, clamped body with
+  Show more); the prompt disclosure has a focus ring; attachment photos lift on
+  hover; image tiles open from the keyboard with a visible focus ring; and file
+  chips use the bubble's ink tint.
 
 ## [0.9.3] - 2026-12-31
 

@@ -179,28 +179,34 @@ pub(crate) fn runs_by_app(runs: Vec<ConnectorRun>) -> Vec<ConnectorRun> {
     merged
 }
 
-/// The background job a row reports, when it reports one.
-pub(crate) fn job(row: &Row) -> Option<NoticeCard> {
+/// The background job the message at `at` reports, when it reports one.
+/// A long notice is split across source rows, so its text is joined first.
+pub(crate) fn job_at(rows: &[Row], at: usize) -> Option<NoticeCard> {
+    let row = rows.get(at)?;
     if row.role != "interjection" || !row.first {
         return None;
     }
-    let note = serde_json::from_str::<Interjection>(&row.text).ok()?;
+    let text = message_text(rows, at);
+    let note = serde_json::from_str::<Interjection>(&text).ok()?;
     (!note.is_hidden_marker())
         .then(|| note.card())
         .filter(NoticeCard::is_job)
 }
 /// Work a settled turn folds away: tools and background jobs.
-pub(crate) fn is_work(row: &Row) -> bool {
-    row.role == "tool" || job(row).is_some()
+pub(crate) fn any_work(rows: &[Row]) -> bool {
+    (0..rows.len()).any(|at| rows[at].role == "tool" || job_at(rows, at).is_some())
 }
 /// Whether a later report in the same turn speaks for this job.
 fn reported_again(rows: &[Row], at: usize, card: &NoticeCard) -> bool {
-    card.subject.is_some()
-        && rows[at + 1..]
-            .iter()
-            .take_while(|row| !row.is_prompt())
-            .filter_map(job)
-            .any(|later| later.subject == card.subject)
+    if card.subject.is_none() {
+        return false;
+    }
+    let end = (at + 1..rows.len())
+        .find(|&i| rows[i].is_prompt())
+        .unwrap_or(rows.len());
+    (at + 1..end)
+        .filter_map(|i| job_at(rows, i))
+        .any(|later| later.subject == card.subject)
 }
 
 struct Collector {
@@ -352,7 +358,7 @@ fn collect_with_live(
             work.result.hidden.insert(at);
         } else if role == "reasoning" {
             work.members.push(at);
-        } else if let Some(card) = job(&rows[at]) {
+        } else if let Some(card) = job_at(rows, at) {
             // Background jobs keep a result card of their own in the chat;
             // only a report a later one replaced is history.
             let call = card.as_call();
@@ -466,7 +472,7 @@ fn leading_after(rows: &[Row], facts: &[Option<Arc<super::ToolFacts>>]) -> bool 
             // Hidden placeholder: no state change.
         } else if role == "reasoning" {
             // Thought member: no state change.
-        } else if job(&rows[at]).is_some() {
+        } else if job_at(rows, at).is_some() {
             leading = false;
         } else if role == "tool" && facts.get(at).is_some_and(|facts| facts.is_some()) {
             // Tool members, standalone panels, connectors and compactions keep
@@ -787,7 +793,7 @@ impl Activity {
             self.push_member(at, end, None, undo);
             return true;
         }
-        if job(&rows[at]).is_some() {
+        if job_at(rows, at).is_some() {
             return false;
         }
         if role == "tool"
