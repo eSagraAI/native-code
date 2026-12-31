@@ -14,7 +14,41 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-30**.
+Última actualización: **2026-12-31**.
+
+## Hotfix 0.9.3 — Bot delegation startup, hidden steers and Bot dictation (2026-12-31)
+
+Branch `nc/native-3884839813711949-1798675902892` on `dev` (`8a32a70`). The
+user's open app and `main` were not touched.
+
+**Root cause.** `runtime::read_store` caches a read-only connection opened once
+per writer store; that connection registered session identities only for the
+sessions that existed when it opened. A session created later (a Bot's
+`sessions.start` or a new Bot chat) was unknown to the reader, so
+`Store::persisted_session_id` returned `Session no longer exists`. In
+`Conversation::load`, `store.follow_ups(id)` failed first and the early return
+left `loaded=false`, never ran `run_history_actions`, and stranded the deferred
+`install_app_launch` (and its accepted prompt) in the queue forever. Opening
+the board view later retried `load` after another reader query had registered
+the session, which is why the prompt only left the draft block at the visible
+thread's `sentAt`.
+
+**Changes.** `Store::persisted_session_id` resolves a missing handle from the
+session table and caches it on the connection (`crates/native-code-core/src/store/shared.rs`),
+so readers see sessions created after they opened. Bot chats render the same
+dictation button/status as the thread composer and honor Esc and the dictation
+preference (`crates/native-code-gpui/src/conversation/bot.rs`).
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; only the known `imap-proto` build notice and the pre-existing `HistoryRevision::matches` dead-code warning. |
+| Regression captured before the fix: core reader test and `bot_launched_session_sends_its_prompt_without_opening_the_view` against the unpatched `shared.rs` | **FAILED as expected**: core test `Err("Session no longer exists")`; GPUI test panicked with `history must load before the view is opened: Session no longer exists`. Same tests pass after restoring the fix. |
+| Core targeted tests (`-p native-code-core --lib store::shared::tests::read_connection -- --test-threads=1`) | **OK — 2 passed**: later writes and sessions created after the reader opened. |
+| GPUI targeted tests (`-p native-code-gpui --bin native-code --profile native-dev <filter> -- --test-threads=1`) | **OK**: `bot_launched_session_sends_its_prompt_without_opening_the_view` (1), `sessions_send_steers_a_hidden_thread_created_after_the_reader_opened` (1), `bot_composer_dictation_shows_states_and_inserts_without_sending` (1), `dictation_tests` (3), `button_face_tracks_dictation_state` (1), `delegation_follow_up_steers_same_chain_supersedes_and_retries_without_duplicates` (1), `room_steer_replaces_the_same_room_turn_and_queue_mode_waits` (1), `external_send_steers_or_queues_idempotently_and_preserves_drafts` (1), `bots_send_delegations_with_visible_attribution_cards_and_idempotence` (1), `the_bot_composer_addresses_the_bot_by_name` (1), `sessions_start_enforces_concurrent_sub_agent_limit` (1), `app_actions_are_project_scoped_and_mutation_retries_are_idempotent` (1). |
+| `node scripts/check-repo.mjs` | **OK — 6 checks**. |
+| `npm run check:fast` | **OK — 29 passed, 3 skipped** (macOS-only scripts). |
+| Platforms | Windows x64 only. Changes are platform-neutral Rust/GPUI; Linux/macOS were **not built**. |
 
 ## Malibu device-start referral field (2026-12-30)
 
