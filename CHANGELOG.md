@@ -5,6 +5,45 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Integrated Email loads, refreshes and deletes reliably.** Every folder
+  sync now reconciles its cached rows against the server (`UID SEARCH ALL`),
+  dropping messages that were moved, expunged or deleted elsewhere; opening a
+  vanished message prunes its stale row and reports that it is no longer on
+  the server instead of failing as a bodyless message. Gmail's All Mail
+  (`\All`, localized names such as "Todos") is recognised as Archive, folder
+  names are decoded from IMAP's modified UTF-7 for display, and unread totals
+  and navigation badges count each message once across INBOX, labels and All
+  Mail instead of summing duplicated folder counters.
+- **Trash, restore and permanent delete.** Moving a message uses `UID MOVE`
+  when the server advertises it (COPY + `\Deleted` + EXPUNGE otherwise),
+  refreshes both source and target counters, and archiving on All Mail servers
+  removes the message from the current folder instead of copying it into All
+  Mail. Trash offers Restore and a confirmed permanent Delete; `#`/Delete
+  inside Trash asks for confirmation before deleting.
+- **Sender avatars show up.** Avatar photo lookup is no longer gated on the
+  remote-images switch, falls back from Gravatar to the domain favicon when no
+  photo exists (validating image bytes before caching), and the reading pane
+  resolves its sender even when it is not in the visible list.
+- **Reading errors keep the message usable.** A failed body download shows an
+  inline error with a Retry button; clicking the selected row retries instead
+  of doing nothing.
+
+### Added
+
+- **In-app email send approval.** Pressing Send opens an approval sheet with
+  From, To, Cc, Bcc, Subject and a body preview; only "Send now" actually
+  sends (Back or Escape returns to the composer). It follows OpenBot's
+  send-approval card while agent tools still cannot send or permanently delete
+  mail.
+- **Message pagination, per-account image preference and quoted bodies.** The
+  list loads 100 rows per page with Load more and shows the total in the
+  header; Settings → Email adds an "Always show remote images" toggle per
+  account; reply and forward fetch the original body before quoting it.
+
 ## [0.9.3] - 2026-12-31
 
 ### Fixed

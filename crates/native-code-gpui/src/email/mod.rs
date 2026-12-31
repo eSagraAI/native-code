@@ -21,10 +21,14 @@ use gpui::{
 };
 use native_code_core::email::{
     self, AccountStatus, Avatar, EmailEvent, EmailService, EventPoll, FLAG_FLAGGED, FLAG_SEEN,
-    FolderView, LiveStatus, MessageDetail, MessageSummary, Rule, SpecialFolder,
+    FolderView, LiveStatus, MessageDetail, MessageSummary, NO_SUCH_MESSAGE_ERROR, Rule,
+    SpecialFolder,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Rows requested per page; "Load more" grows the limit by this step.
+const PAGE_SIZE: usize = 100;
 
 pub(crate) enum Event {
     Close,
@@ -40,6 +44,10 @@ pub(crate) struct Email {
     folders: Vec<FolderView>,
     selection: Selection,
     messages: Vec<MessageSummary>,
+    /// Total rows matching the current query (ignoring the page limit).
+    total_messages: i64,
+    /// Current page limit for the message list (grows with "Load more").
+    page_limit: usize,
     #[cfg(test)]
     rows_built: std::cell::Cell<usize>,
     selected: Option<i64>,
@@ -71,6 +79,8 @@ pub(crate) struct Email {
     avatar_loading: std::collections::HashSet<String>,
     compose: Option<compose::Compose>,
     move_menu_open: bool,
+    /// Inline "delete permanently?" confirmation in the Trash view.
+    confirm_delete: bool,
     /// Background sync status per account, from service status events and
     /// each refresh.
     live_statuses: HashMap<String, LiveStatus>,
@@ -103,6 +113,8 @@ impl Email {
             folders: Vec::new(),
             selection: Selection::Smart(SmartFolder::Inbox),
             messages: Vec::new(),
+            total_messages: 0,
+            page_limit: PAGE_SIZE,
             #[cfg(test)]
             rows_built: std::cell::Cell::new(0),
             selected: None,
@@ -129,6 +141,7 @@ impl Email {
             avatar_loading: Default::default(),
             compose: None,
             move_menu_open: false,
+            confirm_delete: false,
             live_statuses: HashMap::new(),
             event_task: None,
             _subscriptions: subscriptions,
@@ -226,22 +239,57 @@ impl Email {
         let Some(account_id) = self.account_id.clone() else {
             return;
         };
-        let mut to_download: Vec<(String, String)> = Vec::new(); // (address, url)
+        let mut download = Vec::new();
         for message in &self.messages {
-            let key = message.from_addr.to_ascii_lowercase();
-            if self.avatars.contains_key(&key) {
-                continue;
-            }
-            let avatar =
-                service.resolve_avatar(&account_id, &message.from_name, &message.from_addr);
-            if let Some(url) = avatar.photo_url.clone()
-                && !self.avatar_loading.contains(&key)
-            {
-                self.avatar_loading.insert(key.clone());
-                to_download.push((message.from_addr.clone(), url));
-            }
-            self.avatars.insert(key, avatar);
+            Self::prefetch_one_avatar(
+                &service,
+                &account_id,
+                &mut self.avatars,
+                &mut self.avatar_loading,
+                &mut download,
+                &message.from_name,
+                &message.from_addr,
+            );
         }
+        self.start_avatar_downloads(download, service, cx);
+    }
+
+    /// Resolves (and queues a download for) one sender avatar, unless it is
+    /// already resolved. Used for list rows and for the open message's
+    /// sender so the reading pane header always gets a photo.
+    #[allow(clippy::too_many_arguments)]
+    fn prefetch_one_avatar(
+        service: &Arc<EmailService>,
+        account_id: &str,
+        avatars: &mut HashMap<String, Avatar>,
+        loading: &mut std::collections::HashSet<String>,
+        download: &mut Vec<(String, String)>,
+        name: &str,
+        address: &str,
+    ) {
+        if address.trim().is_empty() {
+            return;
+        }
+        let key = address.to_ascii_lowercase();
+        if avatars.contains_key(&key) {
+            return;
+        }
+        let avatar = service.resolve_avatar(account_id, name, address);
+        if let Some(url) = avatar.photo_url.clone()
+            && !loading.contains(&key)
+        {
+            loading.insert(key.clone());
+            download.push((address.to_owned(), url));
+        }
+        avatars.insert(key, avatar);
+    }
+
+    fn start_avatar_downloads(
+        &mut self,
+        to_download: Vec<(String, String)>,
+        service: Arc<EmailService>,
+        cx: &mut Context<Self>,
+    ) {
         for (address, url) in to_download {
             let key = address.to_ascii_lowercase();
             let service = service.clone();
@@ -257,6 +305,26 @@ impl Email {
                         // the now-cached photo from disk.
                         this.avatars.remove(&key);
                         this.prefetch_avatars(cx);
+                        if let Some(detail) = this.detail.as_ref() {
+                            let name = detail.summary.from_name.clone();
+                            let address = detail.summary.from_addr.clone();
+                            if address.to_ascii_lowercase() == key
+                                && let Some(service) = this.service()
+                                && let Some(account_id) = this.account_id.clone()
+                            {
+                                let mut download = Vec::new();
+                                Self::prefetch_one_avatar(
+                                    &service,
+                                    &account_id,
+                                    &mut this.avatars,
+                                    &mut this.avatar_loading,
+                                    &mut download,
+                                    &name,
+                                    &address,
+                                );
+                                this.start_avatar_downloads(download, service, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -297,6 +365,7 @@ impl Email {
         let account_id = self.account_id.clone();
         let selection = self.selection;
         let filter = self.search.read(cx).content.to_string();
+        let page_limit = self.page_limit;
         let task = cx.background_executor().spawn(async move {
             let accounts = service.list_accounts()?;
             let account_id = account_id
@@ -304,6 +373,7 @@ impl Email {
                 .or_else(|| accounts.first().map(|status| status.account.id.clone()));
             let mut folders = Vec::new();
             let mut messages = Vec::new();
+            let mut total = 0i64;
             let mut rules = Vec::new();
             let mut live_status = None;
             if let Some(id) = account_id.as_deref() {
@@ -313,12 +383,24 @@ impl Email {
                     if !filter.is_empty() {
                         query.query = Some(filter);
                     }
+                    query.limit = page_limit.clamp(1, 500);
                     messages = service.messages(&query)?;
+                    total = service
+                        .count_messages(&query)
+                        .unwrap_or(messages.len() as i64);
                 }
                 rules = service.list_rules(Some(id)).unwrap_or_default();
                 live_status = service.live_status(id);
             }
-            Ok::<_, String>((accounts, account_id, folders, messages, rules, live_status))
+            Ok::<_, String>((
+                accounts,
+                account_id,
+                folders,
+                messages,
+                total,
+                rules,
+                live_status,
+            ))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -329,7 +411,7 @@ impl Email {
                 this.loading = false;
                 this.loaded = true;
                 match result {
-                    Ok((accounts, account_id, folders, messages, rules, live_status)) => {
+                    Ok((accounts, account_id, folders, messages, total, rules, live_status)) => {
                         if this.account_id != account_id {
                             this.selected = None;
                             this.detail = None;
@@ -344,14 +426,10 @@ impl Email {
                         this.account_id = account_id;
                         this.folders = folders;
                         this.messages = messages;
+                        this.total_messages = total;
                         this.list.reset(this.messages.len());
                         this.rules = rules;
-                        if let Some(selected) = this.selected
-                            && !this.messages.iter().any(|message| message.id == selected)
-                        {
-                            this.selected = None;
-                            this.detail = None;
-                        }
+                        this.drop_missing_selection();
                         this.prefetch_avatars(cx);
                     }
                     Err(error) => {
@@ -379,16 +457,22 @@ impl Email {
         self.loading = true;
         let selection = self.selection;
         let filter = self.search.read(cx).content.to_string();
+        let page_limit = self.page_limit;
         let task = cx.background_executor().spawn(async move {
             let mut messages = Vec::new();
+            let mut total = 0i64;
             if let Some(mut query) = selection.query(&account_id) {
                 let filter = filter.trim().to_owned();
                 if !filter.is_empty() {
                     query.query = Some(filter);
                 }
+                query.limit = page_limit.clamp(1, 500);
                 messages = service.messages(&query)?;
+                total = service
+                    .count_messages(&query)
+                    .unwrap_or(messages.len() as i64);
             }
-            Ok::<_, String>(messages)
+            Ok::<_, String>((messages, total))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -398,15 +482,11 @@ impl Email {
                 }
                 this.loading = false;
                 match result {
-                    Ok(messages) => {
+                    Ok((messages, total)) => {
                         this.messages = messages;
+                        this.total_messages = total;
                         this.list.reset(this.messages.len());
-                        if let Some(selected) = this.selected
-                            && !this.messages.iter().any(|message| message.id == selected)
-                        {
-                            this.selected = None;
-                            this.detail = None;
-                        }
+                        this.drop_missing_selection();
                         this.prefetch_avatars(cx);
                     }
                     Err(error) => {
@@ -429,6 +509,9 @@ impl Email {
         self.selected = None;
         self.detail = None;
         self.detail_error = None;
+        self.confirm_delete = false;
+        self.page_limit = PAGE_SIZE;
+        self.total_messages = 0;
         self.refresh(cx);
     }
 
@@ -441,7 +524,37 @@ impl Email {
         self.detail = None;
         self.detail_error = None;
         self.move_menu_open = false;
+        self.confirm_delete = false;
+        self.page_limit = PAGE_SIZE;
+        self.total_messages = 0;
+        self.messages.clear();
         self.list.reset(0);
+        self.reload_list(cx);
+    }
+
+    /// Drops the selection when its row left the list (a sync pruned it as
+    /// deleted on the server, or an action reloaded the folder) and surfaces
+    /// the pending reading-pane error as a banner instead of losing it.
+    fn drop_missing_selection(&mut self) {
+        if let Some(selected) = self.selected
+            && !self.messages.iter().any(|message| message.id == selected)
+        {
+            self.selected = None;
+            self.detail = None;
+            self.body_loading = false;
+            self.confirm_delete = false;
+            if let Some(error) = self.detail_error.take() {
+                self.error = Some(error);
+            }
+        }
+    }
+
+    /// Loads the next page of the current folder.
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.messages.len() >= self.total_messages as usize {
+            return;
+        }
+        self.page_limit = (self.page_limit + PAGE_SIZE).min(500);
         self.reload_list(cx);
     }
 
@@ -450,9 +563,16 @@ impl Email {
     /// preferences (per-message, per-sender, per-account) so images load
     /// automatically when the user allowed them.
     fn select(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.selected == Some(id) {
+        // Clicking the open message again is a no-op, unless the last load
+        // failed: then it retries (same path as the Retry button).
+        if self.selected == Some(id)
+            && self.detail_error.is_none()
+            && (self.detail.is_some() || self.detail_loading || self.body_loading)
+        {
             return;
         }
+        self.move_menu_open = false;
+        self.confirm_delete = false;
         self.selected = Some(id);
         self.detail = None;
         self.detail_error = None;
@@ -490,7 +610,27 @@ impl Email {
                         }
                         let pending = detail.body_pending;
                         let has_remote = detail.has_remote_images;
+                        let sender_name = detail.summary.from_name.clone();
+                        let sender_addr = detail.summary.from_addr.clone();
                         this.detail = Some(detail);
+                        // The reading-pane header avatar may belong to a
+                        // sender that is not in the visible list (e.g. a
+                        // search result opened earlier): resolve it too.
+                        if let (Some(service), Some(account_id)) =
+                            (this.service(), this.account_id.clone())
+                        {
+                            let mut download = Vec::new();
+                            Self::prefetch_one_avatar(
+                                &service,
+                                &account_id,
+                                &mut this.avatars,
+                                &mut this.avatar_loading,
+                                &mut download,
+                                &sender_name,
+                                &sender_addr,
+                            );
+                            this.start_avatar_downloads(download, service, cx);
+                        }
                         if pending {
                             this.fetch_body(id, cx);
                         } else {
@@ -525,6 +665,7 @@ impl Email {
         self.detail_generation += 1;
         let generation = self.detail_generation;
         self.body_loading = true;
+        self.detail_error = None;
         let task = cx.background_executor().spawn(async move {
             let auto_show = service.should_auto_show_images(id);
             let result = service.fetch_body(id);
@@ -549,7 +690,15 @@ impl Email {
                     }
                     Err(error) => {
                         log::error!("Email body download failed: {error}");
+                        let gone = error == NO_SUCH_MESSAGE_ERROR;
                         this.detail_error = Some(error);
+                        // Reconcile with the cache: if the row was pruned as
+                        // gone from the server, `refresh` drops the selection
+                        // and surfaces the error as a banner; a transient
+                        // network failure keeps the message with Retry.
+                        if gone {
+                            this.refresh(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -638,6 +787,7 @@ impl Email {
             return;
         }
         self.acting = true;
+        self.confirm_delete = false;
         self.detail_error = None;
         let task = cx
             .background_executor()
@@ -758,7 +908,44 @@ impl Email {
         let Some(id) = self.selected else {
             return;
         };
+        self.confirm_delete = false;
         self.message_action(cx, move |service| service.delete_message(id), true);
+    }
+
+    /// Moves a message out of Trash back to Inbox.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.confirm_delete = false;
+        self.message_action(
+            cx,
+            move |service| service.move_to_special(id, SpecialFolder::Inbox),
+            true,
+        );
+    }
+
+    /// True when the open folder is the Trash smart entry.
+    fn in_trash(&self) -> bool {
+        self.selection == Selection::Smart(SmartFolder::Trash)
+    }
+
+    /// Opens the inline confirmation before permanently deleting a message
+    /// that already sits in Trash.
+    fn request_delete(&mut self, cx: &mut Context<Self>) {
+        if self.in_trash() {
+            if self.selected.is_some() {
+                self.confirm_delete = true;
+                cx.notify();
+            }
+        } else {
+            self.trash(cx);
+        }
+    }
+
+    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete = false;
+        cx.notify();
     }
 
     fn move_to_folder(&mut self, folder_id: i64, cx: &mut Context<Self>) {
@@ -836,7 +1023,7 @@ impl Email {
                     Ok(path) => this.notice = Some(format!("Saved to {}", path.to_string_lossy())),
                     Err(error) => {
                         log::error!("Email attachment download failed: {error}");
-                        this.detail_error = Some(error);
+                        this.error = Some(error);
                     }
                 }
                 cx.notify();
@@ -884,7 +1071,7 @@ impl Email {
                             }
                         }
                     }
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -947,9 +1134,13 @@ impl Email {
 
     fn on_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if self.compose.is_some() {
+        if let Some(compose) = self.compose.as_mut() {
             if key == "escape" {
-                self.close_compose(cx);
+                if compose.confirming {
+                    compose.confirming = false;
+                } else {
+                    self.close_compose(cx);
+                }
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -959,7 +1150,9 @@ impl Email {
         let typing = self.search.focus_handle(cx).is_focused(window);
         match key {
             "escape" => {
-                if self.move_menu_open {
+                if self.confirm_delete {
+                    self.confirm_delete = false;
+                } else if self.move_menu_open {
                     self.move_menu_open = false;
                 } else {
                     cx.emit(Event::Close);
@@ -972,9 +1165,10 @@ impl Email {
             "a" if !typing => self.reply(true, cx),
             "f" if !typing => self.forward(cx),
             "e" if !typing => self.archive(cx),
-            "#" | "delete" if !typing => self.trash(cx),
+            "#" | "delete" if !typing => self.request_delete(cx),
             "s" if !typing => self.toggle_flagged(cx),
             "u" if !typing => self.toggle_unread(cx),
+            "c" if !typing => self.new_message(cx),
             _ => return,
         }
         cx.stop_propagation();

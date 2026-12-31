@@ -127,13 +127,37 @@ impl RawFolder {
         if attr("\\drafts") || is_named(&self.name, &["drafts", "draft", "borradores"]) {
             return SpecialFolder::Drafts;
         }
-        if attr("\\archive") || is_named(&self.name, &["archive", "archivo", "all mail"]) {
+        // Gmail's All Mail advertises the RFC 6154 `\All` attribute (its
+        // localized names include "Todos" and "All Mail"), which plays the
+        // role of an archive folder. Without `\all` Gmail accounts showed
+        // Archive as an empty smart entry and archiving failed.
+        if attr("\\archive")
+            || attr("\\all")
+            || is_named(
+                &self.name,
+                &[
+                    "archive",
+                    "archivo",
+                    "all mail",
+                    "all",
+                    "todos",
+                    "todo el correo",
+                ],
+            )
+        {
             return SpecialFolder::Archive;
         }
         if attr("\\trash")
             || is_named(
                 &self.name,
-                &["trash", "deleted", "deleted messages", "papelera"],
+                &[
+                    "trash",
+                    "deleted",
+                    "deleted items",
+                    "deleted messages",
+                    "papelera",
+                    "papelera de reciclaje",
+                ],
             )
         {
             return SpecialFolder::Trash;
@@ -149,15 +173,70 @@ impl RawFolder {
         SpecialFolder::Custom
     }
 
-    /// The display name: the last path segment.
+    /// The display name: the last path segment, with IMAP's modified UTF-7
+    /// decoded so non-ASCII folder names read naturally ("Suscripción"
+    /// instead of "Suscripci&APM-n"). The raw `name` stays untouched because
+    /// SELECT/COPY/APPEND need the encoded wire form.
     pub fn display_name(&self) -> String {
         let delimiter = self.delimiter.as_deref().unwrap_or("/");
-        self.name
-            .rsplit(delimiter)
-            .next()
-            .unwrap_or(&self.name)
-            .to_owned()
+        let leaf = self.name.rsplit(delimiter).next().unwrap_or(&self.name);
+        decode_modified_utf7(leaf)
     }
+}
+
+/// Decodes IMAP's modified UTF-7 (RFC 3501 §5.1.3) for display: `&` opens a
+/// modified-BASE64 UTF-16BE run ended by `-` (`,` stands for `/`, padding is
+/// omitted) and `&-` is a literal `&`. Text outside shifts is copied as-is;
+/// malformed runs are returned verbatim.
+pub fn decode_modified_utf7(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        if let Some(decoded_rest) = after.strip_prefix('-') {
+            out.push('&');
+            rest = decoded_rest;
+            continue;
+        }
+        let Some(end) = after.find('-') else {
+            // Unterminated shift: keep the raw remainder.
+            out.push('&');
+            out.push_str(after);
+            return out;
+        };
+        let encoded = &after[..end];
+        match decode_utf16_base64(encoded) {
+            Some(text) => out.push_str(&text),
+            None => {
+                out.push('&');
+                out.push_str(encoded);
+                out.push('-');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_utf16_base64(encoded: &str) -> Option<String> {
+    use base64::Engine;
+    let mut normalized: String = encoded.replace(',', "/");
+    while !normalized.len().is_multiple_of(4) {
+        normalized.push('=');
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(normalized.as_bytes())
+        .ok()?;
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+    char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .ok()
 }
 
 fn is_named(name: &str, candidates: &[&str]) -> bool {
@@ -430,16 +509,50 @@ impl ImapSession {
             .collect())
     }
 
-    /// Downloads a full raw message.
-    pub fn fetch_full(&mut self, uid: u32) -> Result<Vec<u8>, String> {
+    /// Downloads a full raw message. `Ok(None)` means the server returned no
+    /// row for that UID in the selected mailbox: the message was moved,
+    /// expunged or deleted elsewhere and the local cache row is stale.
+    pub fn fetch_full(&mut self, uid: u32) -> Result<Option<Vec<u8>>, String> {
         let fetches = self
             .session
             .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
             .map_err(|error| format!("UID FETCH BODY: {error}"))?;
-        fetches
-            .iter()
-            .find_map(|fetch| fetch.body().map(<[u8]>::to_vec))
+        let Some(row) = fetches.iter().find(|fetch| fetch.uid == Some(uid)) else {
+            return Ok(None);
+        };
+        row.body()
+            .map(|body| Some(body.to_vec()))
             .ok_or_else(|| format!("Message {uid} returned no body"))
+    }
+
+    /// Every UID currently present in the selected mailbox (UID SEARCH ALL).
+    /// Used to prune cached rows whose message no longer exists on the server.
+    pub fn search_all_uids(&mut self) -> Result<std::collections::HashSet<u32>, String> {
+        self.session
+            .uid_search("ALL")
+            .map_err(|error| format!("UID SEARCH ALL: {error}"))
+    }
+
+    /// True when the server advertises `capability` in its CAPABILITY list.
+    pub fn supports(&mut self, capability: &str) -> bool {
+        self.session
+            .capabilities()
+            .map(|caps| caps.has_str(capability))
+            .unwrap_or(false)
+    }
+
+    /// Moves a message to another mailbox. Prefers the atomic MOVE extension
+    /// (RFC 6851) when advertised; otherwise COPY + `\Deleted` + EXPUNGE.
+    pub fn move_to(&mut self, uid: u32, destination: &str) -> Result<(), String> {
+        if self.supports("MOVE") {
+            let escaped = destination.replace('\\', "\\\\").replace('"', "\\\"");
+            self.session
+                .run_command_and_check_ok(format!("UID MOVE {uid} \"{escaped}\""))
+                .map_err(|error| format!("UID MOVE to {destination}: {error}"))
+        } else {
+            self.copy(uid, destination)?;
+            self.delete(uid)
+        }
     }
 
     /// Adds and/or removes flags. `add`/`remove` are IMAP flag atoms.
@@ -618,6 +731,51 @@ mod tests {
         );
         assert_eq!(folder("Projects/2024", &[]).display_name(), "2024");
         assert!(folder("Lists", &["\\Noselect"]).no_select());
+        // Gmail's All Mail carries \All and localized names like "Todos".
+        assert_eq!(
+            folder("[Gmail]/Todos", &["\\All", "\\HasNoChildren"]).special(),
+            super::super::types::SpecialFolder::Archive
+        );
+        assert_eq!(
+            folder("[Gmail]/Papelera", &["\\Trash"]).special(),
+            super::super::types::SpecialFolder::Trash
+        );
+        assert_eq!(
+            folder("[Gmail]/Enviados", &["\\Sent"]).special(),
+            super::super::types::SpecialFolder::Sent
+        );
+        assert_eq!(
+            folder("[Gmail]/Borradores", &["\\Drafts"]).special(),
+            super::super::types::SpecialFolder::Drafts
+        );
+        assert_eq!(
+            folder("Deleted Items", &[]).special(),
+            super::super::types::SpecialFolder::Trash
+        );
+        // "Important" is not a role we map; it stays a custom folder.
+        assert_eq!(
+            folder("[Gmail]/Importantes", &["\\Important"]).special(),
+            super::super::types::SpecialFolder::Custom
+        );
+    }
+
+    #[test]
+    fn modified_utf7_folder_names_decode_for_display() {
+        let folder = |name: &str| RawFolder {
+            name: name.into(),
+            delimiter: Some("/".into()),
+            attributes: Vec::new(),
+        };
+        assert_eq!(folder("INBOX").display_name(), "INBOX");
+        assert_eq!(folder("Suscripci&APM-n").display_name(), "Suscripción");
+        assert_eq!(folder("[Gmail]/Papelera").display_name(), "Papelera");
+        assert_eq!(folder("A &- B").display_name(), "A & B");
+        assert_eq!(decode_modified_utf7("A&AOk-ble"), "Aéble");
+        assert_eq!(decode_modified_utf7("plain-text"), "plain-text");
+        assert_eq!(decode_modified_utf7("&"), "&");
+        // Unterminated or malformed shifts are returned verbatim.
+        assert_eq!(decode_modified_utf7("bad&run"), "bad&run");
+        assert_eq!(decode_modified_utf7("x&!!!-y"), "x&!!!-y");
     }
 
     #[test]

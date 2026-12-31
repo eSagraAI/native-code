@@ -24,6 +24,12 @@ static GLOBAL: OnceLock<Arc<EmailService>> = OnceLock::new();
 /// Returned when a sync for the same account is already in flight.
 pub(crate) const SYNC_BUSY_MESSAGE: &str = "A sync is already running for this account";
 
+/// Returned by `fetch_body` when the UID no longer exists on the server (the
+/// message was moved, expunged or deleted elsewhere). The stale cache row is
+/// removed before returning it.
+pub const NO_SUCH_MESSAGE_ERROR: &str =
+    "This message is no longer on the server. It was removed from your local cache.";
+
 type CredentialResolver =
     dyn Fn(&EmailAccount) -> Result<(String, Zeroizing<String>), String> + Send + Sync;
 
@@ -499,7 +505,7 @@ impl EmailService {
     /// rows (offline drafts) already carry their body. Uses the connection
     /// pool so repeat fetches skip the IMAP handshake.
     pub fn fetch_body(&self, message_id: i64) -> Result<MessageDetail, String> {
-        let (account, folder_path, uid, pending) = {
+        let (account, folder_path, folder_id, uid, pending) = {
             let store = self.store()?;
             let summary = store
                 .get_summary(message_id)?
@@ -513,6 +519,7 @@ impl EmailService {
             (
                 account,
                 folder.path,
+                summary.folder_id,
                 summary.uid,
                 EmailStore::is_pending_uid(summary.uid),
             )
@@ -523,10 +530,20 @@ impl EmailService {
                 .ok_or_else(|| format!("No message {message_id}"));
         }
         let raw = self.with_session(&account, |session| {
-            session
-                .select(&folder_path)
-                .and_then(|_| session.fetch_full(uid))
+            session.select(&folder_path)?;
+            session.fetch_full(uid)
         })?;
+        let Some(raw) = raw else {
+            // The message was moved, expunged or deleted elsewhere after the
+            // header sync cached this row. Drop the stale row so the list
+            // stays trustworthy and return a clear error for the reading pane.
+            let store = self.store()?;
+            let _ = store.delete_message(message_id);
+            let _ = store.refresh_folder_counters(folder_id);
+            drop(store);
+            self.publish_local(&account.id);
+            return Err(NO_SUCH_MESSAGE_ERROR.to_owned());
+        };
         let parsed = mime::parse_message(&raw)?;
         self.store_parsed_body(message_id, &parsed)?;
         self.message(message_id)?
@@ -654,10 +671,10 @@ impl EmailService {
         Ok(())
     }
 
-    /// Moves a message to another folder (server copy+delete, then an
+    /// Moves a message to another folder (server MOVE/COPY+delete, then an
     /// immediate target-folder sync so it appears there at once).
     pub fn move_message(&self, message_id: i64, target_folder_id: i64) -> Result<(), String> {
-        let (account, source_path, uid, target_path, pending) = {
+        let (account, source_path, source_folder_id, uid, target_path, pending) = {
             let store = self.store()?;
             let summary = store
                 .get_summary(message_id)?
@@ -674,15 +691,20 @@ impl EmailService {
             (
                 account,
                 source.path,
+                summary.folder_id,
                 summary.uid,
                 target.path,
                 EmailStore::is_pending_uid(summary.uid),
             )
         };
+        if source_folder_id == target_folder_id {
+            return Ok(());
+        }
         if pending {
             // Local-only row: just move it.
             let store = self.store()?;
             store.move_message(message_id, target_folder_id, uid)?;
+            let _ = store.refresh_folder_counters(source_folder_id);
             let _ = store.refresh_folder_counters(target_folder_id);
             drop(store);
             self.publish_local(&account.id);
@@ -690,10 +712,10 @@ impl EmailService {
         }
         let result = self.with_session(&account, |session| {
             session.select(&source_path)?;
-            session.copy(uid, &target_path)?;
-            session.delete(uid)?;
+            session.move_to(uid, &target_path)?;
             let store = self.store()?;
             let _ = store.delete_message(message_id);
+            let _ = store.refresh_folder_counters(source_folder_id);
             let _ = store.refresh_folder_counters(target_folder_id);
             let _ = sync::sync_one_folder(&store, session, &account, &target_path);
             Ok(())
@@ -704,20 +726,60 @@ impl EmailService {
         result
     }
 
-    /// Moves a message to a special folder (archive/trash).
+    /// Moves a message to a special folder (archive/trash/inbox).
     pub fn move_to_special(&self, message_id: i64, special: SpecialFolder) -> Result<(), String> {
-        let account_id = self
-            .store()?
-            .get_summary(message_id)?
-            .map(|summary| summary.account_id)
-            .ok_or_else(|| format!("No message {message_id}"))?;
+        let (account, source_special) = {
+            let store = self.store()?;
+            let summary = store
+                .get_summary(message_id)?
+                .ok_or_else(|| format!("No message {message_id}"))?;
+            let source = store
+                .get_folder(summary.folder_id)?
+                .ok_or_else(|| "Message folder is gone".to_owned())?;
+            let account = store
+                .get_account(&summary.account_id)?
+                .ok_or_else(|| "Message account is gone".to_owned())?;
+            (account, source.special)
+        };
         let target = self
             .store()?
-            .list_folders(&account_id)?
+            .list_folders(&account.id)?
             .into_iter()
             .find(|folder| folder.special == special)
             .ok_or_else(|| format!("No {:?} folder for this account", special))?;
+        // Gmail/Workspace style All Mail (`\All`): the message already lives
+        // there; archiving only removes it from the folder it is shown in.
+        // Never do that from Trash, Spam or Drafts, where expunging would
+        // delete the message instead of archiving it.
+        if special == SpecialFolder::Archive
+            && !matches!(
+                source_special,
+                SpecialFolder::Archive
+                    | SpecialFolder::Trash
+                    | SpecialFolder::Spam
+                    | SpecialFolder::Drafts
+            )
+            && self.folder_has_all_attribute(&account, &target.path)
+        {
+            return self.delete_message(message_id);
+        }
         self.move_message(message_id, target.id)
+    }
+
+    /// True when the folder carries the RFC 6154 `\All` attribute (Gmail's
+    /// All Mail / Todos), so moving into it is meaningless and archiving is a
+    /// remove-from-current-folder operation.
+    fn folder_has_all_attribute(&self, account: &EmailAccount, path: &str) -> bool {
+        self.with_session(account, |session| {
+            Ok(session.list_folders()?.into_iter().any(|folder| {
+                folder.name == path
+                    && folder
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.eq_ignore_ascii_case("\\all"))
+            }))
+        })
+        .unwrap_or(false)
     }
 
     /// Deletes a message (server \Deleted + expunge, local row removed).
@@ -938,9 +1000,16 @@ impl EmailService {
     /// Prefills a reply compose. `all` includes every original recipient
     /// except the account itself.
     pub fn build_reply(&self, message_id: i64, all: bool) -> Result<ComposeInput, String> {
-        let detail = self
+        let mut detail = self
             .message(message_id)?
             .ok_or_else(|| format!("No message {message_id}"))?;
+        // Replies quote the original: make sure the body is cached first
+        // (headers-only rows arrive with `body_pending`).
+        if detail.body_pending {
+            if let Ok(fetched) = self.fetch_body(message_id) {
+                detail = fetched;
+            }
+        }
         let summary = &detail.summary;
         let own = summary.account_id.clone();
         let account = self
@@ -982,7 +1051,12 @@ impl EmailService {
             .collect::<Vec<_>>()
             .join("\n");
         let date = format_date(summary.date_ms);
-        let body = format!("\n\n---\nOn {date}, {} wrote:\n{quoted}", summary.from_name);
+        let quoted_name = if summary.from_name.trim().is_empty() {
+            summary.from_addr.as_str()
+        } else {
+            summary.from_name.as_str()
+        };
+        let body = format!("\n\n---\nOn {date}, {quoted_name} wrote:\n{quoted}");
         to.retain(|mailbox| !mailbox.address.is_empty());
         Ok(ComposeInput {
             account_id: own,
@@ -1006,9 +1080,14 @@ impl EmailService {
 
     /// Prefills a forward compose.
     pub fn build_forward(&self, message_id: i64) -> Result<ComposeInput, String> {
-        let detail = self
+        let mut detail = self
             .message(message_id)?
             .ok_or_else(|| format!("No message {message_id}"))?;
+        if detail.body_pending {
+            if let Ok(fetched) = self.fetch_body(message_id) {
+                detail = fetched;
+            }
+        }
         let summary = &detail.summary;
         let subject = if summary.subject.to_ascii_lowercase().starts_with("fwd:") {
             summary.subject.clone()
@@ -1071,10 +1150,10 @@ impl EmailService {
             .attachment_part_index(attachment_id)?
             .unwrap_or(0);
         let raw = self.with_session(&account, |session| {
-            session
-                .select(&folder_path)
-                .and_then(|_| session.fetch_full(uid))
+            session.select(&folder_path)?;
+            session.fetch_full(uid)
         })?;
+        let raw = raw.ok_or_else(|| NO_SUCH_MESSAGE_ERROR.to_owned())?;
         let parsed = mime::parse_message(&raw)?;
         let part = parsed
             .attachments
@@ -1140,11 +1219,10 @@ impl EmailService {
             None => HashMap::new(),
             Some((account, folder_path, uid)) => {
                 match self.with_session(&account, |session| {
-                    session
-                        .select(&folder_path)
-                        .and_then(|_| session.fetch_full(uid))
+                    session.select(&folder_path)?;
+                    session.fetch_full(uid)
                 }) {
-                    Ok(raw) => match mime::parse_message(&raw) {
+                    Ok(Some(raw)) => match mime::parse_message(&raw) {
                         Ok(parsed) => parsed
                             .attachments
                             .into_iter()
@@ -1156,7 +1234,7 @@ impl EmailService {
                             .collect(),
                         Err(_) => HashMap::new(),
                     },
-                    Err(_) => HashMap::new(),
+                    Ok(None) | Err(_) => HashMap::new(),
                 }
             }
         };
@@ -1348,17 +1426,19 @@ impl EmailService {
         self.root.join("avatar-cache")
     }
 
-    /// Resolves the avatar for a sender. Remote photo lookup is allowed when
-    /// the account opted into remote images (same privacy switch as message
-    /// images: no unexpected network requests to gravatar/favicon servers).
+    /// Resolves the avatar for a sender: cached photo, else the generated
+    /// initials plus the gravatar/favicon URL to fetch. Avatar photos are not
+    /// gated on the remote-images switch: the switch governs tracking pixels
+    /// and remote content inside message bodies, while avatars are a sender
+    /// identity fetched once (hash → gravatar, domain → favicon) and cached
+    /// on disk. The generated initials remain the offline fallback.
     pub fn resolve_avatar(
         &self,
-        account_id: &str,
+        _account_id: &str,
         name: &str,
         address: &str,
     ) -> super::avatar::Avatar {
-        let allow_remote = self.images_allowed_for_account(account_id);
-        super::avatar::resolve(&self.avatar_cache_dir(), name, address, allow_remote)
+        super::avatar::resolve(&self.avatar_cache_dir(), name, address, true)
     }
 
     /// Downloads and caches the remote avatar photo for a sender. Called by

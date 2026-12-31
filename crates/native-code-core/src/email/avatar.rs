@@ -135,8 +135,35 @@ fn find_cached(cache_dir: &Path, key: &str) -> Option<PathBuf> {
 }
 
 /// Downloads a remote avatar into the cache. Returns the cached path.
-/// Only http(s) image responses are accepted; failures are non-fatal.
+/// Tries `url` first (gravatar by default) and falls back to the sender's
+/// domain favicon when gravatar has no photo (its `d=404` answer) or the
+/// request fails: without this fallback the favicon URL was never reached
+/// because gravatar always produced a URL. Only http(s) image responses are
+/// accepted; failures are non-fatal.
 pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<PathBuf, String> {
+    let mut last_error = String::new();
+    for candidate in avatar_urls(address, url) {
+        match fetch_avatar_url(cache_dir, address, &candidate) {
+            Ok(path) => return Ok(path),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+/// Ordered URLs to try for one sender: the requested photo first (gravatar
+/// by default), then the domain favicon as fallback.
+fn avatar_urls(address: &str, url: &str) -> Vec<String> {
+    let mut urls = vec![url.to_owned()];
+    if let Some(favicon) = favicon_url(address) {
+        if favicon != url {
+            urls.push(favicon);
+        }
+    }
+    urls
+}
+
+fn fetch_avatar_url(cache_dir: &Path, address: &str, url: &str) -> Result<PathBuf, String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("Unsupported avatar URL".into());
     }
@@ -145,13 +172,19 @@ pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<Pat
         .timeout(std::time::Duration::from_secs(10))
         .call()
         .map_err(|e| format!("Avatar fetch: {e}"))?;
-    let content_type = response.content_type().to_owned();
+    let content_type = response
+        .content_type()
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if !content_type.starts_with("image/") {
         return Err(format!("Not an image: {content_type}"));
     }
     let ext = match content_type.as_str() {
         "image/png" => "png",
-        "image/jpeg" => "jpg",
+        "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
@@ -167,10 +200,24 @@ pub fn download_avatar(cache_dir: &Path, address: &str, url: &str) -> Result<Pat
     if bytes.is_empty() {
         return Err("Empty avatar".into());
     }
+    // Some proxies never send image/* for favicons; only accept bytes that
+    // actually start like an image to avoid caching HTML error pages.
+    if !looks_like_image(&bytes) {
+        return Err("Response is not an image".into());
+    }
     let key = gravatar_hash(address);
     let path = cache_dir.join(format!("{key}.{ext}"));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+fn looks_like_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF8")
+        || bytes.starts_with(b"RIFF")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
+        || bytes.starts_with(&[0x00, 0x00, 0x02, 0x00])
 }
 
 #[cfg(test)]
@@ -227,6 +274,29 @@ mod tests {
             AvatarKind::Photo(path) => assert_eq!(path, cached),
             AvatarKind::Generated { .. } => panic!("expected cached photo"),
         }
+    }
+
+    #[test]
+    fn avatar_urls_fall_back_from_gravatar_to_the_domain_favicon() {
+        let gravatar = gravatar_url("alice@example.com", 128).expect("gravatar url");
+        let urls = avatar_urls("alice@example.com", &gravatar);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0], gravatar);
+        assert!(urls[1].contains("favicons?domain=example.com"));
+        // A non-address has no favicon fallback and tries only what was given.
+        assert_eq!(
+            avatar_urls("not-an-address", "https://example.com/a.png"),
+            vec!["https://example.com/a.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn image_bytes_are_validated_by_signature() {
+        assert!(looks_like_image(&[0x89, b'P', b'N', b'G', 0x0D]));
+        assert!(looks_like_image(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(looks_like_image(b"GIF89a"));
+        assert!(!looks_like_image(b"<html>not an image</html>"));
+        assert!(!looks_like_image(b""));
     }
 
     #[test]
