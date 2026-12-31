@@ -99,13 +99,24 @@ pub fn generated_style(address: &str) -> (f32, f32) {
 /// Resolves the avatar for a sender: cached photo if present, otherwise the
 /// generated initials style plus the URL to fetch.
 pub fn resolve(cache_dir: &Path, name: &str, address: &str, allow_remote: bool) -> Avatar {
-    // Already-cached photo wins (keyed by address hash, any extension).
+    // Already-cached photos win, in preference order: Gravatar (keyed by the
+    // address hash) then the domain favicon (keyed by address + favicon URL,
+    // so a favicon never poses as a Gravatar cache hit).
     let key = gravatar_hash(address);
     if let Some(path) = find_cached(cache_dir, &key) {
         return Avatar {
             kind: AvatarKind::Photo(path),
             photo_url: None,
         };
+    }
+    if let Some(favicon) = favicon_url(address) {
+        let favicon_key = cache_key(address, &favicon);
+        if let Some(path) = find_cached(cache_dir, &favicon_key) {
+            return Avatar {
+                kind: AvatarKind::Photo(path),
+                photo_url: None,
+            };
+        }
     }
     let (lightness, hue) = generated_style(address);
     let photo_url = if allow_remote {
@@ -123,7 +134,20 @@ pub fn resolve(cache_dir: &Path, name: &str, address: &str, allow_remote: bool) 
     }
 }
 
-/// Finds a cached avatar file for an address hash, any known extension.
+/// Cache key for one avatar URL: the bare address hash for Gravatar (so
+/// existing cache files keep working) and `<address-hash>-<url-hash>` for
+/// any other source such as the domain favicon.
+fn cache_key(address: &str, url: &str) -> String {
+    let base = gravatar_hash(address);
+    if url.starts_with("https://www.gravatar.com/avatar/") {
+        return base;
+    }
+    let digest = Md5::digest(url.as_bytes());
+    let url_hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{base}-{url_hash}")
+}
+
+/// Finds a cached avatar file for a cache key, any known extension.
 fn find_cached(cache_dir: &Path, key: &str) -> Option<PathBuf> {
     for ext in ["png", "jpg", "jpeg", "gif", "webp", "ico", "img"] {
         let path = cache_dir.join(format!("{key}.{ext}"));
@@ -205,7 +229,7 @@ fn fetch_avatar_url(cache_dir: &Path, address: &str, url: &str) -> Result<PathBu
     if !looks_like_image(&bytes) {
         return Err("Response is not an image".into());
     }
-    let key = gravatar_hash(address);
+    let key = cache_key(address, url);
     let path = cache_dir.join(format!("{key}.{ext}"));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path)
@@ -292,6 +316,38 @@ mod tests {
             avatar_urls("not-an-address", "https://example.com/a.png"),
             vec!["https://example.com/a.png".to_owned()]
         );
+    }
+
+    #[test]
+    fn cache_keys_separate_gravatar_from_the_domain_favicon() {
+        let address = "alice@example.com";
+        let gravatar = gravatar_url(address, 128).expect("gravatar");
+        let favicon = favicon_url(address).expect("favicon");
+        assert_eq!(cache_key(address, &gravatar), gravatar_hash(address));
+        let favicon_key = cache_key(address, &favicon);
+        assert_ne!(favicon_key, gravatar_hash(address));
+        assert!(favicon_key.starts_with(&format!("{}-", gravatar_hash(address))));
+        // A cached favicon resolves as a photo on its own key; a cached
+        // gravatar wins over it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(format!("{favicon_key}.png")), b"x").expect("write");
+        let avatar = resolve(dir.path(), "Alice", address, false);
+        assert!(matches!(avatar.kind, AvatarKind::Photo(_)));
+        assert!(avatar.photo_url.is_none());
+        std::fs::write(
+            dir.path().join(format!("{}.png", gravatar_hash(address))),
+            b"y",
+        )
+        .expect("write");
+        let avatar = resolve(dir.path(), "Alice", address, false);
+        let expected = format!("{}.png", gravatar_hash(address));
+        match avatar.kind {
+            AvatarKind::Photo(path) => assert_eq!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(expected.as_str())
+            ),
+            other => panic!("expected gravatar photo, got {other:?}"),
+        }
     }
 
     #[test]

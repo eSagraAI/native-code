@@ -79,6 +79,9 @@ pub struct EmailService {
     /// fetch_body / set_flags / move / delete skip the TCP+TLS+LOGIN
     /// handshake after the first call.
     pool: Mutex<HashMap<String, PooledSession>>,
+    /// Cached `\All` (Gmail All Mail) answers per `<account>\0<path>`, so
+    /// archiving does not LIST folders over IMAP on every action.
+    all_mail: Mutex<HashMap<String, bool>>,
     credentials: Arc<CredentialResolver>,
     events: tokio::sync::broadcast::Sender<EmailEvent>,
     live: Mutex<Option<Arc<LiveSync>>>,
@@ -112,6 +115,7 @@ impl EmailService {
             root,
             syncing: Mutex::new(HashMap::new()),
             pool: Mutex::new(HashMap::new()),
+            all_mail: Mutex::new(HashMap::new()),
             credentials: Arc::new(resolve),
             events,
             live: Mutex::new(None),
@@ -310,6 +314,9 @@ impl EmailService {
         account.imap = input.imap;
         account.smtp = input.smtp;
         account.updated_ms = now_ms();
+        if let Ok(mut cache) = self.all_mail.lock() {
+            cache.retain(|key, _| !key.starts_with(&format!("{id}\0")));
+        }
         store.upsert_account(&account)?;
         drop(store);
         self.accounts_changed();
@@ -324,6 +331,9 @@ impl EmailService {
             .ok_or_else(|| format!("No email account {id:?}"))?;
         store.delete_account(id)?;
         drop(store);
+        if let Ok(mut cache) = self.all_mail.lock() {
+            cache.retain(|key, _| !key.starts_with(&format!("{id}\0")));
+        }
         self.publish_local(id);
         // The vault entry goes last: local data is already gone.
         if let Ok(vault) = vault() {
@@ -779,16 +789,27 @@ impl EmailService {
     /// All Mail / Todos), so moving into it is meaningless and archiving is a
     /// remove-from-current-folder operation.
     fn folder_has_all_attribute(&self, account: &EmailAccount, path: &str) -> bool {
-        self.with_session(account, |session| {
-            Ok(session.list_folders()?.into_iter().any(|folder| {
-                folder.name == path
-                    && folder
-                        .attributes
-                        .iter()
-                        .any(|attribute| attribute.eq_ignore_ascii_case("\\all"))
-            }))
-        })
-        .unwrap_or(false)
+        let key = format!("{}\0{path}", account.id);
+        if let Ok(cache) = self.all_mail.lock() {
+            if let Some(answer) = cache.get(&key) {
+                return *answer;
+            }
+        }
+        let answer = self
+            .with_session(account, |session| {
+                Ok(session.list_folders()?.into_iter().any(|folder| {
+                    folder.name == path
+                        && folder
+                            .attributes
+                            .iter()
+                            .any(|attribute| attribute.eq_ignore_ascii_case("\\all"))
+                }))
+            })
+            .unwrap_or(false);
+        if let Ok(mut cache) = self.all_mail.lock() {
+            cache.insert(key, answer);
+        }
+        answer
     }
 
     /// Deletes a message (server \Deleted + expunge, local row removed).

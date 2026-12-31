@@ -606,6 +606,29 @@ fn archive_on_an_all_mail_server_removes_from_the_source_only() {
 }
 
 #[test]
+fn uid_move_rejects_command_injection_in_folder_names() {
+    let server = fixture_server().with_move();
+    let account = test_account(server.port(), 1);
+    let config = account.imap.clone();
+    let mut session = imap_client::login(&config, USER, PASS).expect("login");
+    session.select("INBOX").expect("select");
+    let error = session
+        .move_to(1, "Trash\r\nDANGER")
+        .expect_err("CR/LF must be rejected");
+    assert!(error.contains("UID MOVE"), "{error}");
+    assert!(
+        !server
+            .commands()
+            .iter()
+            .any(|command| command.contains("DANGER")),
+        "no command may be injected: {:?}",
+        server.commands()
+    );
+    assert!(server.folder_messages("INBOX").iter().any(|m| m.uid == 1));
+    session.logout().expect("logout");
+}
+
+#[test]
 fn move_uses_the_move_extension_when_the_server_advertises_it() {
     let server = fixture_server().with_move();
     let (_dir, service) = service_for(&server);

@@ -548,10 +548,11 @@ impl ImapSession {
     /// (RFC 6851) when advertised; otherwise COPY + `\Deleted` + EXPUNGE.
     pub fn move_to(&mut self, uid: u32, destination: &str) -> Result<(), String> {
         if self.supports("MOVE") {
-            let escaped = destination.replace('\\', "\\\\").replace('"', "\\\"");
+            // `uid_mv` validates the mailbox name (rejecting CR/LF command
+            // terminators) and quotes/escapes it per RFC 3501.
             self.session
-                .run_command_and_check_ok(format!("UID MOVE {uid} \"{escaped}\""))
-                .map_err(|error| format!("UID MOVE to {destination}: {error}"))
+                .uid_mv(uid.to_string(), destination)
+                .map_err(|error| format!("UID MOVE to {}: {error}", destination.escape_debug()))
         } else {
             self.copy(uid, destination)?;
             self.delete(uid)
