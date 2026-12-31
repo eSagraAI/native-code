@@ -147,9 +147,8 @@ pub(super) fn apply_bot_fields(
             .collect();
     }
     if let Some(mascot) = input.get("mascot").and_then(Value::as_str) {
-        bot.mascot = native_code_core::project_appearance::resolve_mascot(mascot)
-            .ok_or("Unknown mascot")?
-            .into();
+        bot.mascot =
+            native_code_core::project_appearance::resolve_mascot(mascot).ok_or("Unknown mascot")?;
     }
     if let Some(color) = input.get("color").and_then(Value::as_str) {
         bot.color = parse_color(color)?;

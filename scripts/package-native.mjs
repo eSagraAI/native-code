@@ -94,7 +94,7 @@ async function notices(directory) {
   for (const file of [
     "LICENSE",
     "NOTICE",
-    "docs/licenses/LICENSE-BLOUB-MIT",
+    "docs/licenses/LICENSE-BOTIJO-MIT",
     "docs/licenses/LICENSE-CUA-DRIVER-MIT",
     "docs/licenses/LICENSE-GPUI-APACHE",
     "docs/licenses/LICENSE-MERMAID-MIT",

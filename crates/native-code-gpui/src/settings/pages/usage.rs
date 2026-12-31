@@ -769,7 +769,7 @@ mod tests {
         BotSetting {
             id: id.into(),
             name: name.into(),
-            mascot: "bloub".into(),
+            mascot: "ghost".into(),
             color: 0xffffff,
             projects: Vec::new(),
             show: true,

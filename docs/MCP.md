@@ -352,7 +352,7 @@ Salidas compactas en JSON (contenido `text`). Los errores llegan como
 | --- | --- | --- |
 | `bots_list` | `{includeArchived?}` | Lista Bots con su configuración resumida. |
 | `bots_read` | `{id}` | Lee un Bot. |
-| `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `projects` solo admite proyectos conocidos; omitido hereda todos. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
+| `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `mascot` es un id del reparto o `botijo:<forma>/<ojos>/<acabado>` con `~<ánimo>` opcional (ver [BOTS.md](BOTS.md#avatares)). `projects` solo admite proyectos conocidos; omitido hereda todos. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
 | `bots_update` | `{id, …mismos campos…, requestId?}` | Actualiza solo los campos dados. |
 | `bots_archive` / `bots_restore` | `{id, requestId?}` | Archiva (detiene turnos, heartbeats y sub-agentes; conserva archivos, memoria e historial) o restaura. |
 | `bots_send` | `{id, text, botThread?, mode?, requestId?}` | Envía un mensaje de usuario al chat o hilo indicado del Bot; la respuesta llega asíncrona. `mode` es `queue` por defecto (`steer`/`auto` solo intenta unirse a un turno del mismo hilo cuando está permitido y nunca presta permisos de usuario a envíos `unattended`); devuelve `status`, `messageId`, `botThread` y `duplicate`. |

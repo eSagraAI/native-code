@@ -16,6 +16,35 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-31**.
 
+## Botijo avatars (2026-12-31)
+
+Branch `nc/native-1582711701604443-1798722092164` on `dev` (based on `4bf2665`,
+merged `origin/dev` through `fb88636`). Real app runs used their own
+`NATIVE_CODE_DATA_DIR`, user folder and an invented `harbor` project; the
+user's open app was not touched.
+
+**Changes.** `native_code_core::botijo` ports Botijo 0.4.0 and replaces Bloub;
+`bots/avatar.rs` rasterises it in the background in the app and synchronously
+under `cfg(test)` (a test has no frame loop, and a pending still finishing
+mid-test woke the window with an extra frame that advanced the composer motion
+clock); the still shelf evicts only finished drawings so pending views are
+still repainted when their rasterisation lands. `bots/look.rs` is the new
+editor. See "Avatares" in [BOTS.md](BOTS.md#avatares).
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` (Windows) | **OK**; only the known `imap-proto` notice and the pre-existing `HistoryRevision::matches` warning. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui -p native-code-host --all-targets --profile native-dev` | **OK** (exit 0); only pre-existing warnings (`shared.rs`, `malibu.rs`, `web/service.rs`, `runtime.rs`, `shell.rs`, `transcript.rs`, `user_links.rs`, `bots/rooms.rs` test, `activity_tests.rs`); none in the Botijo files. |
+| Same check on Linux x64 (`native-code-linux`, Ubuntu 20.04 container) | **OK**; not run on a Linux desktop. |
+| Same check on macOS x64 (MacBook Pro Intel over SSH) | **OK**. The connection dropped before the core tests ran there, so on macOS the port is compiled, not tested or seen. |
+| Core tests: `botijo`, `project_appearance`, `bot::`, `desktop_preferences`, `app_access`, `mobile` on Windows; `botijo` on Linux | **200 passed, 1 ignored** on Windows; **7 passed** on Linux. Re-run after the final changes: `botijo` **7 passed**, `project_appearance` **8 passed**, `bot::` **117 passed**. The `botijo` ones compare the port with drawings and motion recorded from the original 0.4.0 engine. |
+| GPUI sweep: `bots::`, `project`, `notifications`, `usage`, `unified_nav`, `rooms`, `composer` (334, in five processes with `--test-threads=1`) | **328 passed, 6 failed** before the final fix: `opening_a_session_card_uses_the_shared_sidebar_state`, `bot_chat_renders_the_pending_agent_interaction_card_above_its_composer`, `a_document_deleted_by_the_desktop_while_its_bot_is_inactive_returns_to_documents`, `banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`, `focused_new_button_starts_a_blank_thread_in_the_current_project` and `first_submit_moves_the_painted_composer_down_without_resizing_chat`. The first five also fail by themselves in a clean `dev` checkout at `2e475be`; `first_submit_...` passes 10/10 there and failed 10/10 here while async still rasterisation repainted mid-test; after rasterising stills synchronously under `cfg(test)` it passes here too. |
+| Targeted GPUI tests after the final fix (`--test-threads=1`) | **OK, 0 failed**: `bots::avatar` **8 passed** (including `a_full_shelf_keeps_the_drawings_still_on_their_way`), `conversation::composer_motion_tests::first_submit_moves_the_painted_composer_down_without_resizing_chat` **1 passed**, `settings_color_popover_follows_its_mascot_when_the_window_resizes`, `sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time`, `pinned_bot_hero_card_paints_the_centered_tile_and_reopens_the_chat`, `sidebar_right_click_opens_bot_menu_outside_the_bot_and_edits_its_look`, `room_editor_sidebar_and_delete_flow_render_and_persist` and `bots_column_is_bots_only_without_the_projects_section` (1 each), `bots::tests::room` **6 passed**. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 checks** · **OK — 29 passed, 3 skipped** (macOS-only scripts). |
+| Real app on Windows | Sidebar, chat, composer, room, profile and every tab of the editor seen in the dark theme at 1x and 2x; sidebar, chat, composer and the editor's Cast tab also in the light theme. Native notifications and the phone were not looked at. |
+| CPU over 8 s with five Bots on screen, `native-dev`, busy machine | Window active: 12.3 % of a core before, 14.5 % now. Window in the background: 11.9 % before, 1.2 % now. Private memory: 175 MB before, 122 MB now. One run each, so read them as an order of magnitude. |
+
 ## Aviso proactivo de actualizaciones disponibles (2026-12-31)
 
 Rama `nc/native-4323881268939982-1798727859491` sobre `dev` (`2e475be`).

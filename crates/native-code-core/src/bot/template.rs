@@ -17,7 +17,7 @@ use super::{
 use super::{Proactivity, QuietHours};
 use crate::agent::FallbackTarget;
 use crate::capabilities::CapabilityOverrides;
-use crate::project_appearance::resolve_mascot_id;
+use crate::project_appearance::resolve_mascot;
 use crate::skills::library::{self, SkillDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -493,7 +493,7 @@ impl TemplateBot {
         }
         if self.mascot.trim().is_empty()
             || self.mascot.len() > 64
-            || resolve_mascot_id(self.mascot.trim()).is_none()
+            || resolve_mascot(self.mascot.trim()).is_none()
         {
             return Err(invalid(format!(
                 "bots[{index}].mascot must name a known avatar"
@@ -1309,7 +1309,7 @@ pub fn apply_import(
     let mut outcome_bots = Vec::with_capacity(plans.len());
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     for (template_bot, plan) in template.bots.iter().zip(plans.iter()) {
-        let mascot = resolve_mascot_id(template_bot.mascot.trim()).ok_or("Unknown mascot")?;
+        let mascot = resolve_mascot(template_bot.mascot.trim()).ok_or("Unknown mascot")?;
         let (mut bot, replaced, renamed_from) = match &plan.action {
             BotImportAction::Replace { existing_id, .. } => {
                 let existing = next

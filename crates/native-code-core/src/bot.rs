@@ -383,7 +383,7 @@ impl Bot {
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(40).collect();
         self.role = self.role.trim().chars().take(MAX_ROLE_CHARS).collect();
-        self.mascot = crate::project_appearance::resolve_mascot_id(&self.mascot)
+        self.mascot = crate::project_appearance::resolve_mascot(&self.mascot)
             .unwrap_or_else(|| MASCOTS[0].into());
         if self.color > 0xffffff {
             self.color = COLORS_BOT[0];
@@ -661,7 +661,7 @@ impl Roster {
                 group.id = new_id();
                 ids.insert(group.id.clone());
             }
-            group.mascot = crate::project_appearance::resolve_mascot_id(&group.mascot)
+            group.mascot = crate::project_appearance::resolve_mascot(&group.mascot)
                 .unwrap_or_else(|| MASCOTS[0].into());
             if group.color > 0xffffff {
                 group.color = COLORS_BOT[0];
@@ -1008,9 +1008,9 @@ impl Roster {
             id: new_id(),
             name,
             mascot: match mascot {
-                Some(value) => crate::project_appearance::resolve_mascot(value)
-                    .ok_or("Unknown mascot")?
-                    .to_owned(),
+                Some(value) => {
+                    crate::project_appearance::resolve_mascot(value).ok_or("Unknown mascot")?
+                }
                 None => MASCOTS[0].to_owned(),
             },
             color: color.unwrap_or(COLORS_BOT[0]),
@@ -1077,9 +1077,8 @@ impl Roster {
             group.instructions = instructions.trim().to_owned();
         }
         if let Some(mascot) = mascot {
-            group.mascot = crate::project_appearance::resolve_mascot(mascot)
-                .ok_or("Unknown mascot")?
-                .to_owned();
+            group.mascot =
+                crate::project_appearance::resolve_mascot(mascot).ok_or("Unknown mascot")?;
         }
         if let Some(color) = color {
             group.color = color;

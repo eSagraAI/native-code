@@ -19,6 +19,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   updater state as Settings and the sidebar row. Builds without a native
   installation stay quiet, and window focus refreshes a stale check at most
   every 30 minutes.
+- **In-app email send approval.** Pressing Send opens an approval sheet with
+  From, To, Cc, Bcc, Subject and a body preview; only "Send now" actually
+  sends (Back or Escape returns to the composer). It follows OpenBot's
+  send-approval card while agent tools still cannot send or permanently delete
+  mail.
+- **Message pagination, per-account image preference and quoted bodies.** The
+  list loads 100 rows per page with Load more and shows the total in the
+  header; Settings → Email adds an "Always show remote images" toggle per
+  account; reply and forward fetch the original body before quoting it.
+
+### Changed
+
+- **Bots are now Botijos.** The avatar system is a native Rust port of
+  [Botijo](https://github.com/zamarrowski/botijo) 0.4.0 (MIT, © Sergio
+  Zamarro), replacing Bloub and its 45 embedded textures. Every Bot is a shape
+  (18), a pair of eyes (6) and a finish (9: gloss, matte, pearl, glass, flat,
+  line, plush, crochet and fuzz) painted with its own colour, and moves on
+  springs, so any state flows into the next one.
+- **Avatars react to what the Bot is doing**: they think, work, talk while a
+  reply is being written, listen while you dictate, ask with a badge when they
+  need you, celebrate a finished turn and shake off a failed one. They look at
+  a nearby pointer and hop when hovered. Reduced motion keeps one still drawing
+  per state.
+- **New avatar editor** in the Bot menu and the Bot settings: a live preview to
+  play with, reactions to try, a shuffle button, and one group of options at a
+  time (cast, shape, eyes, finish, mood) above the colours.
+- Saved mascots migrate on their own: every id from earlier releases resolves
+  to a distinct Botijo, and expressions become moods. `mascot` also accepts
+  `botijo:<shape>/<eyes>/<finish>` with an optional `~<state>`, in the app
+  tools, room and template formats and on the phone.
+- **Conversation polish.** Plain note cards now share the elevated surface and
+  semantic state language of job cards (icon tile, tone chip, clamped body with
+  Show more); the prompt disclosure has a focus ring; attachment photos lift on
+  hover; image tiles open from the keyboard with a visible focus ring; and file
+  chips use the bubble's ink tint.
 
 ### Fixed
 
@@ -57,25 +92,6 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   messages) is delivered in order once the update ends, instead of logging
   `RefCell already borrowed` and losing the events.
 
-### Added
-
-- **In-app email send approval.** Pressing Send opens an approval sheet with
-  From, To, Cc, Bcc, Subject and a body preview; only "Send now" actually
-  sends (Back or Escape returns to the composer). It follows OpenBot's
-  send-approval card while agent tools still cannot send or permanently delete
-  mail.
-- **Message pagination, per-account image preference and quoted bodies.** The
-  list loads 100 rows per page with Load more and shows the total in the
-  header; Settings → Email adds an "Always show remote images" toggle per
-  account; reply and forward fetch the original body before quoting it.
-
-### Changed
-
-- **Conversation polish.** Plain note cards now share the elevated surface and
-  semantic state language of job cards (icon tile, tone chip, clamped body with
-  Show more); the prompt disclosure has a focus ring; attachment photos lift on
-  hover; image tiles open from the keyboard with a visible focus ring; and file
-  chips use the bubble's ink tint.
 
 ## [0.9.3] - 2026-12-31
 

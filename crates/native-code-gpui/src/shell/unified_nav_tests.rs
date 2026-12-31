@@ -135,7 +135,7 @@ fn bots_column_is_bots_only_without_the_projects_section(cx: &mut TestAppContext
     assert_eq!(card.size.height, px(56.));
     let avatar = visual
         .debug_bounds("bot-rail-avatar-bot-one")
-        .expect("the card leads with a large Bloub avatar");
+        .expect("the card leads with a large avatar");
     assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
     assert!(visual.debug_bounds("bot-rail-name-bot-one").is_some());
     assert!(visual.debug_bounds("bot-rail-subtitle-bot-one").is_some());

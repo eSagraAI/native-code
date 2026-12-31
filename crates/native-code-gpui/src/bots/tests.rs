@@ -3093,7 +3093,7 @@ fn sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time(cx: &mut Te
     assert_eq!(card.size.height, px(56.));
     let avatar = visual
         .debug_bounds(selector("avatar"))
-        .expect("the card leads with a large Bloub avatar");
+        .expect("the card leads with a large avatar");
     assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
     assert!(avatar.left() >= card.left());
     assert!(visual.debug_bounds(selector("name")).is_some());
@@ -3864,7 +3864,7 @@ fn sidebar_right_click_opens_bot_menu_outside_the_bot_and_edits_its_look(cx: &mu
     assert_eq!(first.top(), row_end.top());
     let second_row = visual.debug_bounds("bot-mascot-8").unwrap();
     assert!(second_row.top() > first.top());
-    assert_eq!(first.size.height, px(32.));
+    assert_eq!(first.size.height, px(56.));
     assert!(first.left() >= at.x);
     let custom = visual.debug_bounds("bot-custom-color").unwrap();
     assert_eq!(
@@ -3878,6 +3878,39 @@ fn sidebar_right_click_opens_bot_menu_outside_the_bot_and_edits_its_look(cx: &mu
         .manager
         .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().color);
     assert_eq!(color, bot::COLORS_BOT[4]);
+    let worn = |visual: &mut gpui::VisualTestContext| {
+        s.manager
+            .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().mascot.clone())
+    };
+    let press = |visual: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = visual.debug_bounds(id).expect(id).center();
+        visual.simulate_click(at, Default::default());
+        visual.run_until_parked();
+    };
+    press(visual, "bot-mascot-1");
+    let cast = worn(visual);
+    assert_eq!(cast, native_code_core::botijo::CAST[1].0);
+    // Every group swaps in at the same height, so nothing below it moves.
+    let colors = visual.debug_bounds("bot-color-0").unwrap();
+    for (tab, option) in [
+        ("bot-look-shape", "bot-shape-13"),
+        ("bot-look-eyes", "bot-eyes-5"),
+        ("bot-look-finish", "bot-finish-7"),
+        ("bot-look-mood", "bot-mood-1"),
+    ] {
+        press(visual, tab);
+        press(visual, option);
+        assert_eq!(visual.debug_bounds("bot-color-0").unwrap(), colors);
+    }
+    assert_eq!(worn(visual), "botijo:cloud/big/crochet~happy");
+    // Reactions and tricks only play on the preview.
+    press(visual, "bot-reaction-error");
+    press(visual, "bot-look-preview");
+    assert_eq!(worn(visual), "botijo:cloud/big/crochet~happy");
+    press(visual, "bot-look-shuffle");
+    let shuffled = worn(visual);
+    assert_ne!(shuffled, "botijo:cloud/big/crochet~happy");
+    assert!(shuffled.ends_with("~happy"));
     // Enter in the name field commits and closes the menu.
     let name = visual.debug_bounds("bot-options-name").unwrap();
     visual.simulate_click(name.center(), Default::default());
@@ -7277,7 +7310,7 @@ fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mu
             .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().mascot.clone())
     );
 
-    // A mentioned member answers too, attributed to its own Bloub identity.
+    // A mentioned member answers too, attributed to its own identity.
     submit_room_text(&s, "@Marea dame tu opinión", cx);
     finish_room_bot_turn(&s, &marea, &room_id, "Coincido con Atlas.", cx);
     let cards = room_cards(&s, &room_id, cx);
