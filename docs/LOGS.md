@@ -78,6 +78,13 @@ de forma síncrona (sin cola) una entrada `ERROR native_code_gpui::panic` con:
 Después llama al hook anterior, así que el comportamiento de consola/stderr no
 cambia.
 
+Solo si **Settings → Privacy & feedback → Voluntary reports** está activado,
+el hook escribe además un marcador saneado en `<datos>/crash/last-crash.json`
+(mensaje, ubicación, backtrace y cola acotada del log; secretos redactados y
+home/usuario eliminados). Al siguiente arranque la app ofrece revisarlo,
+editarlo y enviarlo manualmente; nada se envía solo. Con el interruptor
+desactivado no se escribe ningún marcador. Detalle en [`PRIVACY.md`](PRIVACY.md).
+
 ## Eventos registrados
 
 - Arranque (versión, PID, SO/arquitectura, modo de datos) y cierre/salida.

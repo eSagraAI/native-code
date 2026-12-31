@@ -90,7 +90,7 @@ sessions: it sells no tokens and needs no keys of its own.
   `.ncbak` backup with rollback restore, and logs with secrets redacted
   before they touch disk.
 - **Local usage and cost** — per-turn token and estimated-cost ledger,
-  dashboard and quotas. All local, no telemetry.
+  dashboard and quotas. All local, no automatic telemetry; feedback and reports are optional and only sent by you.
 - **Headless CLI** — `run`, `wait`, `status`, `stop`, `export` and
   `automations run` with stable JSON for scripts and other agents.
 
@@ -118,6 +118,7 @@ npm run check   # full local CI: fmt, clippy, tests
 [Vault](docs/VAULT.md) ·
 [Releases](docs/RELEASES.md) ·
 [Limitations](docs/LIMITATIONS.md) ·
+[Privacy](docs/PRIVACY.md) ·
 [Verification](docs/VERIFICATION.md) ·
 [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) ·

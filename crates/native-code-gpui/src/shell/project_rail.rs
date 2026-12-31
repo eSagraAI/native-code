@@ -290,6 +290,14 @@ impl Shell {
                 .child(div().min_h(px(8.)).flex_1())
                 .child(
                     div().w_full().py(px(6.)).flex().justify_center().child(
+                        icon_button("rail-feedback", "Send feedback", "message-square")
+                            .debug_selector(|| "rail-feedback".into())
+                            .size(px(32.))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_feedback_dialog(cx))),
+                    ),
+                )
+                .child(
+                    div().w_full().py(px(6.)).flex().justify_center().child(
                         icon_button("rail-settings", "Settings", "settings")
                             .size(px(32.))
                             .on_click(cx.listener(|this, _, w, cx| {
@@ -523,6 +531,27 @@ impl Shell {
                         .map(|prompt| div().mb_1().child(prompt)),
                 )
             })
+            .child(
+                div()
+                    .id("rail-feedback")
+                    .debug_selector(|| "rail-feedback".into())
+                    .role(Role::Button)
+                    .aria_label("Send feedback")
+                    .cursor_pointer()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.5))
+                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .child(icon("message-square", 16.).text_color(content(0.35)))
+                    .when(!compact, |d| d.child(div().flex_1().child("Send feedback")))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_feedback_dialog(cx))),
+            )
             .child(
                 div()
                     .id("rail-settings")

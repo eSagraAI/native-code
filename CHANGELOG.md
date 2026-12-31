@@ -7,6 +7,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Voluntary feedback and opt-in crash reports.** Settings → **Privacy &
+  feedback** adds a **Voluntary reports** toggle (off by default) and a manual
+  **Send feedback** dialog showing exactly what will be sent, including the
+  full random anonymous install id (UUID v4 persisted at
+  `<data>/install_id`). Feedback is also reachable from the sidebar/icon rail,
+  the Help menu, the command palette and **Report a problem** in Diagnostics.
+  When the toggle is on, the panic hook saves a sanitized marker at
+  `<data>/crash/last-crash.json` (secrets redacted, home directory and user
+  name stripped, bounded with visible truncation) and the next launch offers a
+  non-blocking prompt whose backtrace and log tail are fully shown and
+  editable before **Send report**; **Don't send** and **Turn off voluntary
+  reports** delete the marker. Nothing is sent automatically, requests never
+  retry and no GitHub issues are created by the app.
+- **`docs/PRIVACY.md`** documents the no-automatic-telemetry stance, the
+  cookieless self-hosted Umami analytics on `zeryn.pro`, the exact feedback
+  and crash payloads (schema 1), the single endpoint constant
+  (`feedback::ENDPOINT`, overridable with `NATIVE_CODE_FEEDBACK_URL`),
+  retention and how to disable it.
+
+### Changed
+
+- **Privacy copy** in the READMEs now says "no automatic telemetry; feedback
+  and reports are optional and only sent by you" instead of "no telemetry".
+
 ## [0.9.4] - 2026-12-31
 
 ### Added

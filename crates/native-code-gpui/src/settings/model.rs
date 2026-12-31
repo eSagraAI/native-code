@@ -13,6 +13,7 @@ pub(crate) enum Section {
     Keybindings,
     Vault,
     Diagnostics,
+    Privacy,
     Backup,
     Chat,
     Voice,
@@ -84,6 +85,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
             Section::Vault,
             Section::Backup,
             Section::Diagnostics,
+            Section::Privacy,
         ],
     ),
 ];
@@ -96,7 +98,7 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 27] = [
+    pub(crate) const ALL: [Section; 28] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
@@ -124,6 +126,7 @@ impl Section {
         Section::Vault,
         Section::Backup,
         Section::Diagnostics,
+        Section::Privacy,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -134,6 +137,7 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Vault => "vault",
             Section::Diagnostics => "diagnostics",
+            Section::Privacy => "privacy",
             Section::Backup => "backup",
             Section::Chat => "chat",
             Section::Voice => "voice",
@@ -165,6 +169,7 @@ impl Section {
             Section::Keybindings => "Keybindings",
             Section::Vault => "Vault",
             Section::Diagnostics => "Diagnostics",
+            Section::Privacy => "Privacy & feedback",
             Section::Backup => "Backup & Restore",
             Section::Chat => "Chat",
             Section::Voice => "Voice",
@@ -219,6 +224,7 @@ impl Section {
             Section::Keybindings => "Shortcuts for every action.",
             Section::Vault => "Secrets ready at startup, encrypted for your user account.",
             Section::Diagnostics => "Persistent diagnostic logs and redacted summary.",
+            Section::Privacy => "Voluntary feedback and opt-in crash reports.",
             Section::Backup => "Encrypted .ncbak backups of threads, Bots, memory and settings.",
             Section::Chat => "Transcript, composer, editor and review.",
             Section::Voice => "Dictation language, speech models and storage.",
@@ -263,6 +269,9 @@ impl Section {
             }
             Section::Diagnostics => {
                 "logs log file diagnostic tracing panic debug support folder open copy summary redacted"
+            }
+            Section::Privacy => {
+                "privacy feedback crash report reports voluntary telemetry install id anonymous contact send bug problem"
             }
             Section::Backup => {
                 "backup restore export import ncbak encrypted archive passphrase copy safety threads bots memory settings artifacts"
@@ -328,6 +337,7 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Vault => "square-lock",
             Section::Diagnostics => "bug",
+            Section::Privacy => "message-square",
             Section::Backup => "shield",
             Section::Chat => "message-square",
             Section::Voice => "microphone",
@@ -365,6 +375,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Diagnostics,
         "Diagnostic logs",
         "logs log file diagnostic tracing panic debug support folder open copy summary redacted",
+    ),
+    (
+        "voluntary-reports",
+        Section::Privacy,
+        "Voluntary reports",
+        "privacy feedback crash report reports voluntary telemetry install id anonymous contact send bug problem",
     ),
     (
         "remote-machines",
@@ -1133,6 +1149,38 @@ mod tests {
         assert_eq!(Section::Images.id(), "images");
         assert_eq!(Section::Images.label(), "Images");
         assert!(Section::ALL.contains(&Section::Images));
+    }
+
+    #[test]
+    fn privacy_section_is_searchable_and_voluntary_reports_default_off() {
+        for query in ["privacy", "feedback", "crash report", "telemetry"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Privacy),
+                "{query} should reach Settings -> Privacy & feedback"
+            );
+        }
+        assert_eq!(Section::Privacy.id(), "privacy");
+        assert_eq!(Section::Privacy.label(), "Privacy & feedback");
+        assert!(Section::ALL.contains(&Section::Privacy));
+        assert!(
+            search("voluntary reports", "Wayland")
+                .iter()
+                .any(|result| result.setting == Some("voluntary-reports"))
+        );
+        let prefs = crate::settings::Preferences::default();
+        assert!(!prefs.voluntary_reports, "voluntary reports default OFF");
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains("\"voluntary_reports\":false"));
+        let restored: crate::settings::Preferences = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.voluntary_reports);
+        // Settings saved before the toggle existed load it off.
+        let legacy: crate::settings::Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.voluntary_reports);
+        let enabled: crate::settings::Preferences =
+            serde_json::from_str(r#"{"voluntary_reports":true}"#).unwrap();
+        assert!(enabled.voluntary_reports);
     }
 
     #[test]

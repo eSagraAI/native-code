@@ -7,7 +7,6 @@
 //! instead of blocking drawing or input. Panics bypass the queue and are
 //! written synchronously with their location and backtrace.
 use chrono::{DateTime, Local};
-use regex::Regex;
 use std::{
     any::Any,
     collections::HashMap,
@@ -16,7 +15,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, SyncSender, TrySendError},
     },
@@ -42,6 +41,8 @@ static SENDER: OnceLock<SyncSender<Command>> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Opt-in for sanitized crash markers; off until preferences say otherwise.
+static CRASH_REPORTS: AtomicBool = AtomicBool::new(false);
 
 enum Command {
     Line(String),
@@ -330,10 +331,97 @@ fn install_panic_hook() {
             .unwrap_or("<unnamed>")
             .to_owned();
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        if crash_reports_enabled() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let log_tail = latest_log_path()
+                    .and_then(|path| read_tail(&path, 200, 64 * 1024))
+                    .unwrap_or_default();
+                capture_crash_marker_with(
+                    &crash_data_dir(),
+                    &payload,
+                    location.as_deref(),
+                    &backtrace,
+                    &log_tail,
+                    home_dir_env().as_deref(),
+                    user_name_env().as_deref(),
+                );
+            }));
+        }
         let body = format_panic_message(&thread, location.as_deref(), &payload, &backtrace);
         write_panic(&body);
         previous(info);
     }));
+}
+
+/// Enables or disables crash marker capture. Toggling never writes a marker
+/// on its own; only the panic hook does, and only while this is on.
+pub(crate) fn set_crash_reports(enabled: bool) {
+    CRASH_REPORTS.store(enabled, Ordering::Release);
+}
+
+pub(crate) fn crash_reports_enabled() -> bool {
+    CRASH_REPORTS.load(Ordering::Acquire)
+}
+
+/// The app data folder that holds `crash/last-crash.json`, derived from the
+/// configured log folder (`<data>/logs`).
+pub(crate) fn crash_data_dir() -> PathBuf {
+    log_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::data_dir)
+}
+
+fn home_dir_env() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+fn user_name_env() -> Option<String> {
+    std::env::var("USER")
+        .ok()
+        .filter(|value| value.chars().count() >= 3)
+        .or_else(|| {
+            std::env::var("USERNAME")
+                .ok()
+                .filter(|value| value.chars().count() >= 3)
+        })
+}
+
+/// Writes `<data_dir>/crash/last-crash.json` from the panic hook when the
+/// opt-in is on. Returns the written path, or `None` while it is off.
+pub(crate) fn capture_crash_marker_with(
+    data_dir: &Path,
+    message: &str,
+    location: Option<&str>,
+    backtrace: &str,
+    log_tail: &str,
+    home: Option<&str>,
+    user: Option<&str>,
+) -> Option<PathBuf> {
+    if !crash_reports_enabled() {
+        return None;
+    }
+    let marker = native_code_core::feedback::build_crash_marker(
+        crate::notifications::updater::version(),
+        &native_code_core::feedback::now_rfc3339(),
+        message,
+        location.unwrap_or("unknown location"),
+        backtrace,
+        log_tail,
+        home,
+        user,
+    );
+    match native_code_core::feedback::write_crash_marker(data_dir, &marker) {
+        Ok(path) => Some(path),
+        Err(_) => None,
+    }
 }
 
 fn write_panic(body: &str) {
@@ -574,48 +662,8 @@ fn cap_line(mut line: String) -> String {
 }
 
 pub(crate) fn redact(input: &str) -> String {
-    let mut text = input.to_owned();
-    for pattern in REDACTOR.patterns.iter() {
-        text = pattern.replace_all(&text, "${1}[REDACTED]").into_owned();
-    }
-    REDACTOR
-        .prefixes
-        .replace_all(&text, "[REDACTED]")
-        .into_owned()
+    native_code_core::feedback::redact_secrets(input)
 }
-
-struct Redactor {
-    patterns: Vec<Regex>,
-    prefixes: Regex,
-}
-
-static REDACTOR: LazyLock<Redactor> = LazyLock::new(|| {
-    let patterns = [
-        // Header-style values may contain spaces and cookies (';'), so the
-        // unquoted branch consumes the rest of the line. Quoted JSON values
-        // stop at their closing quote.
-        r#"(?i)(["']?\b(?:proxy[-_]?authorization|authorization|set[-_]?cookie|cookie|x[-_]?api[-_]?key)\b["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\r\n]+)"#,
-        // Named secrets in query strings, JSON, environment dumps and loose
-        // log lines.
-        r#"(?i)(["']?\b(?:api[-_]?key|apikey|access[-_]?token|accesstoken|refresh[-_]?token|refreshtoken|id[-_]?token|idtoken|auth[-_]?token|authtoken|token|client[-_]?secret|clientsecret|secret[-_]?key|secretkey|secret|password|passwd|pwd|session[-_]?id|sessionid|private[-_]?key|privatekey)\b["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&"'\r\n]+)"#,
-        // Standalone bearer/basic credentials, even without a header name.
-        r#"(?i)\b(Bearer|Basic|Digest)\s+[^\s,;"']+"#,
-        // Credentials embedded in URLs.
-        r#"(?i)((?:https?|wss?|ftp|ssh|socks5?)://)[^/\s:@]+:[^/\s@]+@"#,
-        // JWTs.
-        r#"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#,
-        // PEM private key blocks (multiline).
-        r#"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
-    ]
-    .into_iter()
-    .map(|pattern| Regex::new(pattern).expect("valid log redaction pattern"))
-    .collect();
-    let prefixes = Regex::new(
-        r#"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{10,}|npm_[A-Za-z0-9]{20,})"#,
-    )
-    .expect("valid log token pattern");
-    Redactor { patterns, prefixes }
-});
 
 fn read_tail(path: &Path, max_lines: usize, max_bytes: u64) -> Option<String> {
     let mut file = File::open(path).ok()?;
@@ -902,6 +950,53 @@ mod tests {
         assert!(!summary.contains("line-000"));
         assert!(!summary.contains(&hunter));
         assert!(summary.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn crash_marker_only_written_while_opt_in_is_on_and_is_sanitized() {
+        let temp = TempDir::new("crash-gate");
+        let home = "/home/alice";
+        set_crash_reports(false);
+        assert!(
+            capture_crash_marker_with(
+                &temp.0,
+                "boom",
+                Some("main.rs:1:1"),
+                "backtrace",
+                "log token=secret123",
+                Some(home),
+                Some("alice"),
+            )
+            .is_none()
+        );
+        assert!(
+            !native_code_core::feedback::crash_marker_path(&temp.0).exists(),
+            "opt-in OFF never writes a crash marker"
+        );
+        set_crash_reports(true);
+        let written = capture_crash_marker_with(
+            &temp.0,
+            &format!("boom in {home}/app"),
+            Some(&format!("{home}/src/main.rs:1:1")),
+            "backtrace in /home/alice/app",
+            "log line token=secret123",
+            Some(home),
+            Some("alice"),
+        );
+        set_crash_reports(false);
+        let path = written.expect("opt-in ON writes the marker");
+        assert!(path.exists());
+        let marker = native_code_core::feedback::read_crash_marker(&temp.0).unwrap();
+        assert_eq!(marker.app_version, crate::notifications::updater::version());
+        assert!(!marker.message.contains(home), "{}", marker.message);
+        assert!(!marker.location.contains(home), "{}", marker.location);
+        assert!(
+            !marker.log_tail.contains("secret123"),
+            "{}",
+            marker.log_tail
+        );
+        assert!(!marker.backtrace.contains(home), "{}", marker.backtrace);
+        assert!(!crash_reports_enabled());
     }
 
     #[test]

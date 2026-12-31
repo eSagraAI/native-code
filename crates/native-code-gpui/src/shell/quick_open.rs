@@ -49,6 +49,7 @@ impl Shell {
                     Command::Project => window.dispatch_action(Box::new(OpenProject), cx),
                     Command::Model => window.dispatch_action(Box::new(SwitchModel), cx),
                     Command::Settings => window.dispatch_action(Box::new(OpenSettings), cx),
+                    Command::Feedback => window.dispatch_action(Box::new(SendFeedback), cx),
                     Command::Marketplace => window.dispatch_action(Box::new(OpenMarketplace), cx),
                     Command::Projects => window.dispatch_action(Box::new(OpenProjects), cx),
                     Command::NeedsYou => window.dispatch_action(Box::new(OpenNeedsYou), cx),

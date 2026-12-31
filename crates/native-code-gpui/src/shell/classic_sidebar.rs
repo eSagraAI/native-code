@@ -383,6 +383,30 @@ impl Shell {
             )
             .children(live_agents)
             .when(!self.workspace.project_rail_open, |d| {
+                d.child(
+                    div()
+                        .id("classic-send-feedback")
+                        .debug_selector(|| "classic-send-feedback".into())
+                        .role(Role::Button)
+                        .aria_label("Send feedback")
+                        .cursor_pointer()
+                        .mx_2()
+                        .mb_1()
+                        .px_2()
+                        .h(px(28.))
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                        .child(icon("message-square", 14.).text_color(content(0.35)))
+                        .child("Send feedback")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_feedback_dialog(cx))),
+                )
+            })
+            .when(!self.workspace.project_rail_open, |d| {
                 d.child(self.app_update_footer(cx))
             })
             // The classic layout keeps Settings once: the project rail's foot.
