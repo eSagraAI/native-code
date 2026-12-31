@@ -114,12 +114,17 @@ fn prompt_bubble_width(widths: impl Iterator<Item = Pixels>) -> Pixels {
 }
 
 impl TranscriptView {
-    /// Virtualized chunks share one bubble width, even when only a narrow
-    /// continuation is on screen. Single-row prompts keep their natural layout.
+    /// One bubble width per user message: chunks share it even when only a
+    /// narrow continuation is on screen, and a row with attachments gets a
+    /// definite box to wrap its text inside instead of growing past the column.
+    /// A single text row keeps its natural shrink-to-fit layout.
     pub(super) fn split_prompt_width(&mut self, ix: usize, window: &Window) -> Option<Pixels> {
         let row = &self.rows[ix];
         let message = &self.messages[row.message];
-        if !self.chat_layout || message.role != "user" || (row.first && row.last) {
+        if !self.chat_layout
+            || message.role != "user"
+            || (row.first && row.last && message.attachments.is_empty())
+        {
             return None;
         }
         let fingerprint = message.prompt_fingerprint;

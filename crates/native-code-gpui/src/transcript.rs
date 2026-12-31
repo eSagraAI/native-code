@@ -2742,7 +2742,7 @@ impl TranscriptView {
                     })
                 })
                 .flatten()
-                .filter(|&answer| self.source[turn..answer].iter().any(phases::is_work));
+                .filter(|&answer| phases::any_work(&self.source[turn..answer]));
         let mut steps = Vec::new();
         for at in (start..end).filter(|&at| self.source[at].first) {
             let row = &self.source[at];
@@ -4304,7 +4304,7 @@ impl TranscriptView {
                     }
                 }
                 "interjection" => {
-                    if phases::job(&source[at]).is_some() {
+                    if phases::job_at(source, at).is_some() {
                         entry.work_rows.push(at);
                     }
                 }
@@ -4894,11 +4894,8 @@ impl TranscriptView {
         let candidate = (current_turn..current_end).rev().find(|&i| {
             self.source[i].role == "assistant" && self.source[i].first && self.answer_visible(i)
         });
-        let target = candidate.filter(|&answer| {
-            self.source[current_turn..answer]
-                .iter()
-                .any(phases::is_work)
-        });
+        let target =
+            candidate.filter(|&answer| phases::any_work(&self.source[current_turn..answer]));
         let layout_changed = self.fold_targets.get(&current_turn).copied().flatten() != target;
         // A tail update rebuilds the previous source message too (to drop its
         // transient actions/activity rows), so web/image cards there also force
@@ -4977,11 +4974,14 @@ impl TranscriptView {
             if (layout_changed
                 || !known_message
                 || self.source.get(start).is_none_or(|r| r.role != "assistant"))
-                && self.source[..start.min(self.source.len())]
-                    .iter()
-                    .rev()
-                    .take_while(|r| !r.is_prompt())
-                    .any(phases::is_work)
+                && {
+                    let start = start.min(self.source.len());
+                    let from = self.source[..start]
+                        .iter()
+                        .rposition(Row::is_prompt)
+                        .map_or(0, |i| i + 1);
+                    phases::any_work(&self.source[from..start])
+                }
             {
                 while message_ix > 0
                     && !matches!(
@@ -5220,7 +5220,7 @@ impl TranscriptView {
             let connector = runs.at(at).cloned();
             let in_run = runs.contains(at);
             let job = (role == "interjection")
-                .then(|| phases::job(&self.source[at]))
+                .then(|| phases::job_at(&self.source, at))
                 .flatten();
             let parsed_tool: Option<Arc<ToolFacts>> = (role == "tool")
                 .then(|| self.facts.get(at).and_then(Clone::clone))
@@ -7757,6 +7757,8 @@ impl TranscriptView {
                 let bubble = div()
                     .when(photo_body.is_none(), |d| d.w_full())
                     .relative()
+                    .max_w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .text_color(if error {
@@ -7892,10 +7894,17 @@ impl TranscriptView {
                                     .id(("prompt-more", message_start))
                                     .role(Role::Button)
                                     .aria_expanded(!collapsed)
+                                    .aria_label(if collapsed { "Show more" } else { "Show less" })
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .focus_visible(|s| {
+                                        s.shadow(vec![crate::primitives::focus_ring_shadow()])
+                                    })
+                                    .cursor_pointer()
                                     .mt_1()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(6.))
+                                    .px(px(7.))
+                                    .py(px(3.))
+                                    .rounded(px(7.))
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
@@ -7938,6 +7947,7 @@ impl TranscriptView {
                 match photo_body {
                     // Photos and their bubble enter as one message.
                     Some(photos) => div()
+                        .w_full()
                         .min_w_0()
                         .max_w_full()
                         .flex()
