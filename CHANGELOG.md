@@ -5,6 +5,31 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Fixed
+
+- **User messages with image attachments wrap inside the chat.** A single-row
+  prompt in the chat layout now measures a definite bubble width (capped at
+  36rem), so a photo no longer lets the text grow past the column and clip off
+  the left edge of the window.
+- **Long background job reports keep their premium card.** Interjection rows
+  split across transcript chunks are rejoined before decoding, so jobs with a
+  long command or output no longer fall back to a plain notice; turn phases,
+  the activity panel and the Workers popover use the same split-aware reader.
+- **Re-entrant platform input is queued instead of dropped.** Input arriving
+  while the GPUI app is borrowed (for example a native modal dialog pumping
+  messages) is delivered in order once the update ends, instead of logging
+  `RefCell already borrowed` and losing the events.
+
+### Changed
+
+- **Conversation polish.** Plain note cards now share the elevated surface and
+  semantic state language of job cards (icon tile, tone chip, clamped body with
+  Show more); the prompt disclosure has a focus ring; attachment photos lift on
+  hover; image tiles open from the keyboard with a visible focus ring; and file
+  chips use the bubble's ink tint.
+
 ## [0.9.3] - 2026-12-31
 
 ### Fixed

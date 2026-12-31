@@ -4240,3 +4240,79 @@ fn a_launched_thread_card_streams_while_the_bot_still_works(cx: &mut TestAppCont
         .unwrap();
     assert!(!animating, "reduced motion never starts a launch animation");
 }
+
+#[gpui::test]
+fn a_user_message_with_a_photo_wraps_inside_a_narrow_chat(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let text = "Puedes abrir sesion con claude opus 5.6 high - me gustaría cambiar el sistema de avatares de los bots y usar este sistema: https://zamarrowski.github.io/botijo/ (tendremos que actualizar las imagenes de la web también. La idea es mejorar la foto, demasiado texto y convertirlo en una ui mas premium usando el sistema botijo para las imagenes, reacciones y demas de los bots";
+    let manifest = r#"[{"id":"C:\\tmp\\shot.png","path":"C:\\tmp\\shot.png","name":"shot.png","mimeType":"image/png","kind":"image","size":44281}]"#;
+    for width in [1000., 600., 420.] {
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| {
+                        let mut view = TranscriptView::new();
+                        view.bot_mode("cat", 0xe86b5f, "Leader");
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    0,
+                    vec![
+                        row("user", text),
+                        row(native_code_core::transcript::attachments::ROLE, manifest),
+                    ],
+                    cx,
+                );
+            })
+            .unwrap();
+        for _ in 0..3 {
+            render(window, cx);
+        }
+        window
+            .update(cx, |_, window, _| {
+                let fill: gpui::Hsla = identity_bubble_fill(0xe86b5f);
+                let scale = window.scale_factor();
+                let quads: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == fill.into())
+                    .collect();
+                assert_eq!(quads.len(), 1, "one bubble at {width}");
+                let bubble = quads[0].bounds;
+                assert!(
+                    bubble.left().0 >= 0.,
+                    "the bubble stays inside the window at {width}: left {}",
+                    bubble.left().0 / scale
+                );
+                assert!(
+                    bubble.right().0 / scale <= width,
+                    "the bubble ends inside the window at {width}: right {}",
+                    bubble.right().0 / scale
+                );
+                assert!(
+                    bubble.size.width.0 / scale <= 576.1,
+                    "the bubble keeps the 36rem cap at {width}: width {}",
+                    bubble.size.width.0 / scale
+                );
+                assert!(
+                    bubble.size.height.0 / scale > 54.,
+                    "the long prompt wraps instead of running on one line at {width}: height {}",
+                    bubble.size.height.0 / scale
+                );
+            })
+            .unwrap();
+    }
+}

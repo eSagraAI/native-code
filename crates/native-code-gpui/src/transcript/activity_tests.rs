@@ -355,6 +355,46 @@ fn background_jobs_keep_their_result_cards_in_the_chat(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_long_job_report_split_across_rows_keeps_its_result_card(cx: &mut TestAppContext) {
+    // A long command pushes the interjection JSON past ROW_BYTES; the store
+    // splits it into continuation rows that must be joined before decoding.
+    let raw = format!(
+        "<system-notice>\nBackground job cargo-test (cargo test -- {} ) has completed.\nResume your work using the result below.\nFinished `dev` profile in 1.24s\n\nexit=0\n</system-notice>",
+        "filter ".repeat(400)
+    );
+    let note = Interjection {
+        text: raw,
+        custom_type: "async-result".into(),
+        severity: None,
+    };
+    let mut transcript = native_code_core::transcript::Transcript::default();
+    transcript.begin("interjection");
+    transcript.append(&serde_json::to_string(&note).unwrap());
+    assert!(
+        transcript.rows.len() > 1,
+        "the fixture must split the notice across source rows"
+    );
+    let mut rows = vec![row("user", "Run the checks")];
+    rows.extend(transcript.rows);
+    rows.push(row("assistant", "All good."));
+    for bot in [false, true] {
+        let window = open(cx, bot, rows.clone());
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert!(
+            bounds(visual, "job-row-1").is_some(),
+            "the split report keeps the premium job card (bot={bot})"
+        );
+        assert!(bounds(visual, "job-state-1-completed").is_some());
+        assert!(
+            bounds(visual, "note-1").is_none(),
+            "it must not fall back to the plain notice card (bot={bot})"
+        );
+        click(visual, "job-row-1");
+        assert!(bounds(visual, "job-command-text-1").is_some());
+    }
+}
+
+#[gpui::test]
 fn a_job_that_passes_later_in_the_turn_replaces_its_failure_card(cx: &mut TestAppContext) {
     let window = open(cx, false, vec![row("user", "Run the tests")]);
     window

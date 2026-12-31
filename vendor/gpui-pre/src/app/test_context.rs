@@ -3,7 +3,8 @@ use crate::{
     BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DisplayId, DrawPhase,
     Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global, InputEvent,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point, Render, Result, SharedString, Size,
+    MouseUpEvent, Pixels, Platform, PlatformInput, PlatformTextSystem, Point, Render, Result,
+    SharedString, Size,
     SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TestPlatform,
     TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
     WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
@@ -472,6 +473,18 @@ impl TestAppContext {
         let mut window = self.test_window(window_handle);
         let _app = self.app.borrow_mut();
         window.simulate_resize(size);
+    }
+
+    /// Dispatches input the way a platform does while the app is updating
+    /// (for example a modal dialog pumping window messages).
+    pub fn simulate_input_during_update(
+        &self,
+        window_handle: AnyWindowHandle,
+        event: PlatformInput,
+    ) {
+        let mut window = self.test_window(window_handle);
+        let _app = self.app.borrow_mut();
+        window.simulate_input(event);
     }
 
     /// Simulates a change in whether the platform is presenting the window.
