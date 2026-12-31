@@ -1599,6 +1599,41 @@ entidad `Bots`.
   las preferencias web originales. Native Code no lee ni modifica datos de
   Monocode automáticamente (corte limpio, ver ADR 0007).
 
+## Single instance per data directory
+
+- `crates/native-code-core/src/single_instance.rs` acquires an exclusive lock
+  before the app opens the store, applies backup restores, builds the Shell or
+  starts the external grant server. The key is the resolved data directory
+  (`native-code.db`'s parent), so the installed desktop data, the development
+  data and any `NATIVE_CODE_DATA_DIR` sandbox are independent: one instance
+  per data directory, not one per user session.
+- **Windows:** named mutex `Local\NativeCode.SingleInstance.<hash>`; a named
+  auto-reset event `Local\NativeCode.Focus.<hash>` carries focus requests.
+  **macOS/Linux:** `flock(LOCK_EX | LOCK_NB)` on
+  `<data_dir>/native-code.instance.lock` (pid is written for diagnostics only)
+  and a Unix socket in the system temp directory for focus requests. The
+  kernel drops both on process death, so a crashed run never leaves a lock
+  that blocks the next launch; stale lock/socket files are cleaned on acquire.
+- A second launch (`Acquired::Secondary`) signals the primary and exits with
+  code 0 before logging into the workspace, opening the database or writing
+  `external-access.json`. The primary listens on the focus channel and runs
+  `shell::focus_existing`, which restores a hidden/minimized window and
+  activates the app.
+- **Relaunch/update:** the updater (`app_update::schedule_relaunch`, NSIS
+  `/UPDATEPID`) and the GPUI/Settings restart scripts (`cx.restart()`) wait
+  for the old process to exit before starting the new one. The lock is
+  therefore released by normal process exit; no bypass flag is needed and a
+  relaunch cannot collide with its predecessor. There is no supported
+  "new window" launch that starts a second process: chat pop-ups and the dock
+  are windows of the same process.
+- **Grant hardening:** `external_bridge::write_grant` writes a unique temp
+  file next to the grant and renames it into place; `Server::start` refuses to
+  replace an existing grant whose loopback endpoint still accepts connections.
+  The `Drop` cleanup still removes the file only when the token is its own.
+- `--check-data` and CLI bridge subcommands (`run`, `app`, `mcp serve`, etc.)
+  never acquire the lock: they read the store read-only or talk to the
+  running app through its grant file.
+
 ## Rendimiento y concurrencia
 
 - El hilo de UI no debe bloquearse con E/S de proveedores, parseo, archivos o

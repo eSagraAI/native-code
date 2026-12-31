@@ -127,6 +127,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+pub(crate) use tray_icon::focus_existing;
 #[cfg(target_os = "macos")]
 pub(crate) use tray_icon::reopen;
 
