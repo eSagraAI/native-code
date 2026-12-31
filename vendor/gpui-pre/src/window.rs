@@ -2104,10 +2104,18 @@ impl Window {
                                     let event = event.unzoomed(window.content_zoom);
                                     window.dispatch_event(event, cx)
                                 });
-                                if delivered.is_err() {
-                                    // The window or app is gone; no later event can land.
+                                if let Err(error) = delivered {
+                                    // Foreground tasks run on the UI thread between
+                                    // updates and update_window takes the app borrow
+                                    // with try_borrow_mut, so this only happens when
+                                    // the window is gone or the app is quitting: no
+                                    // later frame can deliver the batch.
+                                    let dropped = 1 + queued.borrow().len();
                                     queued.borrow_mut().clear();
                                     draining.set(false);
+                                    log::warn!(
+                                        "dropping {dropped} queued input event(s): {error:#}"
+                                    );
                                     break;
                                 }
                             }

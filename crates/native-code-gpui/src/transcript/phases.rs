@@ -186,11 +186,7 @@ pub(crate) fn job_at(rows: &[Row], at: usize) -> Option<NoticeCard> {
     if row.role != "interjection" || !row.first {
         return None;
     }
-    let text = if rows.get(at + 1).is_none_or(|next| next.first) {
-        row.text.clone()
-    } else {
-        message_text(rows, at)
-    };
+    let text = message_text(rows, at);
     let note = serde_json::from_str::<Interjection>(&text).ok()?;
     (!note.is_hidden_marker())
         .then(|| note.card())
