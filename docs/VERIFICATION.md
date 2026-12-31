@@ -39,6 +39,71 @@ editor. See "Avatares" in [BOTS.md](BOTS.md#avatares).
 | Real app on Windows | Sidebar, chat, composer, room, profile and every tab of the editor seen in the dark theme at 1x and 2x; sidebar, chat, composer and the editor's Cast tab also in the light theme. Native notifications and the phone were not looked at. |
 | CPU over 8 s with five Bots on screen, `native-dev`, busy machine | Window active: 12.3 % of a core before, 14.5 % now. Window in the background: 11.9 % before, 1.2 % now. Private memory: 175 MB before, 122 MB now. One run each, so read them as an order of magnitude. |
 
+## Conversación premium: burbuja con adjunto, tarjetas de background jobs y reentrancia GPUI (2026-12-31)
+
+Rama `nc/native-6486498129406169-1798722094971` sobre `dev` (`4bf2665`).
+Windows 10.0.26300 x64, Rust 1.100.1, Node 24.22.3. La app abierta del usuario
+y `main` no se tocaron.
+
+### Causas encontradas
+
+1. **Burbuja de usuario con imagen.** En el chat layout, una prompt de una sola
+   fila no recibía ancho medido (`split_prompt_width` devolvía `None`) y el
+   contenedor de fotos (`flex_col().items_end()`) se dimensionaba por su
+   max-content. Con la captura adjunta la burbuja medía **3158 px** en una línea
+   y, al estar alineada a la derecha, desbordaba 2265 px por la izquierda
+   (`left=-2265` a 1000 px de ventana; el test de regresión lo reprodujo antes
+   del arreglo). Las filas de una sola prompt con adjuntos reciben ahora un
+   ancho definido con tope de 36rem y el wrapper/burbuja llevan `w_full` /
+   `max_w_full`, de modo que el texto envuelve dentro de la columna.
+2. **Background jobs largos en texto plano.** `Transcript::append` parte el JSON
+   de una interjección en filas de `ROW_BYTES`; `phases::job(&Row)` decodificaba
+   solo la primera fila, fallaba el parseo y `Body::Interjection` caía al
+   `note_card` gris con «Show more». El nuevo `phases::job_at(rows, at)` une
+   todas las filas del mensaje antes de decodificar; lo usan fases, panel de
+   actividad, caché de turnos, origen del job y el popover Workers. Cubierto con
+   un job de comando largo (> 2 KB) partido en varias filas.
+3. **`RefCell already borrowed` repetido en el log.** El aviso venía de
+   `gpui_util::log_error_with_caller` (target vacío) cuando `on_input` de
+   `gpui-pre` llamaba a `handle.update` con el `App` ya prestado: un diálogo
+   nativo modal (selector de archivos, etc.) bombea mensajes de la ventana
+   durante el `update` y los eventos se perdían. `on_input` encola esos eventos
+   y los entrega en orden al liberar el `RefCell`; test en `gpui_fork_tests`.
+
+### Cambios de UI/UX
+
+- `note_card` usa la misma superficie elevada y lenguaje de estado que las
+  tarjetas de job (tile de icono, chip de tono para avisos/bloqueos, cuerpo
+  plegable con fade de altura y «Show more» con foco visible).
+- El botón «Show more» de la prompt de usuario tiene foco de teclado y anillo
+  inset; las fotos adjuntas elevan borde/sombra al hover; los tiles de imagen
+  se abren con Enter/Espacio y muestran anillo de foco; los chips de archivo usan
+  el tinte de la tinta de la burbuja.
+- Se conserva el sistema de diseño y el modo de movimiento reducido.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** (solo aviso preexistente de `native-code-core`: `HistoryRevision::matches` sin uso). |
+| `cargo test ... transcript::follow_tests::a_user_message_with_a_photo_wraps_inside_a_narrow_chat` | **OK — 1 passed** (regresión: nada de desbordamiento a 1000/600/420 px, tope 576 px, texto envuelto). |
+| `cargo test ... expanded_user_chunks_paint_one_aligned_bubble` | **OK — 1 passed**. |
+| `cargo test ... transcript::activity_tests::` | **OK — 16 passed**: tarjetas de job (incluido el reporte largo partido en filas), notas plegables, conectores y asientos. |
+| `cargo test ... a_long_job_report_split_across_rows_keeps_its_result_card` | **OK — 1 passed** (hilo y chat de Bot). |
+| `cargo test ... workers_include_a_long_job_report_split_across_rows` | **OK — 1 passed** junto a `workers_snapshot_lists_active_tasks_and_recent_job_notices`. |
+| `cargo test ... input_sent_while_the_app_updates_is_delivered_afterwards` | **OK — 1 passed**; `a_window_notice_sent_while_the_app_updates_is_applied_afterwards` **OK**. |
+| `cargo test ... transcript::` (suite del módulo) | **238 passed, 1 failed**: el fallo es el preexistente ya documentado en `dev`, `phases::tests::a_failed_job_stands_out_once_and_routine_ones_join_the_phase`; falla igual antes de este cambio y no guarda relación con él. |
+| `npm run check:fast` | **OK** — 29 pass, 3 skipped (macOS). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**. |
+| `node scripts/gpui-fork/sync.mjs verify` | **OK** — upstream 0.3.9 + 5 parches reproducen `vendor/`. |
+| App real `--dev-data --jobs-fixture` con tour `NATIVE_CODE_JOBS_TOUR` (860 px, dark) | **OK** — captura revisada de `Jobs · Results` y `Jobs · Running`: tarjetas premium de background jobs/threads con estado, detalle y superficie; sin abrir la app del usuario. |
+
+No se probó Linux ni macOS en este hilo; el cambio de GPUI es común (solo usa
+`AsyncApp::update_window` y el ejecutor foreground), pero no se compiló allí.
+Las pruebas de UI se ejecutaron con la app en `--dev-data` aislada; no se
+reinició la app abierta del usuario.
+
 ## Hotfix 0.9.3 — Bot delegation startup, hidden steers and Bot dictation (2026-12-31)
 
 Branch `nc/native-3884839813711949-1798675902892` on `dev` (`8a32a70`). The

@@ -80,7 +80,7 @@ impl ActivityStats {
                 next += 1;
             }
             let row = &source[at];
-            let card = super::phases::job(row);
+            let card = super::phases::job_at(source, at);
             let active = matches!(row.role.as_str(), "tool" | "reasoning") || card.is_some();
             let image = row.role == "tool"
                 && facts
@@ -131,7 +131,7 @@ impl ActivityStats {
                 end += 1;
             }
             stats.steps += 1;
-            if let Some(card) = super::phases::job(&rows[at]) {
+            if let Some(card) = super::phases::job_at(rows, at) {
                 match card.as_call().state {
                     ToolState::Failed => stats.failed += 1,
                     ToolState::Cancelled => stats.cancelled += 1,
@@ -252,29 +252,34 @@ impl TranscriptView {
     }
 
     /// The source rows (tool calls, reasoning and background jobs) that make
-    /// up `turn`.
+    /// up `turn`. A split notice keeps all its chunks so its JSON decodes.
     pub(super) fn activity_rows_for(&self, turn: usize) -> Vec<Row> {
         if turn >= self.source.len() {
             return Vec::new();
         }
         let end = self.activity_end(turn);
-        self.source[turn..end]
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                matches!(row.role.as_str(), "tool" | "reasoning")
-                    || super::phases::job(row).is_some()
-            })
-            .filter(|(offset, row)| {
-                row.role != "tool"
-                    || !self
-                        .facts
-                        .get(turn + offset)
-                        .and_then(|facts| facts.as_deref())
-                        .is_some_and(super::ToolFacts::is_image_card)
-            })
-            .map(|(_, row)| row.clone())
-            .collect()
+        let mut rows = Vec::new();
+        let mut at = turn;
+        while at < end {
+            let mut next = at + 1;
+            while next < end && !self.source[next].first {
+                next += 1;
+            }
+            let row = &self.source[at];
+            let included = matches!(row.role.as_str(), "tool" | "reasoning")
+                || super::phases::job_at(&self.source, at).is_some();
+            let image_tool = row.role == "tool"
+                && self
+                    .facts
+                    .get(at)
+                    .and_then(|facts| facts.as_deref())
+                    .is_some_and(super::ToolFacts::is_image_card);
+            if included && !image_tool {
+                rows.extend_from_slice(&self.source[at..next]);
+            }
+            at = next;
+        }
+        rows
     }
 
     pub(super) fn activity_live(&self, turn: usize) -> bool {

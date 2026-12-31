@@ -50,6 +50,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     cmp,
+    collections::VecDeque,
     fmt::{Debug, Display},
     hash::{Hash, Hasher},
     marker::PhantomData,
@@ -2061,14 +2062,67 @@ impl Window {
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
+            // Win32 can dispatch input while an update is still on the stack
+            // (a modal dialog pumping messages, a nested window procedure).
+            // The app is a RefCell then, so a direct update would fail with
+            // "RefCell already borrowed" and drop the event. Queue those
+            // events and deliver them, in order, once the app is free again.
+            let pending: Rc<RefCell<VecDeque<PlatformInput>>> = Rc::default();
+            let draining = Rc::new(Cell::new(false));
             Box::new(move |event| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
+                let mut event = Some(event);
+                if pending.borrow().is_empty() {
+                    let result = handle.update(&mut cx, |_, window, cx| {
+                        let event = event.take().expect("input event was consumed once");
                         let event = event.unzoomed(window.content_zoom);
                         window.dispatch_event(event, cx)
-                    })
-                    .log_err()
-                    .unwrap_or(DispatchEventResult::default())
+                    });
+                    if let Ok(result) = result {
+                        return result;
+                    }
+                    if let Some(event) = event.take() {
+                        pending.borrow_mut().push_back(event);
+                    }
+                } else {
+                    pending
+                        .borrow_mut()
+                        .push_back(event.take().expect("input event was consumed once"));
+                }
+                if !draining.replace(true) {
+                    let mut drain_cx = cx.clone();
+                    let queued = pending.clone();
+                    let draining = draining.clone();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            loop {
+                                let next = queued.borrow_mut().pop_front();
+                                let Some(event) = next else {
+                                    draining.set(false);
+                                    break;
+                                };
+                                let delivered = handle.update(&mut drain_cx, |_, window, cx| {
+                                    let event = event.unzoomed(window.content_zoom);
+                                    window.dispatch_event(event, cx)
+                                });
+                                if let Err(error) = delivered {
+                                    // Foreground tasks run on the UI thread between
+                                    // updates and update_window takes the app borrow
+                                    // with try_borrow_mut, so this only happens when
+                                    // the window is gone or the app is quitting: no
+                                    // later frame can deliver the batch.
+                                    let dropped = 1 + queued.borrow().len();
+                                    queued.borrow_mut().clear();
+                                    draining.set(false);
+                                    log::warn!(
+                                        "dropping {dropped} queued input event(s): {error:#}"
+                                    );
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                }
+                DispatchEventResult::default()
             })
         });
         platform_window.on_hit_test_window_control({
