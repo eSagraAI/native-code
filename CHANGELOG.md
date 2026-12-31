@@ -7,6 +7,31 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Usage dashboard subscriptions (local only).** The Usage dashboard now
+  shows a Subscriptions card with the plan or key detected for Claude Code,
+  Codex CLI, OpenCode Go, Devin and Pi. It reads only local credential/config
+  files, never calls provider endpoints, never prints tokens, and refreshes on
+  open/focus and when its files' stat signature changes; the ledger totals
+  also refresh live while the dashboard is open.
+- **Usage dashboard polish.** Overview shows an "Unpriced turns excluded" chip
+  when needed, totals include Priced/Unpriced turns cards, unpriced breakdown
+  rows carry a "No list price" badge and "Unpriced" instead of `$0`, and
+  controls have visible focus rings and state labels.
+
+### Changed
+
+- **Pricing coverage.** Added documented list prices for Claude Opus 5.6 and
+  Sonnet 5.6 (Anthropic, 2026-12-21), Claude Mythos 5/5.1/5.2, Gemini 4
+  Carbon/Neon/Hydrogen, current OpenCode Go catalog rows (Qwen4 Max, LongCat
+  2.5, Hy4.1 Flash, Kimi K3.2 Flash, Muse Ember 1.1, SubQ Savant, free
+  contributor tiers), OpenDesign Router's DeepSeek V4.1 Flash Eco and Kimi K3.2
+  Flash Eco, and Malibu's routed/uncensored snapshots. `PricingTable::price_for`
+  now resolves provider routes, dotted Claude ids, `-latest`/8-digit/4-digit
+  snapshot suffixes (only when a valid date and the base exists) and the
+  unambiguous harness aliases `opus` and `codex`.
+
 ### Fixed
 
 - **Single instance per data directory.** Launching Native Code again while an

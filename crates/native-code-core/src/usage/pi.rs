@@ -69,6 +69,19 @@ pub(super) fn fetch_pi_usage(provider: PiUsageProvider) -> PiUsageResult {
     })
 }
 
+/// Pi agent directory from `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+pub(crate) fn default_agent_dir() -> Option<PathBuf> {
+    agent_dir(
+        std::env::var_os("PI_CODING_AGENT_DIR"),
+        crate::accounts::home().map(|p| p.to_string_lossy().into_owned()),
+    )
+}
+
+/// Local Pi auth entries (`auth.json`) for read-only subscription display.
+pub(crate) fn local_auth(dir: &Path) -> Option<Value> {
+    read_json(&dir.join("auth.json")).ok().flatten()
+}
+
 fn agent_dir(override_dir: Option<std::ffi::OsString>, home: Option<String>) -> Option<PathBuf> {
     if let Some(value) = override_dir.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(value);

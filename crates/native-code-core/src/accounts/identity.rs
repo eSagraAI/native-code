@@ -53,7 +53,7 @@ fn claude_identity(dir: Option<PathBuf>) -> Option<Identity> {
 }
 
 /// Parse the `oauthAccount` block Claude Code writes to `.claude.json`.
-fn parse_claude_identity(config: &Value) -> Option<Identity> {
+pub(crate) fn parse_claude_identity(config: &Value) -> Option<Identity> {
     let account = config.get("oauthAccount")?;
     // organizationType is e.g. "claude_max", "claude_pro", "claude_team".
     let plan = text(account, "organizationType")
@@ -64,6 +64,47 @@ fn parse_claude_identity(config: &Value) -> Option<Identity> {
         plan,
         organization: text(account, "organizationName"),
     })
+}
+
+/// Human plan label from `.credentials.json -> claudeAiOauth.subscriptionType`.
+pub(crate) fn claude_subscription_label(credentials: &Value) -> Option<String> {
+    let oauth = credentials.get("claudeAiOauth").unwrap_or(credentials);
+    let kind = text(oauth, "subscriptionType")?;
+    let normalized = kind.to_ascii_lowercase();
+    let name = normalized.strip_prefix("claude_").unwrap_or(&normalized);
+    Some(format!("Claude {}", capitalize(name)))
+}
+
+/// OAuth access-token expiry from `.credentials.json` (milliseconds).
+pub(crate) fn claude_oauth_expiry(credentials: &Value) -> Option<i64> {
+    let oauth = credentials.get("claudeAiOauth").unwrap_or(credentials);
+    oauth
+        .get("expiresAt")
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+        })
+        .filter(|value| *value > 0)
+}
+
+/// Decoded claims of Codex's `id_token` in `auth.json`.
+pub(crate) fn codex_token_claims(auth: &Value) -> Option<Value> {
+    let id_token = auth.get("tokens")?.get("id_token")?.as_str()?;
+    let payload = id_token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Expiry of the Codex `id_token` (seconds claim converted to milliseconds).
+pub(crate) fn codex_token_expiry_ms(claims: &Value) -> Option<i64> {
+    claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .filter(|exp| *exp > 0)
+        .map(|exp| exp.saturating_mul(1000))
 }
 
 fn codex_identity(dir: Option<PathBuf>) -> Option<Identity> {
@@ -77,13 +118,8 @@ fn codex_identity(dir: Option<PathBuf>) -> Option<Identity> {
 }
 
 /// Parse the claims of the `id_token` in Codex's `auth.json`.
-fn parse_codex_identity(auth: &Value) -> Option<Identity> {
-    let id_token = auth.get("tokens")?.get("id_token")?.as_str()?;
-    let payload = id_token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+pub(crate) fn parse_codex_identity(auth: &Value) -> Option<Identity> {
+    let claims = codex_token_claims(auth)?;
     let openai = claims.get("https://api.openai.com/auth");
     let organization = openai
         .and_then(|auth| auth.get("organizations"))
@@ -202,6 +238,37 @@ mod tests {
         assert_eq!(
             parse_codex_identity(&auth),
             identity(Some("ada@example.com"), None, None, None)
+        );
+    }
+
+    #[test]
+    fn subscription_helpers_read_plan_and_expiry_without_exposing_tokens() {
+        let credentials = json!({
+            "claudeAiOauth": {
+                "accessToken": "secret",
+                "expiresAt": 1_798_745_996_070_i64,
+                "subscriptionType": "max",
+                "rateLimitTier": "default_claude_ai"
+            }
+        });
+        assert_eq!(
+            claude_subscription_label(&credentials).as_deref(),
+            Some("Claude Max")
+        );
+        assert_eq!(claude_oauth_expiry(&credentials), Some(1_798_745_996_070));
+        assert_eq!(
+            claude_subscription_label(&json!({ "subscriptionType": "pro" })).as_deref(),
+            Some("Claude Pro")
+        );
+        let auth = codex_auth(json!({
+            "exp": 1_798_288_436_i64,
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "plus" }
+        }));
+        let claims = codex_token_claims(&auth).unwrap();
+        assert_eq!(codex_token_expiry_ms(&claims), Some(1_798_288_436_000));
+        assert_eq!(
+            codex_token_claims(&json!({ "OPENAI_API_KEY": "sk-x" })),
+            None
         );
     }
 

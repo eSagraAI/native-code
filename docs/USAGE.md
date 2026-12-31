@@ -99,20 +99,38 @@ seleccionado (se muestra el nombre legible del proveedor cuando existe).
 
 `crates/native-code-core/src/usage_ledger/pricing.rs` incluye una tabla de
 precios por millón de tokens en USD con fuentes oficiales consultadas el
-**2026-12-20**:
+**2026-12-31**:
 
 - Anthropic: <https://platform.claude.com/docs/en/about-claude/pricing>
 - OpenAI: <https://developers.openai.com/api/docs/pricing.md>
 - xAI: <https://docs.grok.com/developers/pricing>
 - OpenCode Go (catálogo público `/inference/go/v1/models`):
   <https://opencode.ai/inference/go/v1/models>
-- Gemini 4 Argon: <https://cloud.google.com/model-garden/pricing>
+- Google Gemini 4 (Argon/Carbon/Neon/Hydrogen):
+  <https://cloud.google.com/model-garden/pricing>
+- OpenDesign Router (rutas economy de DeepSeek/Moonshot):
+  <https://router.open-design.ai/providers/deepseek/> y
+  <https://router.open-design.ai/models/kimi-k3-2-flash-eco>
+- Malibu (tarifa pública `GET /v1/rate-card?include_routed=1`):
+  <https://malibu.tech/docs/guides/economics>
 
 Los cálculos usan tarifas estándar de contexto corto (sin Batch, Priority,
 Fast mode ni multiplicadores regionales). Si un modelo no está en la tabla, o
 si un turno usa una categoría sin tarifa documentada (por ejemplo creación de
 caché en un modelo que no publica ese precio), `cost_usd` queda en `NULL`: no
 se inventa un coste cero. El dashboard indica qué modelos quedaron sin precio.
+
+**Resolución de modelos (`PricingTable::price_for`):** los ids llegan como
+rutas de proveedor (`opencode-go/deepseek-v4.1-flash`,
+`malibu/deepseek-v4.1-flash-1214`, `opendesign/...-eco-1214`,
+`anthropic/claude-sonnet-5-6`), ids con punto (`claude-opus-5.6`), sufijos de
+snapshot (`-latest`, fecha de 8 dígitos `YYYYMMDD` o versión de 4 dígitos
+`MMDD` como `-1214`) y alias cortos de harness (`opus` → `claude-opus-5-6`;
+`codex` → `gpt-6.3-astra`). Un sufijo de 4 dígitos solo hereda la tarifa si su
+base existe en la tabla y el sufijo es una fecha válida (mes 01–12, día 01–31);
+así `deepseek-v4-pro-0813`, que tiene tarifa propia, conserva su fila y
+`qwen3-30b-a3b-instruct-2507` no hereda nada. Los alias están declarados en
+`ALIASES` y solo se aplican cuando no hay precio exacto.
 
 Los precios son estimaciones locales de lista, no la factura del proveedor. No
 incluyen herramientas del servidor, búsquedas, imágenes, audio ni descuentos.
@@ -208,6 +226,32 @@ muestran el CTA de conexión; OpenCode/Pi indican cómo conectar su CLI y ofrece
 refrescar; los proveedores sin cuota de suscripción explican que no la exponen
 y enlazan al dashboard de tokens/coste.
 
+## Suscripciones locales (solo disco, sin red)
+
+`crates/native-code-core/src/usage/subscriptions.rs` detecta qué CLIs tienen
+suscripción o clave local **leyendo solo archivos locales** (nunca llama a
+`usage::fetch_for` ni a endpoints de proveedor, ni escribe credenciales):
+
+- **Claude Code**: `~/.claude/.credentials.json` (`claudeAiOauth.subscriptionType`,
+  `expiresAt`) y `~/.claude.json` (`oauthAccount.organizationType`), respetando
+  `CLAUDE_CONFIG_DIR` y perfiles. Reutiliza los parsers de
+  `accounts/identity.rs`.
+- **Codex CLI**: `$CODEX_HOME/auth.json` o `~/.codex/auth.json` (`auth_mode`,
+  claims del `id_token`: `chatgpt_plan_type` y `exp`) y `OPENAI_API_KEY`.
+- **OpenCode Go**: `opencode-go` en `OPENCODE_AUTH_CONTENT`, en
+  `opencode.json`/`opencode.jsonc` (`provider.options.apiKey`) o en
+  `<data>/auth.json`, con la misma precedencia que `usage/opencode.rs`. Solo
+  registra presencia y origen de la clave (no hay plan/expiración local).
+- **Devin** (`credentials.toml`) y **Pi** (`auth.json`: `anthropic` y
+  `openai-codex`): presencia de clave o sesión OAuth y su expiración local.
+- La clave de Native Code `opencode-go` no se lee del Vault/ajustes: solo se
+  consultan las rutas de OpenCode; si no hay archivo, la fila no aparece y
+  OpenCode Go queda en «Not detected locally».
+
+Cada fila muestra proveedor, plan (`Claude Pro`, `ChatGPT Plus`, `OpenCode Go`…),
+estado (**Signed in** / **Expired** / **Key present**), origen del dato y una
+nota «Detected locally · no requests». Nunca se muestran tokens ni correos.
+
 ## Dashboard de uso
 
 Se abre desde el botón de gráfico del popover (modal accesible por teclado,
@@ -215,15 +259,27 @@ Se abre desde el botón de gráfico del popover (modal accesible por teclado,
 
 - rango **Today / 7 days / 30 days** sobre días locales;
 - coste diario estimado en USD con gráfico de barras y coste total del rango;
+  un chip «Unpriced turns excluded» aparece cuando hay turnos sin tarifa y las
+  tarjetas **Priced turns** / **Unpriced turns** detallan la cobertura;
 - totales: tokens sin lecturas de caché (`input + cache creation + output`),
   tasa de aciertos de caché (`cache read / (input + cache read + cache creation)`),
   tokens procesados con lecturas de caché, lectura de caché, creación de
-  caché, entrada sin caché, salida, mensajes del usuario y del asistente;
+  caché, entrada sin caché, salida, mensajes del usuario y del asistente,
+  turnos con precio y turnos sin precio;
+- tarjeta **Subscriptions** con las suscripciones detectadas localmente (o el
+  estado vacío y la lista de proveedores no detectados);
 - desglose con pestañas **Model / Agent / Day / Harness**, columnas
   **Cost / Share / Tokens / Cache hit rate**, ordenables por cualquier columna
-  (por defecto coste descendente);
+  (por defecto coste descendente). Las filas sin tarifa se marcan **Unpriced**
+  con una insignia «No list price» (nunca como `$0`) y las parcialmente sin
+  tarifa muestran «N unpriced»;
 - estados vacíos (`No token data yet`) y notas dinámicas de proveedores sin
-  datos y modelos sin precio.
+  datos y modelos sin precio;
+- **actualización en vivo**: al abrir el dashboard, al volver a enfocar la
+  ventana y cada 1,5 s mientras está abierto se comprueba el contador de
+  turnos registrados (`runtime::usage_epoch`) y la firma stat de los archivos
+  de suscripción; solo se recalcula cuando algo cambió, sin peticiones de red
+  ni recarga manual.
 
 ## Memoria del Bot: historial, diff y revert
 
