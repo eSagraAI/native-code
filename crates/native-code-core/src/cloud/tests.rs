@@ -1172,6 +1172,38 @@ fn second_begin_sign_in_while_signing_in_is_ignored() {
     accounts.cancel_sign_in();
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
 }
+
+#[test]
+fn concurrent_begin_sign_in_starts_a_single_flow() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    let opens = Arc::new(AtomicUsize::new(0));
+    let mut config = mock.config(free_loopback_port());
+    config.sign_in_timeout = Duration::from_secs(5);
+    let accounts = CloudAccounts::with_opener(vault, config, never_browser(opens.clone()));
+    let barrier = Arc::new(std::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let accounts = accounts.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            accounts.begin_sign_in();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert!(
+        wait_until(Duration::from_secs(2), || opens.load(Ordering::SeqCst) == 1),
+        "exactly one flow should open the browser"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(accounts.status(), CloudStatus::SigningIn);
+    accounts.cancel_sign_in();
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+}
 #[test]
 fn cancel_during_token_exchange_does_not_store_or_override_state() {
     let (_dir, vault) = test_vault();

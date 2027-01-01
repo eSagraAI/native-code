@@ -201,12 +201,19 @@ impl CloudAccounts {
             return;
         }
         if let Err(message) = self.precheck() {
-            self.inner.set_status(CloudStatus::Error(message));
+            // Another thread may have started signing in after the check
+            // above; never clobber its SigningIn state with this error.
+            self.inner.set_status_if_idle(CloudStatus::Error(message));
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let generation = {
             let mut state = self.inner.lock();
+            // Atomic re-check under the same lock that publishes SigningIn:
+            // two concurrent callers cannot both start a flow.
+            if matches!(state.status, CloudStatus::SigningIn) {
+                return;
+            }
             if let Some(previous) = state.cancel.take() {
                 previous.store(true, Ordering::SeqCst);
             }
