@@ -132,6 +132,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Compact web search, page reads and background job cards.** Grouped web
+  searches collapse to a single 30 px row (icon, "Searched the web", result
+  count, first query/domain and a subtle chevron) and expand to dense
+  single-line result rows; snippets stay behind **Show snippets** and long
+  previews, guides or raw text behind **Show details**. Individual
+  `web_search`, `web_fetch` and `web_docs` cards start as one compact row
+  (favicon, title, host/query, state) and reveal their details on click.
+  Background job reports and live running cards in the transcript are a single
+  32 px row (title, state, duration or exit code) with command/output (up to
+  80 lines) only while expanded and a two-line failure note. The composer's
+  running-in-background ledge uses 28 px rows with three visible before
+  scrolling, while the Workers popover keeps the full list with commands. All
+  cards keep keyboard focus rings, `aria-expanded`, reduced-motion handling and
+  clickable source URLs.
 - **Premium Native Code account surfaces and OIDC polish.** Onboarding's
   Account step, Settings → Account and the sidebar/rail account row now share
   premium cards and controls (brand emblem, subtle signing spinner, clear

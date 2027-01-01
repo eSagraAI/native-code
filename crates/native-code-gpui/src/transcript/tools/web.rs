@@ -7,7 +7,7 @@ use crate::theme::*;
 use crate::transcript::TranscriptView;
 use gpui::{
     AnyElement, BoxShadow, Context, Div, FontWeight, IntoElement, Render, Role, SharedString,
-    Stateful, Transformation, Window, div, percentage, prelude::*, px, relative,
+    Stateful, Transformation, Window, div, percentage, prelude::*, px,
 };
 use native_code_core::tool::{ToolCall, ToolState, WebStep};
 use native_code_core::web::{FetchProvider, SearchProvider};
@@ -17,12 +17,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const COLLAPSED_RESULTS: usize = 3;
-const COLLAPSED_PREVIEW_CHARS: usize = 700;
+const COLLAPSED_PREVIEW_CHARS: usize = 360;
 const EXPANDED_PREVIEW_CHARS: usize = 3600;
-const COLLAPSED_PREVIEW_ROWS: usize = 10;
+const COLLAPSED_PREVIEW_ROWS: usize = 4;
 const EXPANDED_PREVIEW_ROWS: usize = 90;
-const COLLAPSED_RAW_CHARS: usize = 700;
+const COLLAPSED_RAW_CHARS: usize = 280;
 const EXPANDED_RAW_CHARS: usize = 3600;
+/// Height of a card's compact single-line header row.
+const ROW_HEIGHT: f32 = 30.;
+/// Height of a single-line search result.
+const RESULT_HEIGHT: f32 = 28.;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct SearchResultView {
@@ -1100,9 +1104,13 @@ pub(crate) struct WebCard {
     start: usize,
     started_at: Instant,
     finished_elapsed: Option<Duration>,
+    /// Standalone card: details stay behind one click on its compact row.
+    open: bool,
     expanded: bool,
     embedded: bool,
     repeat: usize,
+    /// Result snippets are on demand, never a wall by default.
+    snippets: bool,
 }
 
 impl WebCard {
@@ -1135,9 +1143,11 @@ impl WebCard {
             start,
             started_at: Instant::now(),
             finished_elapsed: None,
+            open: false,
             expanded: false,
             embedded,
             repeat,
+            snippets: false,
         };
         this.settle(cx);
         this
@@ -1146,6 +1156,10 @@ impl WebCard {
     pub(crate) fn set_mode(&mut self, embedded: bool, repeat: usize, cx: &mut Context<Self>) {
         if self.embedded == embedded && self.repeat == repeat {
             return;
+        }
+        if self.embedded != embedded {
+            self.open = false;
+            self.expanded = false;
         }
         self.embedded = embedded;
         self.repeat = repeat;
@@ -1159,7 +1173,9 @@ impl WebCard {
         if self.call.id != call.id {
             self.started_at = Instant::now();
             self.finished_elapsed = None;
+            self.open = false;
             self.expanded = false;
+            self.snippets = false;
         }
         self.call = call;
         self.settle(cx);
@@ -1174,22 +1190,6 @@ impl WebCard {
 
     fn step(&self) -> WebStep {
         self.call.web_step().unwrap_or(WebStep::Search)
-    }
-
-    fn meta_chip(&self, text: impl Into<SharedString>) -> AnyElement {
-        div()
-            .flex_shrink_0()
-            .rounded(px(5.))
-            .border_1()
-            .border_color(content(0.08))
-            .bg(content(0.05))
-            .px(px(6.))
-            .py(px(2.))
-            .text_size(px(10.5))
-            .line_height(px(14.))
-            .text_color(content(0.55))
-            .child(text.into())
-            .into_any_element()
     }
 
     fn meta_chip_at(&self, text: impl Into<SharedString>, selector: String) -> AnyElement {
@@ -1388,14 +1388,14 @@ impl WebCard {
         }
         let glyph: AnyElement = site_initial(&host).map_or_else(
             || {
-                icon("globe", 12.)
+                icon("globe", 11.)
                     .text_color(content(0.55))
                     .into_any_element()
             },
             |initial| {
                 div()
-                    .text_size(px(10.5))
-                    .line_height(px(14.))
+                    .text_size(px(9.5))
+                    .line_height(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(content(0.72))
                     .child(initial.to_string())
@@ -1407,6 +1407,7 @@ impl WebCard {
             .as_deref()
             .map(clean_snippet)
             .filter(|snippet| !snippet.is_empty());
+        let show_snippet = self.snippets && snippet.is_some();
         let aria = format!("Open {title} — {}", result.url);
         let row_id = SharedString::from(row_selector.clone());
         div()
@@ -1421,25 +1422,25 @@ impl WebCard {
             .w_full()
             .min_w_0()
             .flex()
-            .items_start()
-            .gap(px(9.))
-            .px(px(9.))
-            .py(px(8.))
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .when(show_snippet, |d| d.py(px(5.)))
+            .when(!show_snippet, |d| d.h(px(RESULT_HEIGHT)))
             .when(index > 0, |d| d.border_t_1().border_color(content(0.055)))
             .hover(|style| style.bg(content(0.045)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(url, |d, url| d.on_click(move |_, _, cx| cx.open_url(&url)))
             .child(
                 div()
-                    .size(px(24.))
-                    .mt(px(1.))
+                    .size(px(18.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .border_1()
-                    .border_color(content(0.1))
+                    .border_color(content(0.09))
                     .bg(content(0.05))
                     .child(glyph),
             )
@@ -1449,51 +1450,64 @@ impl WebCard {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .child(
                         div()
-                            .debug_selector(selector_fn(title_selector))
-                            .text_size(px(12.5))
-                            .line_height(px(17.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.94))
-                            .line_clamp(2)
-                            .child(title),
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .debug_selector(selector_fn(title_selector))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .line_height(px(17.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(0.93))
+                                    .child(title),
+                            )
+                            .when(!meta.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink(1.)
+                                        .min_w_0()
+                                        .max_w(px(150.))
+                                        .truncate()
+                                        .text_size(px(10.5))
+                                        .line_height(px(14.))
+                                        .text_color(content(0.42))
+                                        .child(meta),
+                                )
+                            }),
                     )
-                    .when(!meta.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(10.5))
-                                .line_height(px(14.))
-                                .text_color(content(0.45))
-                                .line_clamp(1)
-                                .child(meta),
-                        )
-                    })
-                    .when_some(snippet, |d, snippet| {
+                    .when_some(snippet.filter(|_| show_snippet), |d, snippet| {
                         d.child(
                             div()
                                 .debug_selector(selector_fn(snippet_selector))
-                                .mt(px(2.))
-                                .text_size(px(11.5))
-                                .line_height(px(16.5))
-                                .text_color(content(0.66))
-                                .line_clamp(3)
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(content(0.55))
                                 .child(snippet),
                         )
                     }),
             )
             .when(result.url.starts_with("http"), |d| {
                 d.child(
-                    icon("external-link", 12.)
-                        .mt(px(2.))
+                    icon("external-link", 11.)
                         .flex_shrink_0()
-                        .text_color(content(0.3)),
+                        .text_color(content(0.28)),
                 )
             })
             .into_any_element()
     }
 
+    /// One compact row: icon, title, the query/host/count, state and, on a
+    /// standalone card, the chevron that opens its details.
     fn header(
         &self,
         title: String,
@@ -1507,77 +1521,72 @@ impl WebCard {
             .map(|analysis| analysis.provider.trim().to_owned())
             .filter(|provider| !provider.is_empty())
             .or_else(|| (!info.provider.is_empty()).then(|| info.provider.clone()));
-        let mut chips: Vec<AnyElement> = Vec::new();
-        if self.repeat > 1 {
-            chips.push(self.meta_chip_at(
-                format!("\u{00d7}{}", self.repeat),
-                format!("web-repeat-{}", self.start),
-            ));
-        }
-        if let Some(provider) = provider.and_then(|id| provider_label(step, &id)) {
-            chips.push(self.meta_chip(provider));
-        }
-        let subtitle: Option<String> = match step {
+        let provider_name = provider.as_deref().and_then(|id| provider_label(step, id));
+        let query = analysis
+            .and_then(|analysis| analysis.search.as_ref())
+            .map(|view| view.query.trim().to_owned())
+            .filter(|query| !query.is_empty())
+            .or_else(|| {
+                let query = info.query.trim();
+                (!query.is_empty()).then(|| query.to_owned())
+            });
+        let mut display = title;
+        let mut meta: Vec<String> = Vec::new();
+        let mut initial: Option<char> = None;
+        match step {
             WebStep::Search => {
-                let query = analysis
-                    .and_then(|analysis| analysis.search.as_ref())
-                    .map(|view| view.query.trim().to_owned())
-                    .filter(|query| !query.is_empty())
-                    .unwrap_or_else(|| info.query.trim().to_owned());
-                (!query.is_empty()).then(|| format!("\u{201c}{query}\u{201d}"))
+                if let Some(search) = analysis.and_then(|analysis| analysis.search.as_ref())
+                    && *state == ToolState::Completed
+                {
+                    let count = search.results.len();
+                    meta.push(format!(
+                        "{count} result{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    if info.offset > 0 {
+                        meta.push(format!("from #{}", info.offset + 1));
+                    }
+                }
+                if self.embedded {
+                    if let Some(query) = &query {
+                        display = query.clone();
+                    }
+                } else if let Some(query) = &query {
+                    meta.push(format!("\u{201c}{query}\u{201d}"));
+                }
+                if let Some(provider) = &provider_name {
+                    meta.push(provider.clone());
+                }
             }
             WebStep::Fetch => {
                 let view = analysis.and_then(|analysis| analysis.fetch.as_ref());
-                let fallback = view
+                let url = view
                     .map(|view| {
-                        if !view.final_url.trim().is_empty() {
-                            view.final_url.clone()
+                        if view.final_url.trim().is_empty() {
+                            view.url.trim()
                         } else {
-                            view.url.clone()
+                            view.final_url.trim()
                         }
                     })
-                    .filter(|url| !url.trim().is_empty())
-                    .unwrap_or_else(|| info.url.clone());
-                let host = host_label(&fallback);
-                (!host.is_empty()).then_some(host)
+                    .filter(|url| !url.is_empty())
+                    .unwrap_or_else(|| info.url.trim());
+                let host = host_label(url);
+                if *state == ToolState::Completed
+                    && let Some(page_title) = view
+                        .map(|view| view.title.trim())
+                        .filter(|title| !title.is_empty())
+                {
+                    display = page_title.to_owned();
+                }
+                initial = site_initial(&host);
+                if !host.is_empty() {
+                    meta.push(host);
+                }
             }
-            WebStep::Docs => (*state != ToolState::Running)
-                .then(|| "Workflow, tools, arguments and safety rules".to_owned()),
-        };
-        if *state == ToolState::Completed {
-            match step {
-                WebStep::Search => {
-                    if let Some(view) = analysis.and_then(|analysis| analysis.search.as_ref()) {
-                        let count = view.results.len();
-                        chips.push(self.meta_chip(format!(
-                            "{count} result{}",
-                            if count == 1 { "" } else { "s" }
-                        )));
-                        if info.offset > 0 {
-                            chips.push(self.meta_chip(format!("from #{}", info.offset + 1)));
-                        }
-                    }
+            WebStep::Docs => {
+                if *state != ToolState::Running {
+                    meta.push("Workflow, tools and safety rules".to_owned());
                 }
-                WebStep::Fetch => {
-                    if let Some(view) = analysis.and_then(|analysis| analysis.fetch.as_ref()) {
-                        let kind = content_type_label(&view.content_type);
-                        if !kind.is_empty() {
-                            chips.push(self.meta_chip(kind));
-                        }
-                        if let Some(words) = view.word_count.filter(|words| *words > 0) {
-                            chips.push(self.meta_chip(format!("{words} words")));
-                        }
-                        if view.truncated {
-                            chips.push(self.meta_chip("excerpt"));
-                        }
-                        if view.offset > 0 {
-                            chips.push(
-                                self.meta_chip(format!("from {}", format_int(view.offset + 1))),
-                            );
-                        }
-                    }
-                }
-                WebStep::Docs => chips.push(self.meta_chip("Guide")),
             }
         }
         let elapsed = self
@@ -1591,253 +1600,134 @@ impl WebCard {
         };
         let failed = *state == ToolState::Failed;
         let status = self.status_icon(state, cx);
-        div()
-            .flex()
-            .items_start()
-            .gap(px(10.))
-            .child(
-                div()
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(if failed {
-                        status_fail().opacity(0.3)
-                    } else {
-                        content(0.12)
-                    })
-                    .bg(if failed {
-                        status_fail().opacity(if is_light() { 0.05 } else { 0.09 })
-                    } else {
-                        content(0.06)
-                    })
-                    .child(icon(glyph, 16.).text_color(if failed {
-                        status_fail()
-                    } else {
-                        content(0.82)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .debug_selector({
-                                        let start = self.start;
-                                        move || format!("web-card-title-{start}")
-                                    })
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if failed { content(0.85) } else { content(0.95) })
-                                    .child(title),
-                            )
-                            .child(status)
-                            .when_some(elapsed, |d, elapsed| {
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.))
-                                        .text_color(content(0.4))
-                                        .font_features(crate::right_panel::tabular())
-                                        .child(elapsed),
-                                )
-                            }),
-                    )
-                    .when_some(subtitle, |d, subtitle| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .text_color(content(0.55))
-                                .line_clamp(1)
-                                .child(subtitle),
-                        )
-                    })
-                    .when(!chips.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(5.))
-                                .children(chips),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn running_body(&self, info: &RequestInfo, cx: &mut Context<Self>) -> AnyElement {
-        let step = self.step();
-        let provider = (!info.provider.is_empty())
-            .then(|| provider_label(step, &info.provider))
-            .flatten();
-        let target = match step {
-            WebStep::Fetch => {
-                let host = host_label(&info.url);
-                if host.is_empty() {
-                    info.url.clone()
-                } else {
-                    host
-                }
-            }
-            WebStep::Search => info.query.clone(),
-            WebStep::Docs => String::new(),
-        };
-        let label = match step {
-            WebStep::Fetch => {
-                let target = if target.is_empty() {
-                    "the page".to_owned()
-                } else {
-                    target
-                };
-                match provider {
-                    Some(provider) => format!("Reading {target} with {provider}…"),
-                    None => format!("Reading {target}…"),
-                }
-            }
-            WebStep::Docs => "Loading the web tool guide…".to_owned(),
-            WebStep::Search => match (provider, target.is_empty()) {
-                (Some(provider), false) => {
-                    format!("Searching with {provider} for \u{201c}{target}\u{201d}…")
-                }
-                (Some(provider), true) => format!("Searching with {provider}…"),
-                (None, false) => format!("Searching for \u{201c}{target}\u{201d}…"),
-                (None, true) => "Searching the web…".to_owned(),
+        let interactive = !self.embedded && *state == ToolState::Completed;
+        let open = self.open;
+        let start = self.start;
+        let glyph: AnyElement = initial.map_or_else(
+            || {
+                icon(glyph, 11.)
+                    .text_color(if failed { status_fail() } else { content(0.75) })
+                    .into_any_element()
             },
-        };
-        let loader: AnyElement = if cx.reduce_motion() {
-            let glyph = match step {
-                WebStep::Search => "search-01",
-                WebStep::Fetch => "globe",
-                WebStep::Docs => "note",
-            };
+            |initial| {
+                div()
+                    .text_size(px(9.5))
+                    .line_height(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.72))
+                    .child(initial.to_string())
+                    .into_any_element()
+            },
+        );
+        let meta = meta.join(" \u{00b7} ");
+        let mut row = div()
+            .id(("web-card-head", start))
+            .debug_selector(selector_fn(format!("web-card-head-{start}")))
+            .w_full()
+            .min_w_0()
+            .h(px(if self.embedded { 26. } else { ROW_HEIGHT }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(if self.embedded { 2. } else { 10. }))
+            .rounded(px(12.));
+        if interactive {
+            row = row
+                .role(Role::Button)
+                .aria_label(format!(
+                    "{display}. {}",
+                    if open { "Hide details" } else { "Show details" }
+                ))
+                .aria_expanded(open)
+                .tab_index(0)
+                .focusable()
+                .focus_visible(|style| style.shadow(vec![crate::primitives::focus_ring_shadow()]))
+                .cursor_pointer()
+                .hover(|style| style.bg(content(0.04)))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open = !this.open;
+                    cx.notify();
+                }));
+        } else {
+            row = row.role(Role::Group).aria_label(display.clone());
+        }
+        row.child(
             div()
-                .size(px(16.))
+                .size(px(18.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, 14.).text_color(content(0.45)))
-                .into_any_element()
-        } else {
-            crate::session_mark::spinner(
-                SharedString::from(format!("web-card-loading-{}", self.start)),
-                crate::pulse::Rate::Half,
+                .rounded(px(5.))
+                .border_1()
+                .border_color(if failed {
+                    status_fail().opacity(0.3)
+                } else {
+                    content(0.1)
+                })
+                .bg(if failed {
+                    status_fail().opacity(if is_light() { 0.05 } else { 0.09 })
+                } else {
+                    content(0.05)
+                })
+                .child(glyph),
+        )
+        .child(
+            div()
+                .debug_selector({
+                    let start = self.start;
+                    move || format!("web-card-title-{start}")
+                })
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if failed { content(0.85) } else { content(0.94) })
+                .child(display),
+        )
+        .when(self.repeat > 1, |d| {
+            d.child(self.meta_chip_at(
+                format!("\u{00d7}{}", self.repeat),
+                format!("web-repeat-{}", self.start),
+            ))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(content(0.48))
+                .child(meta),
+        )
+        .child(status)
+        .when_some(elapsed, |d, elapsed| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.4))
+                    .font_features(crate::right_panel::tabular())
+                    .child(elapsed),
             )
-            .into_any_element()
-        };
-        let bars: Vec<f32> = if step == WebStep::Fetch {
-            vec![0.45, 0.65, 0.9, 0.72, 0.84]
-        } else if step == WebStep::Search {
-            vec![0.55, 0.4, 0.88]
-        } else {
-            vec![0.4, 0.85]
-        };
-        let skeleton = crate::pulse::looping(
-            SharedString::from(format!("web-skeleton-{}", self.start)),
-            Duration::from_millis(1400),
-            crate::pulse::Rate::Half,
-            move |phase| {
-                let wave = 0.5 + 0.5 * (phase * std::f32::consts::TAU).sin();
-                let alpha = 0.045 + 0.035 * wave;
-                let mut column = div().w_full().min_w_0().flex().flex_col().gap(px(9.));
-                for (index, width) in bars.iter().enumerate() {
-                    let first = index == 0;
-                    column = column.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .items_start()
-                            .gap(px(9.))
-                            .when(first, |d| {
-                                d.child(
-                                    div()
-                                        .size(px(24.))
-                                        .flex_shrink_0()
-                                        .rounded(px(6.))
-                                        .bg(content(alpha * 1.4)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .h(px(9.))
-                                            .w(relative(*width))
-                                            .rounded(px(4.))
-                                            .bg(content(alpha)),
-                                    )
-                                    .when(first && bars.len() > 1, |d| {
-                                        let second = bars[1] * 0.7;
-                                        d.child(
-                                            div()
-                                                .h(px(8.))
-                                                .w(relative(second))
-                                                .rounded(px(4.))
-                                                .bg(content(alpha * 0.8)),
-                                        )
-                                    }),
-                            ),
-                    );
-                }
-                column.into_any_element()
-            },
-        );
-        div()
-            .debug_selector({
-                let start = self.start;
-                move || format!("web-card-{start}-loading")
-            })
-            .w_full()
-            .min_w_0()
-            .rounded(px(11.))
-            .border_1()
-            .border_color(content(0.06))
-            .bg(content(0.015))
-            .px(px(11.))
-            .py(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div().flex().items_center().gap(px(8.)).child(loader).child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(content(0.55))
-                        .line_clamp(2)
-                        .child(label),
-                ),
+        })
+        .when(interactive, |d| {
+            d.child(
+                icon("chevron-right", 13.)
+                    .flex_shrink_0()
+                    .text_color(content(0.4))
+                    .with_transformation(Transformation::rotate(percentage(if open {
+                        0.25
+                    } else {
+                        0.
+                    }))),
             )
-            .child(skeleton)
-            .into_any_element()
+        })
+        .into_any_element()
     }
 
     fn search_body(&self, view: SearchView, cx: &mut Context<Self>) -> AnyElement {
@@ -1867,7 +1757,7 @@ impl WebCard {
                 div()
                     .w_full()
                     .min_w_0()
-                    .rounded(px(11.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(content(0.07))
                     .bg(content(0.018))
@@ -1883,35 +1773,79 @@ impl WebCard {
                     )
                     .into_any_element(),
             );
-            if total > COLLAPSED_RESULTS {
-                let remaining = total - COLLAPSED_RESULTS;
-                let label = if self.expanded {
-                    "Show fewer results".to_owned()
-                } else {
-                    format!(
-                        "Show {remaining} more result{}",
-                        if remaining == 1 { "" } else { "s" }
-                    )
-                };
-                let glyph = if self.expanded {
-                    "chevron-up"
-                } else {
-                    "chevron-down"
-                };
+            let has_snippets = view.results.iter().any(|result| {
+                result
+                    .snippet
+                    .as_deref()
+                    .map(clean_snippet)
+                    .is_some_and(|snippet| !snippet.is_empty())
+            });
+            let more = total > COLLAPSED_RESULTS;
+            if has_snippets || more {
                 children.push(
-                    pill_button(
-                        SharedString::from(format!("web-more-btn-{start}")),
-                        format!("web-more-{start}"),
-                        label,
-                        glyph,
-                        false,
-                    )
-                    .aria_expanded(self.expanded)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(has_snippets, |d| {
+                            d.child(
+                                pill_button(
+                                    SharedString::from(format!("web-snippets-btn-{start}")),
+                                    format!("web-snippets-{start}"),
+                                    if self.snippets {
+                                        "Hide snippets"
+                                    } else {
+                                        "Show snippets"
+                                    },
+                                    if self.snippets {
+                                        "chevron-up"
+                                    } else {
+                                        "chevron-down"
+                                    },
+                                    false,
+                                )
+                                .aria_expanded(self.snippets)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.snippets = !this.snippets;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
+                        .when(more, |d| {
+                            let remaining = total - COLLAPSED_RESULTS;
+                            let label = if self.expanded {
+                                "Show fewer results".to_owned()
+                            } else {
+                                format!(
+                                    "Show {remaining} more result{}",
+                                    if remaining == 1 { "" } else { "s" }
+                                )
+                            };
+                            d.child(
+                                pill_button(
+                                    SharedString::from(format!("web-more-btn-{start}")),
+                                    format!("web-more-{start}"),
+                                    label,
+                                    if self.expanded {
+                                        "chevron-up"
+                                    } else {
+                                        "chevron-down"
+                                    },
+                                    false,
+                                )
+                                .aria_expanded(self.expanded)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.expanded = !this.expanded;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
+                        .into_any_element(),
                 );
             }
         }
@@ -1926,6 +1860,17 @@ impl WebCard {
                     .into_any_element(),
             );
         }
+        if let Some(provider) = provider_label(WebStep::Search, &view.provider) {
+            children.push(
+                div()
+                    .debug_selector(selector_fn(format!("web-card-{start}-provider")))
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(content(0.42))
+                    .child(format!("via {provider}"))
+                    .into_any_element(),
+            );
+        }
         div()
             .debug_selector({
                 let start = self.start;
@@ -1933,7 +1878,7 @@ impl WebCard {
             })
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(5.))
             .w_full()
             .min_w_0()
             .children(children)
@@ -2068,14 +2013,14 @@ impl WebCard {
         let open_url = http_url(&final_url);
         let glyph: AnyElement = site_initial(&host).map_or_else(
             || {
-                icon("globe", 14.)
+                icon("globe", 11.)
                     .text_color(content(0.55))
                     .into_any_element()
             },
             |initial| {
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(px(9.5))
+                    .line_height(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(content(0.72))
                     .child(initial.to_string())
@@ -2086,26 +2031,25 @@ impl WebCard {
             .id(SharedString::from(format!("web-open-row-{start}")))
             .debug_selector(selector_fn(format!("web-open-{start}")))
             .flex()
-            .items_start()
-            .gap(px(9.))
+            .items_center()
+            .gap(px(8.))
             .w_full()
             .min_w_0()
-            .rounded(px(11.))
+            .h(px(RESULT_HEIGHT))
+            .rounded(px(8.))
             .border_1()
-            .border_color(content(0.07))
+            .border_color(content(0.06))
             .bg(content(0.02))
-            .px(px(10.))
-            .py(px(9.))
+            .px(px(8.))
             .hover(|style| style.bg(content(0.045)).border_color(content(0.12)))
             .child(
                 div()
-                    .size(px(28.))
-                    .mt(px(1.))
+                    .size(px(18.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(px(5.))
                     .border_1()
                     .border_color(content(0.1))
                     .bg(content(0.05))
@@ -2114,65 +2058,30 @@ impl WebCard {
             .child(
                 div()
                     .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.94))
-                            .line_clamp(2)
-                            .child(title),
-                    )
-                    .when(!final_url.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(content(0.5))
-                                .line_clamp(1)
-                                .child(display_url(&final_url)),
-                        )
-                    })
-                    .when_some(
-                        view.description
-                            .as_deref()
-                            .map(clean_snippet)
-                            .filter(|description| !description.is_empty()),
-                        |d, description| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.5))
-                                    .text_color(content(0.55))
-                                    .line_clamp(2)
-                                    .child(description),
-                            )
-                        },
-                    ),
+                    .truncate()
+                    .text_size(px(12.5))
+                    .line_height(px(17.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.92))
+                    .child(title),
             )
-            .when(final_url.starts_with("http"), |d| {
+            .when(!final_url.is_empty(), |d| {
                 d.child(
                     div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(content(0.1))
-                        .bg(content(0.04))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(11.))
                         .line_height(px(15.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(0.75))
-                        .child("Open page")
-                        .child(icon("external-link", 11.).text_color(content(0.55))),
+                        .text_color(content(0.45))
+                        .child(display_url(&final_url)),
+                )
+            })
+            .when(final_url.starts_with("http"), |d| {
+                d.child(
+                    icon("external-link", 11.)
+                        .flex_shrink_0()
+                        .text_color(content(0.45)),
                 )
             });
         if let Some(url) = open_url.clone() {
@@ -2189,6 +2098,25 @@ impl WebCard {
             page_header = page_header.role(Role::Group);
         }
         let mut children: Vec<AnyElement> = vec![page_header.into_any_element()];
+        if let Some(description) = view
+            .description
+            .as_deref()
+            .map(clean_snippet)
+            .filter(|description| !description.is_empty())
+        {
+            children.push(
+                div()
+                    .debug_selector(selector_fn(format!("web-card-{start}-description")))
+                    .min_w_0()
+                    .truncate()
+                    .px(px(2.))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.55))
+                    .child(description)
+                    .into_any_element(),
+            );
+        }
         if view.markdown.trim().is_empty() {
             let detail = view
                 .note
@@ -2208,12 +2136,12 @@ impl WebCard {
                     .debug_selector(selector_fn(format!("web-card-{start}-content")))
                     .w_full()
                     .min_w_0()
-                    .rounded(px(11.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(content(0.06))
                     .bg(content(0.015))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .px(px(9.))
+                    .py(px(7.))
                     .child(self.markdown_preview(&view.markdown, self.expanded))
                     .into_any_element(),
             );
@@ -2221,7 +2149,7 @@ impl WebCard {
                 let label = if self.expanded {
                     "Show less"
                 } else {
-                    "Show more"
+                    "Show details"
                 };
                 let glyph = if self.expanded {
                     "chevron-up"
@@ -2246,6 +2174,22 @@ impl WebCard {
             }
         }
         let mut footer_parts: Vec<String> = Vec::new();
+        if let Some(provider) = provider_label(WebStep::Fetch, view.provider.trim()) {
+            footer_parts.push(provider);
+        }
+        let kind = content_type_label(&view.content_type);
+        if !kind.is_empty() {
+            footer_parts.push(kind);
+        }
+        if let Some(words) = view.word_count.filter(|words| *words > 0) {
+            footer_parts.push(format!("{words} words"));
+        }
+        if view.truncated {
+            footer_parts.push("excerpt".to_owned());
+        }
+        if view.offset > 0 {
+            footer_parts.push(format!("from {}", format_int(view.offset + 1)));
+        }
         let mut meta_parts = Vec::new();
         for part in [
             view.site_name.as_deref(),
@@ -2335,7 +2279,7 @@ impl WebCard {
             .debug_selector(selector_fn(format!("web-card-{start}-ok")))
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(5.))
             .w_full()
             .min_w_0()
             .children(children)
@@ -2357,84 +2301,53 @@ impl WebCard {
                 ))
                 .into_any_element();
         }
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
+        let chars = text.chars().count();
+        let lines = text.lines().count();
+        let collapsible = chars > COLLAPSED_PREVIEW_CHARS || lines > COLLAPSED_PREVIEW_ROWS;
+        let mut children: Vec<AnyElement> = vec![
             div()
+                .debug_selector(selector_fn(format!("web-card-{start}-content")))
                 .w_full()
                 .min_w_0()
-                .rounded(px(11.))
+                .rounded(px(9.))
                 .border_1()
-                .border_color(content(0.07))
-                .bg(content(0.018))
-                .px(px(10.))
-                .py(px(9.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(
-                            icon("note", 14.)
-                                .mt(px(1.))
-                                .flex_shrink_0()
-                                .text_color(content(0.55)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
-                                .text_color(content(0.68))
-                                .child(
-                                    "Workflow, tools, argument limits and safety rules for web_search and web_fetch.",
-                                ),
-                        ),
-                )
-                .child(
-                    pill_button(
-                        SharedString::from(format!("web-docs-toggle-btn-{start}")),
-                        format!("web-docs-toggle-{start}"),
-                        if self.expanded { "Hide guide" } else { "Show guide" },
-                        if self.expanded {
-                            "chevron-up"
-                        } else {
-                            "chevron-down"
-                        },
-                        false,
-                    )
-                    .aria_expanded(self.expanded)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    })),
-                )
+                .border_color(content(0.06))
+                .bg(content(0.015))
+                .px(px(9.))
+                .py(px(7.))
+                .child(self.markdown_preview(text, self.expanded))
                 .into_any_element(),
-        );
-        if self.expanded {
+        ];
+        if collapsible {
             children.push(
-                div()
-                    .debug_selector(selector_fn(format!("web-card-{start}-content")))
-                    .w_full()
-                    .min_w_0()
-                    .rounded(px(11.))
-                    .border_1()
-                    .border_color(content(0.06))
-                    .bg(content(0.015))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .child(self.markdown_preview(text, true))
-                    .into_any_element(),
+                pill_button(
+                    SharedString::from(format!("web-docs-toggle-btn-{start}")),
+                    format!("web-docs-toggle-{start}"),
+                    if self.expanded {
+                        "Show less"
+                    } else {
+                        "Show details"
+                    },
+                    if self.expanded {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    },
+                    false,
+                )
+                .aria_expanded(self.expanded)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.expanded = !this.expanded;
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
         div()
             .debug_selector(selector_fn(format!("web-card-{start}-ok")))
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(5.))
             .w_full()
             .min_w_0()
             .children(children)
@@ -2468,25 +2381,26 @@ impl WebCard {
         let panel = div()
             .w_full()
             .min_w_0()
-            .rounded(px(11.))
+            .rounded(px(9.))
             .border_1()
-            .border_color(content(0.08))
+            .border_color(content(0.07))
             .bg(content(0.02))
-            .px(px(11.))
-            .py(px(10.))
+            .px(px(9.))
+            .py(px(7.))
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(5.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(icon("file", 13.).text_color(content(0.5)))
+                    .child(icon("file", 12.).text_color(content(0.5)))
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
+                            .truncate()
                             .text_size(px(11.5))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
@@ -2501,7 +2415,7 @@ impl WebCard {
                                 if self.expanded {
                                     "Show less"
                                 } else {
-                                    "Show more"
+                                    "Show details"
                                 },
                                 if self.expanded {
                                     "chevron-up"
@@ -2544,7 +2458,7 @@ impl WebCard {
             .debug_selector(selector_fn(format!("web-card-{start}-ok")))
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(5.))
             .w_full()
             .min_w_0()
             .child(panel)
@@ -2601,38 +2515,6 @@ impl WebCard {
             )
             .into_any_element()
     }
-
-    fn cancelled_body(&self) -> AnyElement {
-        let start = self.start;
-        let detail = match self.step() {
-            WebStep::Fetch => "The page request was cancelled before it finished.",
-            WebStep::Docs => "The web guide request was cancelled before it finished.",
-            WebStep::Search => "The search was cancelled before it finished.",
-        };
-        div()
-            .debug_selector(selector_fn(format!("web-card-{start}-cancelled")))
-            .w_full()
-            .min_w_0()
-            .rounded(px(11.))
-            .border_1()
-            .border_color(content(0.08))
-            .bg(content(0.02))
-            .px(px(11.))
-            .py(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(icon("minus", 14.).text_color(content(0.45)))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(content(0.55))
-                    .child(detail),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for WebCard {
@@ -2652,48 +2534,60 @@ impl Render for WebCard {
         };
         let title = self.title(&shown_state);
         let header = self.header(title.clone(), &shown_state, &info, analysis.as_ref(), cx);
-        let body: AnyElement = if state == ToolState::Running {
-            self.running_body(&info, cx)
-        } else if state == ToolState::Cancelled {
-            self.cancelled_body()
-        } else if failed {
-            let message = analysis
-                .as_ref()
-                .and_then(|a| a.error.clone())
-                .unwrap_or_else(|| error_text(&self.call.output));
-            self.failure_body(step, &message)
-        } else {
-            match step {
-                WebStep::Docs => self.docs_body(
-                    analysis
-                        .as_ref()
-                        .and_then(|a| a.text.as_deref())
-                        .unwrap_or(""),
-                    cx,
-                ),
-                WebStep::Search => match analysis.as_ref().and_then(|a| a.search.clone()) {
-                    Some(view) => self.search_body(view, cx),
-                    None => self.fallback_body(
+        let body: Option<AnyElement> =
+            if state == ToolState::Running || state == ToolState::Cancelled {
+                None
+            } else if failed {
+                let message = analysis
+                    .as_ref()
+                    .and_then(|a| a.error.clone())
+                    .unwrap_or_else(|| error_text(&self.call.output));
+                Some(self.failure_body(step, &message))
+            } else if self.embedded || self.open {
+                Some(match step {
+                    WebStep::Docs => self.docs_body(
                         analysis
                             .as_ref()
                             .and_then(|a| a.text.as_deref())
                             .unwrap_or(""),
                         cx,
                     ),
-                },
-                WebStep::Fetch => match analysis.as_ref().and_then(|a| a.fetch.clone()) {
-                    Some(view) => self.fetch_body(view, cx),
-                    None => self.fallback_body(
-                        analysis
-                            .as_ref()
-                            .and_then(|a| a.text.as_deref())
-                            .unwrap_or(""),
-                        cx,
-                    ),
-                },
-            }
-        };
+                    WebStep::Search => match analysis.as_ref().and_then(|a| a.search.clone()) {
+                        Some(view) => self.search_body(view, cx),
+                        None => self.fallback_body(
+                            analysis
+                                .as_ref()
+                                .and_then(|a| a.text.as_deref())
+                                .unwrap_or(""),
+                            cx,
+                        ),
+                    },
+                    WebStep::Fetch => match analysis.as_ref().and_then(|a| a.fetch.clone()) {
+                        Some(view) => self.fetch_body(view, cx),
+                        None => self.fallback_body(
+                            analysis
+                                .as_ref()
+                                .and_then(|a| a.text.as_deref())
+                                .unwrap_or(""),
+                            cx,
+                        ),
+                    },
+                })
+            } else {
+                None
+            };
         let start = self.start;
+        let header: AnyElement = match state {
+            ToolState::Running => div()
+                .debug_selector(selector_fn(format!("web-card-{start}-loading")))
+                .child(header)
+                .into_any_element(),
+            ToolState::Cancelled => div()
+                .debug_selector(selector_fn(format!("web-card-{start}-cancelled")))
+                .child(header)
+                .into_any_element(),
+            _ => header,
+        };
         let embedded = self.embedded;
         let mut card = div()
             .id(("web-card", start))
@@ -2728,15 +2622,18 @@ impl Render for WebCard {
                 ])
                 .overflow_hidden();
         }
-        card.child(
-            div()
-                .when(!embedded, |d| d.px(px(12.)).py(px(11.)))
-                .flex()
-                .flex_col()
-                .gap(px(9.))
-                .child(header)
-                .child(body),
-        )
+        let mut inner = div().w_full().min_w_0().flex().flex_col().child(header);
+        if let Some(body) = body {
+            inner = inner.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(if embedded { 2. } else { 8. }))
+                    .pb(px(if embedded { 6. } else { 8. }))
+                    .child(body),
+            );
+        }
+        card.child(inner)
     }
 }
 
@@ -2770,25 +2667,6 @@ fn group_status_icon(state: &ToolState, start: usize, cx: &Context<TranscriptVie
             .text_color(content(0.45))
             .into_any_element(),
     }
-}
-
-fn group_chip(text: impl Into<SharedString>, selector: String) -> AnyElement {
-    div()
-        .debug_selector(selector_fn(selector))
-        .flex_shrink_0()
-        .h(px(22.))
-        .flex()
-        .items_center()
-        .px(px(7.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(content(0.08))
-        .bg(content(0.05))
-        .text_size(px(11.))
-        .line_height(px(15.))
-        .text_color(content(0.62))
-        .child(text.into())
-        .into_any_element()
 }
 
 impl TranscriptView {
@@ -2875,8 +2753,8 @@ impl TranscriptView {
                         .w_full()
                         .min_w_0()
                         .when(index > 0, |d| d.border_t_1().border_color(content(0.06)))
-                        .px(px(12.))
-                        .py(px(10.))
+                        .px(px(10.))
+                        .py(px(6.))
                         .child(card)
                         .into_any_element(),
                 );
@@ -2897,75 +2775,25 @@ impl TranscriptView {
             None
         };
 
-        let mut chips: Vec<AnyElement> = Vec::new();
-        for (index, entry) in summary.entries.iter().enumerate().take(3) {
-            let mut text = truncate_message(&entry.facts.query, 56);
-            if entry.repeat > 1 {
-                text.push_str(&format!(" \u{00d7}{}", entry.repeat));
-            }
-            chips.push(
-                div()
-                    .debug_selector(selector_fn(format!("web-group-query-{start}-{index}")))
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .max_w(px(260.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .px(px(7.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.05))
-                    .font_family(crate::fonts::mono())
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(content(0.66))
-                    .child(div().min_w_0().truncate().child(text))
-                    .into_any_element(),
-            );
-        }
-        let hidden = summary.entries.len().saturating_sub(3);
-        if hidden > 0 {
-            chips.push(group_chip(
-                format!("+{hidden}"),
-                format!("web-group-query-more-{start}"),
-            ));
-        }
-        if summary.running > 0 {
-            chips.push(group_chip(
-                format!("{} running", summary.running),
-                format!("web-group-running-{start}"),
-            ));
-        }
-        if summary.failed > 0 {
-            chips.push(
-                div()
-                    .debug_selector(selector_fn(format!("web-group-failed-{start}")))
-                    .flex_shrink_0()
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .px(px(7.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(status_fail().opacity(0.22))
-                    .bg(status_fail().opacity(if is_light() { 0.05 } else { 0.09 }))
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(status_fail())
-                    .child(format!("{} failed", summary.failed))
-                    .into_any_element(),
-            );
-        }
-        if summary.cancelled > 0 {
-            chips.push(group_chip(
-                format!("{} cancelled", summary.cancelled),
-                format!("web-group-cancelled-{start}"),
-            ));
-        }
-
+        let results_label = if summary.results == 1 {
+            "1 result".to_owned()
+        } else {
+            format!("{} results", summary.results)
+        };
+        let first_query = summary
+            .entries
+            .first()
+            .map(|entry| {
+                let mut text = truncate_message(&entry.facts.query, 56);
+                if entry.repeat > 1 {
+                    text.push_str(&format!(" \u{00d7}{}", entry.repeat));
+                }
+                text
+            })
+            .unwrap_or_default();
+        let hidden = summary.entries.len().saturating_sub(1);
         let status = group_status_icon(&state, start, cx);
+
         let header = div()
             .id(("web-group-toggle", start))
             .debug_selector(selector_fn(format!("web-group-header-{start}")))
@@ -2978,96 +2806,110 @@ impl TranscriptView {
             .cursor_pointer()
             .w_full()
             .min_w_0()
-            .px(px(12.))
-            .py(px(10.))
+            .h(px(ROW_HEIGHT))
+            .px(px(10.))
             .flex()
-            .items_start()
-            .gap(px(10.))
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(12.))
             .hover(|style| style.bg(content(0.04)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_web_group(start, cx)))
+            .child(status)
             .child(
                 div()
-                    .size(px(30.))
+                    .debug_selector(selector_fn(format!("web-group-title-{start}")))
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(if failed_state {
-                        status_fail().opacity(0.3)
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if failed_state {
+                        content(0.88)
                     } else {
-                        content(0.12)
+                        content(0.94)
                     })
-                    .bg(if failed_state {
-                        status_fail().opacity(if is_light() { 0.05 } else { 0.09 })
-                    } else {
-                        content(0.06)
-                    })
-                    .child(icon("search-01", 16.).text_color(if failed_state {
-                        status_fail()
-                    } else {
-                        content(0.82)
-                    })),
+                    .child("Searched the web"),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .min_w_0()
                     .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .debug_selector(selector_fn(format!("web-group-title-{start}")))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if failed_state {
-                                        content(0.85)
-                                    } else {
-                                        content(0.95)
-                                    })
-                                    .child(title.clone()),
-                            )
-                            .child(status),
+                            .debug_selector(selector_fn(format!("web-group-results-{start}")))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(content(0.55))
+                            .child(results_label),
                     )
-                    .when(!chips.is_empty(), |d| {
+                    .when(!first_query.is_empty(), |d| {
                         d.child(
                             div()
-                                .w_full()
+                                .debug_selector(selector_fn(format!("web-group-query-{start}-0")))
                                 .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(5.))
-                                .children(chips),
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(content(0.46))
+                                .child(first_query),
+                        )
+                    })
+                    .when(hidden > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(selector_fn(format!(
+                                    "web-group-query-more-{start}"
+                                )))
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(content(0.4))
+                                .child(format!("+{hidden}")),
                         )
                     }),
             )
+            .when(summary.running > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(selector_fn(format!("web-group-running-{start}")))
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(content(0.55))
+                        .child(format!("{} running", summary.running)),
+                )
+            })
+            .when(summary.failed > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(selector_fn(format!("web-group-failed-{start}")))
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(status_fail())
+                        .child(format!("{} failed", summary.failed)),
+                )
+            })
+            .when(summary.cancelled > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(selector_fn(format!("web-group-cancelled-{start}")))
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(content(0.5))
+                        .child(format!("{} cancelled", summary.cancelled)),
+                )
+            })
             .child(
-                div()
-                    .size(px(24.))
+                icon("chevron-right", 13.)
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        icon("chevron-right", 14.)
-                            .text_color(content(0.45))
-                            .with_transformation(Transformation::rotate(percentage(
-                                rotation * 0.25,
-                            ))),
-                    ),
+                    .text_color(content(0.4))
+                    .with_transformation(Transformation::rotate(percentage(rotation * 0.25))),
             );
         let mut card = div()
             .id(("web-group", start))
@@ -3155,6 +2997,14 @@ mod tests {
             "tool",
             &serde_json::to_string(&search_call_for(id, query, state, output)).unwrap(),
         )
+    }
+
+    fn click(visual: &mut VisualTestContext, selector: &str) {
+        let target = visual
+            .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+            .unwrap_or_else(|| panic!("{selector} is not shown"));
+        visual.simulate_click(target.center(), Default::default());
+        visual.run_until_parked();
     }
 
     fn press(visual: &mut VisualTestContext, key: &str) {
@@ -3452,15 +3302,33 @@ mod tests {
         );
         let visual = &mut render_card(window, cx);
         assert!(visual.debug_bounds("web-card-1").is_some());
+        assert!(
+            visual.debug_bounds("web-card-1-ok").is_none(),
+            "details start behind the compact row"
+        );
+        let compact = visual.debug_bounds("web-card-1").unwrap();
+        assert!(compact.size.height <= px(ROW_HEIGHT + 2.));
+        assert!(visual.debug_bounds("web-card-head-1").is_some());
+        assert!(visual.debug_bounds("web-result-1-0").is_none());
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
         let card = visual.debug_bounds("web-card-1").unwrap();
+        assert!(card.size.height > compact.size.height);
         let first = visual.debug_bounds("web-result-1-0").unwrap();
         let second = visual.debug_bounds("web-result-1-1").unwrap();
         assert!(first.top() >= card.top());
         assert!(second.top() >= first.bottom());
+        assert!(first.size.height <= px(RESULT_HEIGHT));
+        assert!(second.size.height <= px(RESULT_HEIGHT));
         assert!(visual.debug_bounds("web-result-title-1-0").is_some());
-        assert!(visual.debug_bounds("web-result-snippet-1-0").is_some());
+        assert!(
+            visual.debug_bounds("web-result-snippet-1-0").is_none(),
+            "snippets are on demand"
+        );
         assert!(visual.debug_bounds("web-result-1-2").is_none());
+        click(visual, "web-snippets-1");
+        assert!(visual.debug_bounds("web-result-snippet-1-0").is_some());
+        let first = visual.debug_bounds("web-result-1-0").unwrap();
         visual.simulate_click(first.center(), Default::default());
         visual.run_until_parked();
         assert_eq!(
@@ -3540,19 +3408,16 @@ mod tests {
             ],
         );
         let visual = &mut render_card(window, cx);
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-result-1-2").is_some());
         assert!(visual.debug_bounds("web-result-1-3").is_none());
         assert!(visual.debug_bounds("web-more-1").is_some());
         let collapsed = visual.debug_bounds("web-card-1").unwrap();
-        let toggle = visual.debug_bounds("web-more-1").unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
-        visual.run_until_parked();
+        click(visual, "web-more-1");
         assert!(visual.debug_bounds("web-result-1-5").is_some());
         let expanded = visual.debug_bounds("web-card-1").unwrap();
         assert!(expanded.size.height > collapsed.size.height);
-        let toggle = visual.debug_bounds("web-more-1").unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
-        visual.run_until_parked();
+        click(visual, "web-more-1");
         assert!(visual.debug_bounds("web-result-1-3").is_none());
     }
 
@@ -3570,6 +3435,7 @@ mod tests {
             ],
         );
         let visual = &mut render_card(window, cx);
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
         assert!(visual.debug_bounds("web-result-1-0").is_some());
         assert!(visual.debug_bounds("web-result-1-1").is_some());
@@ -3590,6 +3456,7 @@ mod tests {
             ],
         );
         let visual = &mut render_card(window, cx);
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
         assert!(visual.debug_bounds("web-card-1-empty").is_some());
         assert!(visual.debug_bounds("web-result-1-0").is_none());
@@ -3639,6 +3506,10 @@ mod tests {
             ],
         );
         let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-card-1-ok").is_none());
+        let compact = visual.debug_bounds("web-card-1").unwrap();
+        assert!(compact.size.height <= px(ROW_HEIGHT + 2.));
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
         assert!(visual.debug_bounds("web-card-1-content").is_some());
         assert!(visual.debug_bounds("web-md-1-0").is_some());
@@ -3646,14 +3517,10 @@ mod tests {
         assert!(visual.debug_bounds("web-card-1-note").is_some());
         assert!(visual.debug_bounds("web-fetch-toggle-1").is_some());
         let collapsed = visual.debug_bounds("web-card-1").unwrap();
-        let toggle = visual.debug_bounds("web-fetch-toggle-1").unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
-        visual.run_until_parked();
+        click(visual, "web-fetch-toggle-1");
         let expanded = visual.debug_bounds("web-card-1").unwrap();
         assert!(expanded.size.height > collapsed.size.height);
-        let open = visual.debug_bounds("web-open-1").unwrap();
-        visual.simulate_click(open.center(), Default::default());
-        visual.run_until_parked();
+        click(visual, "web-open-1");
         assert_eq!(
             cx.opened_url().as_deref(),
             Some("https://example.com/final")
@@ -3674,6 +3541,7 @@ mod tests {
             ],
         );
         let visual = &mut render_card(window, cx);
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
         assert!(visual.debug_bounds("web-card-1-empty").is_some());
         transcript.update(cx, |view, cx| {
@@ -3702,24 +3570,35 @@ mod tests {
 
     #[gpui::test]
     fn docs_card_is_minimal_and_expands_the_guide(cx: &mut TestAppContext) {
-        let output = "# Web guide\n\n- read web_docs\n- grep web_search\n";
+        let output = format!(
+            "# Web guide\n\n- read web_docs\n- grep web_search\n{}\n",
+            (0..12)
+                .map(|index| format!("- rule {index}: keep outputs compact and bounded"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         let (window, _transcript) = open_card(
             cx,
             vec![
                 row("user", "Check web tools"),
                 row(
                     "tool",
-                    &serde_json::to_string(&docs_call(ToolState::Completed, output)).unwrap(),
+                    &serde_json::to_string(&docs_call(ToolState::Completed, &output)).unwrap(),
                 ),
             ],
         );
         let visual = &mut render_card(window, cx);
+        assert!(visual.debug_bounds("web-card-1-ok").is_none());
+        let compact = visual.debug_bounds("web-card-1").unwrap();
+        assert!(compact.size.height <= px(ROW_HEIGHT + 2.));
+        click(visual, "web-card-head-1");
         assert!(visual.debug_bounds("web-card-1-ok").is_some());
-        assert!(visual.debug_bounds("web-docs-toggle-1").is_some());
-        let toggle = visual.debug_bounds("web-docs-toggle-1").unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
-        visual.run_until_parked();
         assert!(visual.debug_bounds("web-card-1-content").is_some());
+        assert!(visual.debug_bounds("web-docs-toggle-1").is_some());
+        let collapsed = visual.debug_bounds("web-card-1").unwrap();
+        click(visual, "web-docs-toggle-1");
+        let expanded = visual.debug_bounds("web-card-1").unwrap();
+        assert!(expanded.size.height > collapsed.size.height);
     }
 
     #[gpui::test]
@@ -3758,10 +3637,54 @@ mod tests {
             .unwrap()
         });
         let visual = &mut render_card(window, cx);
+        click(visual, "web-card-head-1");
         let card = visual.debug_bounds("web-card-1").unwrap();
         let result = visual.debug_bounds("web-result-1-0").unwrap();
         assert!(card.size.width <= px(860.));
         assert!(result.size.width <= card.size.width);
+    }
+
+    #[gpui::test]
+    fn cards_start_compact_and_expansion_reveals_details(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _transcript) = open_card(
+            cx,
+            vec![
+                row("user", "Search and read"),
+                search_row("q1", "rust async", ToolState::Completed, &search_output(4)),
+                search_row("q2", "rust gui", ToolState::Completed, &search_output(4)),
+                row(
+                    "tool",
+                    &serde_json::to_string(&fetch_call(
+                        ToolState::Completed,
+                        &fetch_output("# Title\n\nBody text for the compact test.\n"),
+                    ))
+                    .unwrap(),
+                ),
+            ],
+        );
+        let visual = &mut render_card(window, cx);
+        let group = visual.debug_bounds("web-group-1").unwrap();
+        assert!(
+            group.size.height <= px(ROW_HEIGHT + 2.),
+            "grouped searches collapse to one compact row"
+        );
+        assert!(visual.debug_bounds("web-group-body-1").is_none());
+        let read = visual.debug_bounds("web-card-3").unwrap();
+        assert!(
+            read.size.height <= px(ROW_HEIGHT + 2.),
+            "a page read collapses to one compact row"
+        );
+        assert!(visual.debug_bounds("web-card-3-ok").is_none());
+        assert!(visual.debug_bounds("web-open-3").is_none());
+        click(visual, "web-card-head-3");
+        assert!(visual.debug_bounds("web-card-3-ok").is_some());
+        assert!(visual.debug_bounds("web-open-3").is_some());
+        assert!(visual.debug_bounds("web-md-3-0").is_some());
+        let opened = visual.debug_bounds("web-card-3").unwrap();
+        assert!(opened.size.height > read.size.height);
+        click(visual, "web-card-head-3");
+        assert!(visual.debug_bounds("web-card-3-ok").is_none());
     }
 
     fn search_item(at: usize, call: ToolCall) -> WebSearchItem {
@@ -3821,11 +3744,19 @@ mod tests {
         assert!(visual.debug_bounds("web-group-1").is_some());
         assert!(visual.debug_bounds("web-card-1").is_none());
         assert!(visual.debug_bounds("web-group-title-1").is_some());
+        assert!(visual.debug_bounds("web-group-results-1").is_some());
         assert!(visual.debug_bounds("web-group-query-1-0").is_some());
-        assert!(visual.debug_bounds("web-group-query-1-1").is_some());
-        assert!(visual.debug_bounds("web-group-query-1-2").is_some());
-        assert!(visual.debug_bounds("web-group-query-1-3").is_none());
+        assert!(
+            visual.debug_bounds("web-group-query-more-1").is_some(),
+            "other queries collapse into a count"
+        );
+        assert!(visual.debug_bounds("web-group-query-1-1").is_none());
+        assert!(visual.debug_bounds("web-group-body-1").is_none());
         let collapsed = visual.debug_bounds("web-group-1").unwrap();
+        assert!(
+            collapsed.size.height <= px(ROW_HEIGHT + 2.),
+            "a collapsed group is one compact row"
+        );
         let header = visual.debug_bounds("web-group-header-1").unwrap();
         visual.simulate_click(header.center(), Default::default());
         visual.run_until_parked();
@@ -3837,9 +3768,7 @@ mod tests {
         assert!(visual.debug_bounds("web-more-3").is_some());
         let expanded = visual.debug_bounds("web-group-1").unwrap();
         assert!(expanded.size.height > collapsed.size.height);
-        let more = visual.debug_bounds("web-more-3").unwrap();
-        visual.simulate_click(more.center(), Default::default());
-        visual.run_until_parked();
+        click(visual, "web-more-3");
         assert!(visual.debug_bounds("web-result-3-5").is_some());
         let header = visual.debug_bounds("web-group-header-1").unwrap();
         visual.simulate_click(header.center(), Default::default());
@@ -4027,11 +3956,14 @@ mod tests {
         let visual = &mut render_card(window, cx);
         let card = visual.debug_bounds("web-group-1").unwrap();
         assert!(card.size.width <= px(320.));
+        assert!(card.size.height <= px(ROW_HEIGHT + 2.));
         assert!(visual.debug_bounds("web-group-query-1-0").is_some());
-        assert!(visual.debug_bounds("web-group-query-1-3").is_none());
+        assert!(visual.debug_bounds("web-group-query-1-1").is_none());
         assert!(visual.debug_bounds("web-group-query-more-1").is_some());
-        let chip = visual.debug_bounds("web-group-query-1-0").unwrap();
-        assert!(chip.right() <= card.right());
+        let query = visual.debug_bounds("web-group-query-1-0").unwrap();
+        let more = visual.debug_bounds("web-group-query-more-1").unwrap();
+        assert!(query.right() <= card.right());
+        assert!(more.right() <= card.right());
     }
 
     #[test]
