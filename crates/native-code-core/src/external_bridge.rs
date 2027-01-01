@@ -7,11 +7,16 @@
 //! calls over the same one-line JSON wire protocol the in-app bridges use.
 //! Calls reach the app as session 0, which no real thread or Bot chat ever has,
 //! and are checked against the external action whitelist before any mutation.
+//! A CLI or MCP server that an agent starts from inside a turn inherits that
+//! turn's per-session capability instead; the app then takes it for the
+//! session it is, so it sees only its own scope and never resolves its own
+//! requests. It never falls back to the grant: that would shed its identity.
 //! The grant file is the capability: it lives in the user's own data directory
 //! (owner-only on Unix, user-profile ACL on Windows), so reading it requires the
 //! same access as reading the session database itself. The token is never
 //! logged or printed.
 
+use crate::bot::bridge::TurnCredential;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -209,7 +214,11 @@ fn grant_is_live(grant: &Grant) -> bool {
     if !endpoint.ip().is_loopback() {
         return false;
     }
-    TcpStream::connect_timeout(&endpoint, Duration::from_millis(250)).is_ok()
+    // A live loopback listener accepts immediately; on Windows a refused
+    // loopback connect only returns after the TCP retry, so a short timeout
+    // keeps startup from waiting a quarter second on a dead grant left by a
+    // previous crash.
+    TcpStream::connect_timeout(&endpoint, Duration::from_millis(60)).is_ok()
 }
 
 fn write_grant(path: &Path, grant: &Grant) -> Result<(), String> {
@@ -354,17 +363,53 @@ fn read_grant(path: &Path) -> Result<Grant, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A connected external client. Each call opens a fresh loopback connection,
-/// like the in-app app-access CLI does.
+/// How a client reaches the app, which decides who the app takes the caller
+/// to be. Each call opens a fresh loopback connection, like the in-app
+/// app-access CLI does.
+#[derive(Clone)]
+enum Transport {
+    /// The user-level grant. The caller is an external client (session 0): it
+    /// sees every pending request and can only grant with the user's opt-in.
+    Grant(Grant),
+    /// The per-session capability of the turn this process runs inside. The
+    /// app binds the token to that session, so the caller is identified: it
+    /// sees only its own scope and never resolves its own requests.
+    Turn(TurnCredential),
+}
+
+/// A client of the running app: an external one, or one that runs inside a
+/// turn and is known to the app as that turn's session.
 #[derive(Clone)]
 pub struct Client {
-    grant: Grant,
+    transport: Transport,
 }
 
 impl Client {
     /// Finds a running app: tries each grant candidate and pings it. The error
     /// lists every path tried so the user can act on it.
     pub fn discover(explicit: Option<&Path>) -> Result<Self, String> {
+        Self::discover_with(|key| std::env::var(key).ok(), explicit)
+    }
+
+    /// The same lookup with the environment read through `get`. Inside a turn
+    /// the inherited capability names the caller, and if the app no longer
+    /// accepts it (the turn ended) the lookup fails: falling back to the grant
+    /// would let an agent shed its identity and answer as an external client.
+    fn discover_with(
+        get: impl Fn(&str) -> Option<String>,
+        explicit: Option<&Path>,
+    ) -> Result<Self, String> {
+        if let Some(turn) = TurnCredential::read(get) {
+            let client = Self {
+                transport: Transport::Turn(turn),
+            };
+            return match client.call("ping", json!({}), &crate::bot::new_id()) {
+                Ok(_) => Ok(client),
+                Err(error) => Err(format!(
+                    "This process runs inside a Native Code turn whose capability the app no longer accepts ({error}); it cannot fall back to the external grant"
+                )),
+            };
+        }
         let candidates = grant_candidates(explicit);
         let mut tried = Vec::new();
         for path in &candidates {
@@ -372,7 +417,9 @@ impl Client {
                 continue;
             };
             tried.push(path.display().to_string());
-            let client = Self { grant };
+            let client = Self {
+                transport: Transport::Grant(grant),
+            };
             if client
                 .call("ping", json!({}), &crate::bot::new_id())
                 .is_ok()
@@ -398,13 +445,30 @@ impl Client {
     }
 
     pub fn from_grant(grant: Grant) -> Self {
-        Self { grant }
+        Self {
+            transport: Transport::Grant(grant),
+        }
     }
 
     /// One authenticated request to the running app.
     pub fn call(&self, action: &str, input: Value, request_id: &str) -> Result<Value, String> {
-        let endpoint: std::net::SocketAddr = self
-            .grant
+        match &self.transport {
+            Transport::Turn(turn) => {
+                envelope(turn.call(action.to_owned(), input, request_id.to_owned())?)
+            }
+            Transport::Grant(grant) => self.call_grant(grant, action, input, request_id),
+        }
+    }
+
+    /// One request with the user-level grant.
+    fn call_grant(
+        &self,
+        grant: &Grant,
+        action: &str,
+        input: Value,
+        request_id: &str,
+    ) -> Result<Value, String> {
+        let endpoint: std::net::SocketAddr = grant
             .endpoint
             .parse()
             .map_err(|_| "Invalid app endpoint in grant file")?;
@@ -412,7 +476,7 @@ impl Client {
             return Err("External app access requires a local endpoint".into());
         }
         let wire = Wire {
-            token: self.grant.token.clone(),
+            token: grant.token.clone(),
             request_id: request_id.to_owned(),
             action: action.to_owned(),
             input,
@@ -440,15 +504,19 @@ impl Client {
         if line.len() > MAX_RESPONSE || line.is_empty() {
             return Err("App response unavailable".into());
         }
-        let response: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        if response["ok"] == true {
-            Ok(response["result"].clone())
-        } else {
-            Err(response["error"]
-                .as_str()
-                .unwrap_or("App request failed")
-                .to_owned())
-        }
+        envelope(serde_json::from_str(&line).map_err(|e| e.to_string())?)
+    }
+}
+
+/// Unwraps the app's reply envelope into the action's result or its error.
+fn envelope(response: Value) -> Result<Value, String> {
+    if response["ok"] == true {
+        Ok(response["result"].clone())
+    } else {
+        Err(response["error"]
+            .as_str()
+            .unwrap_or("App request failed")
+            .to_owned())
     }
 }
 

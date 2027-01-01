@@ -247,7 +247,12 @@ process.
    guard in `crates/native-code-core/src/single_instance.rs`); a second launch
    focuses the existing window and exits without touching the grant or store.
    See [`ARCHITECTURE.md`](ARCHITECTURE.md#single-instance-per-data-directory).
-2. El servidor MCP descubre el grant, en este orden:
+2. Si el proceso hereda la credencial de un turno (`NATIVE_CODE_APP_ENDPOINT`,
+   `NATIVE_CODE_APP_TOKEN` y `NATIVE_CODE_APP_SESSION`), la usa en lugar del
+   grant: la app lo identifica como la sesión de ese turno, con su alcance y sin
+   poder resolver sus propias peticiones, y si la credencial ya no vale falla sin
+   volver al grant (ver [`INBOX.md`](INBOX.md)). Fuera de un turno, el servidor
+   MCP descubre el grant, en este orden:
    - `--grant PATH` o la variable `NATIVE_CODE_MCP_GRANT` (ruta explícita),
    - `$NATIVE_CODE_DATA_DIR/external-access.json` (instancia de desarrollo),
    - el directorio de datos de desarrollo por defecto
@@ -261,9 +266,10 @@ process.
    bridges internos (`bot::bridge`): petición `{token, requestId, action,
    input}` → respuesta `{ok, result|error, requestId}`, con comparación del
    token en tiempo constante, límites de tamaño (1 MiB de petición, 4 MiB de
-   respuesta) y timeouts. Las llamadas llegan a la app como **sesión 0**, que
-   ningún hilo ni chat de Bot tiene nunca, así que los recibos de
-   idempotencia no colisionan con los de un Operator o un Bot.
+   respuesta) y timeouts. Las llamadas hechas con el grant llegan a la app como
+   **sesión 0**, que ningún hilo ni chat de Bot tiene nunca, así que los recibos
+   de idempotencia no colisionan con los de un Operator o un Bot; las hechas
+   con la credencial de un turno llegan como esa sesión.
 
 **Modelo de confianza.** El grant file es la capacidad: vive en el directorio de
 datos del usuario (permisos `0600` en Unix; ACL de perfil de usuario en
@@ -359,7 +365,7 @@ Salidas compactas en JSON (contenido `text`). Los errores llegan como
 | --- | --- | --- |
 | `bots_list` | `{includeArchived?}` | Lista Bots con su configuración resumida. |
 | `bots_read` | `{id}` | Lee un Bot. |
-| `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `mascot` es un id del reparto o `botijo:<forma>/<ojos>/<acabado>` con `~<ánimo>` opcional (ver [BOTS.md](BOTS.md#avatares)). `projects` solo admite proyectos conocidos; omitido hereda todos. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
+| `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `mascot` es un id del reparto o `botijo:<forma>/<ojos>/<acabado>` con `~<ánimo>` opcional (ver [BOTS.md](BOTS.md#avatares)). `projects` solo admite rutas de proyecto válidas (hasta 20); omitido, el Bot nace **sin proyectos asignados** y trabaja en su propio workspace, como desde la interfaz (ver [BOTS.md](BOTS.md)); no hereda ninguno. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
 | `bots_update` | `{id, …mismos campos…, requestId?}` | Actualiza solo los campos dados. |
 | `bots_archive` / `bots_restore` | `{id, requestId?}` | Archiva (detiene turnos, heartbeats y sub-agentes; conserva archivos, memoria e historial) o restaura. |
 | `bots_send` | `{id, text, botThread?, mode?, requestId?}` | Envía un mensaje de usuario al chat o hilo indicado del Bot; la respuesta llega asíncrona. `mode` es `queue` por defecto (`steer`/`auto` solo intenta unirse a un turno del mismo hilo cuando está permitido y nunca presta permisos de usuario a envíos `unattended`); devuelve `status`, `messageId`, `botThread` y `duplicate`. |

@@ -94,6 +94,10 @@ impl Conversation {
     }
 
     fn sandboxes_offered(&self) -> bool {
+        #[cfg(test)]
+        if let Some(offer) = self.sandbox_offer_override {
+            return self.sandbox_capable && offer;
+        }
         let offer = Self::connected_sandbox_offer().unwrap_or(self.sandbox_offer);
         self.sandbox_capable && offer
     }

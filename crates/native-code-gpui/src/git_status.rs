@@ -151,19 +151,26 @@ impl ProjectGit {
         }
         self.reload(cx);
         let project = PathBuf::from(&self.project);
+        // The OS watcher wakes the task from its own thread, which the
+        // deterministic test scheduler rejects. Tests poll on the scheduler
+        // timer instead of opening a real filesystem watcher.
+        let real_watch = !cx.is_test();
         let watched = cx.spawn(async move |this, cx| {
-            let watch = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut roots = vec![project.clone()];
-                    roots.extend(
-                        scm::git_dirs(&project)
-                            .into_iter()
-                            .filter(|dir| !dir.starts_with(&project)),
-                    );
-                    crate::fs_watch::watch(&roots)
-                })
-                .await;
+            let watch = if real_watch {
+                cx.background_executor()
+                    .spawn(async move {
+                        let mut roots = vec![project.clone()];
+                        roots.extend(
+                            scm::git_dirs(&project)
+                                .into_iter()
+                                .filter(|dir| !dir.starts_with(&project)),
+                        );
+                        crate::fs_watch::watch(&roots)
+                    })
+                    .await
+            } else {
+                None
+            };
             let Some((_watch, changes)) = watch else {
                 loop {
                     cx.background_executor().timer(POLL).await;

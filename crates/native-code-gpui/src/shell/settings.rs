@@ -118,6 +118,7 @@ impl Shell {
                 .webhook_service
                 .clone()
                 .or_else(native_code_core::webhooks::global),
+            vault: native_code_core::vault::global(),
             telegram: self.telegram_service(),
             mobile: self.mobile.status.clone(),
             mobile_invite: self.mobile.invite.clone(),
@@ -358,6 +359,22 @@ impl Shell {
                 SettingsEvent::ImportBotTemplate => {
                     if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.choose_template_import(cx));
+                    }
+                }
+                SettingsEvent::DescribeBot => {
+                    this.close_settings(window, cx);
+                    if let Some(m) = this.bots.clone() {
+                        m.update(cx, |m, cx| {
+                            m.open_creator(crate::bots::CreatorTab::Describe, window, cx)
+                        });
+                    }
+                }
+                SettingsEvent::TeamPacks => {
+                    this.close_settings(window, cx);
+                    if let Some(m) = this.bots.clone() {
+                        m.update(cx, |m, cx| {
+                            m.open_creator(crate::bots::CreatorTab::Packs, window, cx)
+                        });
                     }
                 }
                 SettingsEvent::MobileRefresh => this.refresh_mobile_status(cx),

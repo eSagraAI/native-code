@@ -14,6 +14,11 @@ struct Desk {
 }
 
 fn desk() -> Desk {
+    desk_granting(|_, _| {})
+}
+
+/// A desk that also grants what `grant` adds to the services of one turn.
+fn desk_granting(grant: impl FnOnce(&Directory, &mut Own)) -> Desk {
     let root = Directory::new();
     let store = root.store();
     let summary = {
@@ -33,6 +38,12 @@ fn desk() -> Desk {
         Default::default(),
         Default::default(),
     );
+    let mut own = Own {
+        vault: Some(vault.clone()),
+        image: Some(image.clone()),
+        ..Default::default()
+    };
+    grant(&root, &mut own);
     let context = Context::new(
         store,
         summary,
@@ -40,11 +51,7 @@ fn desk() -> Desk {
         "MacBook".into(),
         &Settings::default(),
         capabilities,
-        Own {
-            vault: Some(vault.clone()),
-            image: Some(image.clone()),
-            ..Default::default()
-        },
+        own,
     );
     Desk {
         vault,
@@ -152,6 +159,89 @@ fn a_turn_ending_takes_back_the_question_it_was_asking() {
     desk.context.end();
     assert!(desk.vault.pending_requests().is_empty());
     assert!(!format!("{:?}", asked.join().unwrap()).contains("\"handle\""));
+}
+
+/// The approval card of `session` that is waiting on the question broker.
+fn approval_card(session: i64) -> native_code_core::interact::PendingAskView {
+    use native_code_core::interact::ask_service;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = ask_service()
+            .pending_requests()
+            .into_iter()
+            .find(|view| view.session == session && view.title.starts_with("Allow Slack: "));
+        if let Some(found) = found {
+            return found;
+        }
+        assert!(std::time::Instant::now() < deadline, "no approval card");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_connected_app_write_waits_for_the_user_here_and_ends_with_the_turn() {
+    use native_code_core::interact::{AskDecision, ask_service};
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let desk = desk_granting(|root, own| {
+        own.connectors = Some(Arc::new(
+            native_code_core::connectors::ConnectorsService::start(root.0.join("connectors"))
+                .unwrap(),
+        ));
+    });
+    assert!(desk.context.services.contains(&CONNECTORS));
+    let session = desk.context.summary.id;
+    let write = json!({"tool":"connectors_execute","arguments":{
+        "tool_slug":"SLACK_SEND_MESSAGE","arguments":{"channel":"C1"},"confirm":true
+    }});
+    let ask = || {
+        let context = desk.context.clone();
+        let write = write.clone();
+        std::thread::spawn(move || context.answer(CONNECTORS, &write))
+    };
+
+    // The machine's write opens its approval card here, under this session,
+    // and waits: the old flag does not skip it.
+    let asking = ask();
+    let card = approval_card(session);
+    assert_eq!(card.title, "Allow Slack: send message?");
+    ask_service()
+        .resolve_request(
+            &card.id,
+            AskDecision::Answer {
+                answers: vec![vec!["Deny".to_owned()]],
+            },
+        )
+        .unwrap();
+    let denied = asking.join().unwrap().unwrap_err();
+    assert!(
+        denied.starts_with("NOT EXECUTED: SLACK_SEND_MESSAGE. The user denied it."),
+        "{denied}"
+    );
+
+    // The end of the turn takes the waiting card back: a late Allow cannot
+    // run anything, and nothing of this session stays pending.
+    let asking = ask();
+    approval_card(session);
+    desk.context.end();
+    let ended = asking.join().unwrap().unwrap_err();
+    assert!(
+        ended.contains("The turn ended before the user answered"),
+        "{ended}"
+    );
+    assert!(
+        ask_service()
+            .pending_requests()
+            .iter()
+            .all(|view| view.session != session)
+    );
+    assert!(
+        desk.context
+            .answer(CONNECTORS, &json!({"tool":"connectors_docs"}))
+            .unwrap_err()
+            .contains("over")
+    );
 }
 
 #[test]

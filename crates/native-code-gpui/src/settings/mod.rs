@@ -55,6 +55,8 @@ pub(crate) struct SettingsContext {
     pub store: Option<crate::runtime::Database>,
     /// The shared incoming-webhooks service, when the app initialized it.
     pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
+    /// The shared encrypted vault service, when the app initialized it.
+    pub vault: Option<std::sync::Arc<native_code_core::vault::VaultService>>,
     /// The shared per-Bot Telegram service.
     pub telegram: Option<std::sync::Arc<native_code_core::telegram::TelegramService>>,
     pub bots: Vec<BotSetting>,
@@ -94,6 +96,11 @@ impl PartialEq for SettingsContext {
             _ => {}
         }
         match (&self.telegram, &other.telegram) {
+            (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
+            (None, Some(_)) | (Some(_), None) => return false,
+            _ => {}
+        }
+        match (&self.vault, &other.vault) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
@@ -180,6 +187,9 @@ pub(crate) enum SettingsEvent {
     ExportBotTemplate(String),
     ExportTeamTemplate,
     ImportBotTemplate,
+    /// Open the "Describe your Bot" draft flow or the ready-made team packs.
+    DescribeBot,
+    TeamPacks,
     /// Read mobile access again: the router and pairing change on their own.
     MobileRefresh,
     MobileConfigure {
@@ -716,6 +726,9 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_telegram_transient(cx) {
+            return true;
+        }
+        if self.dismiss_vault_transient(cx) {
             return true;
         }
         if self.dismiss_backup_transient(cx) {

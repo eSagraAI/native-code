@@ -15,6 +15,12 @@ de sus herramientas (`sessions.*`, `folders.*`, `worktrees.*`) cuando no tienen
 proyectos; los proyectos del usuario se añaden después desde el perfil, los
 ajustes o `bots.update`. Los chats ya existentes conservan su `cwd` guardado.
 
+> **Móvil.** Las menciones a «la app móvil» de este documento describen el diseño
+> previsto para la app heredada (`mobile/`, fuera del árbol público y aún sin
+> adaptar ni verificar) sobre el transporte de `crates/mobile-link`. Hasta que
+> se retome (F4 del [`ROADMAP.md`](ROADMAP.md)), léelas como diseño previsto, no
+> como función verificada.
+
 **Runs on.** Un Bot vive por defecto en este PC. En su perfil se puede elegir un
 Mac o un Linux añadido en Settings → Connections: allí tiene su carpeta
 (`~/Native Code/Bots/<id>/workspace`), corre su agente y sigue trabajando con el
@@ -265,7 +271,8 @@ los nueve colores y el selector libre debajo.
 - **Archivar / restaurar**: menú de opciones, Settings → Bots → Archived bots
   o `bots.archive` / `bots.restore`. Al restaurar se siembra el cursor de
   heartbeat para que una ausencia larga no dispare un chequeo inmediato.
-- **Eliminar**: solo desde la UI o móvil, con confirmación. `bots.*` expone
+- **Eliminar**: solo desde la UI de escritorio, con confirmación (la app móvil
+  heredada también lo permite, pero no está verificada). `bots.*` expone
   archivar/restaurar, no borrar; un Bot tampoco puede archivarse a sí mismo.
 - **Reset de conversación**: limpia mensajes y outbox; conserva alma, memoria,
   diario y hábitos.
@@ -629,7 +636,9 @@ la sesión oculta de transcript (solo guarda filas); los Bots participan con sus
 chats y permisos existentes, por lo que un Bot bloqueado por cuota o aprobación
 queda en `queued`/`Needs you` hasta que su chat lo resuelva. Las plantillas
 portables (`bots.export_template`/`import_template`) todavía exportan Bots y
-equipos por categoría, no salas.
+equipos por categoría, no salas; los team packs (`native_code_core::bot::packs`)
+sí crean una sala con sus Bots, pero esas salas no viajan en las plantillas
+exportadas/importadas.
 
 ## Hábitos y heartbeats
 
@@ -1002,9 +1011,10 @@ resueltas y el nombre queda en `disabledSkills` del Bot.
 **UI**: acciones en el perfil del Bot y menú de opciones del Bot (*Export
 template…*, *Import template…*), menú de categoría (*Export team template…*,
 exporta los Bots no archivados de la categoría), y Settings → Bots → Templates
-(*Import template…*, *Export team…* y acción de exportar por Bot). El guardado
-usa el diálogo nativo y escribe el JSON versionado más un `.md` compañero; el
-error/success se muestra con un aviso nativo claro.
+(*Describe…*, *Team packs…*, *Import template…*, *Export team…* y acción de
+exportar por Bot). El guardado usa el diálogo nativo y escribe el JSON
+versionado más un `.md` compañero; el error/success se muestra con un aviso
+nativo claro.
 
 **Acciones de app/CLI** (`bots.export_template`, `bots.import_template`):
 
@@ -1016,6 +1026,64 @@ native-code app bots.import_template --json '{"template":{...}}'
 # Aplicar solo con preview:false; overwrite es explícito:
 native-code app bots.import_template --json '{"template":{...},"preview":false,"overwrite":false,"importSkills":true}'
 ```
+
+## Descripción de Bot y team packs listos
+
+Dos flujos de creación en la UI, con servicios puros en `native_code_core::bot`
+que no necesitan red ni proveedor:
+
+**Describe your Bot** (`native_code_core::bot::describe`):
+
+- `describe(texto)` (≤4000 caracteres) construye un borrador determinista
+  `BotDraft { name, role, mascot, color, instructions }` sin tocar el roster ni
+  el disco: detecta un nombre explícito (*named X*, *called X*, *name: X*,
+  *se llama X*, *llamado/llamada X*, *nombre: X*), infiere rol, avatar y color
+  por palabras clave (release, DevOps, email, research, support, docs, code; si
+  no hay coincidencia usa un hash estable sobre `COLORS_BOT`/`MASCOTS`),
+  redacta el SOUL con hasta 6 frases de la descripción más las guardas
+  genéricas y la regla del arquetipo, y valida el resultado contra el esquema
+  de plantilla portable (secretos y caracteres de control se rechazan).
+- `BotDraft::to_template()` y `apply_draft(root, roster, &draft)` reutilizan
+  `template::apply_import`: el Bot solo se crea al confirmar en la tarjeta de
+  revisión editable (nombre, rol, avatar, color e instrucciones); los conflictos
+  de nombre se renombran con sufijo numérico (`Nova` → `Nova 2`).
+- UI (`crates/native-code-gpui/src/bots/creator.rs`): pestaña *Describe your
+  Bot* del diálogo de creación; *Generate draft* → tarjeta *Review your Bot*
+  con campos editables, selector de avatar/color y botones *Back*, *Cancel* y
+  *Create Bot*. Cancelar, Escape o cerrar no crean nada.
+
+**Team packs** (`native_code_core::bot::packs`):
+
+- 5 packs en `packs()`: `devops` (DevOps Crew: Pipeline, Sentinel, Runbook),
+  `email` (Inbox Crew: Sorter, Drafts, FollowUp), `research` (Research Crew:
+  Scout, Analyst, Citation), `release` (Release Crew: Captain, Notes,
+  Gatekeeper) y `support` (Support Crew: Frontline, Escalation, Knowledge).
+  Cada uno son 3 Bots (rol, mascota, color, SOUL y semillas opcionales) más una
+  sala con líder e instrucciones compartidas; `TeamPack::template()` produce la
+  `BotTemplate` validada.
+- `preview_pack(roster, pack, &ImportOptions::default(), root)` no escribe nada:
+  devuelve las acciones por Bot (`create` / `rename` / `replace` vía
+  `template::preview_import`) y el nombre final de la sala con su líder e
+  instrucciones.
+- `apply_pack(root, roster, pack, ...)` reutiliza `apply_import` para los Bots y
+  `Roster::create_group` para la sala; por defecto nunca sobrescribe: nombres
+  de Bot y de sala ocupados reciben sufijo numérico (`Release Crew` →
+  `Release Crew 2`, `Captain` → `Captain 2`), por lo que aplicar dos veces es
+  seguro y claramente nombrado. Con `overwrite: true` se reemplazan los Bots
+  existentes (conservando su `id`) pero la sala nueva siempre recibe nombre
+  único. Si falla la creación de la sala se eliminan las carpetas de los Bots
+  nuevos y el roster queda intacto.
+- UI: pestaña *Team packs* del diálogo de creación; lista de packs a la
+  izquierda, preview a la derecha (Bots con acción y aspecto, sala, líder e
+  instrucciones) y botón *Create N Bots + room*; al aplicar se abre la sala
+  creada. *Cancel*, Escape o cerrar no aplican nada.
+
+**Entradas**: estado vacío de la columna Bots (*Describe your Bot*, *Team
+packs*), cabecera de la sección Bots de la sidebar (iconos `sparkles` y
+`package`), paso *Start* del onboarding (*Describe your Bot*, *Team packs*) y
+Settings → Bots → Templates (*Describe…*, *Team packs…*). La UI está en inglés,
+usa anillo de foco inset y el diálogo no anima (`without_animation`, respeta
+reduce-motion). No hay comandos `bots.*` de app/CLI para estos dos flujos.
 
 ## Skills instalables y asignación por Bot
 

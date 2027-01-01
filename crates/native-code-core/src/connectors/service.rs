@@ -989,11 +989,13 @@ impl ConnectorsService {
         })
     }
 
+    /// Runs one Composio action. Approval of write actions is not decided
+    /// here: the service knows no session. Session turns go through
+    /// [`super::tools::execute_for_session`], which pauses for the user.
     pub fn execute_action(
         &self,
         tool_slug: &str,
         arguments: &Value,
-        confirm: bool,
         account: Option<&str>,
     ) -> Result<Value, String> {
         let slug = tool_slug.trim().to_ascii_uppercase();
@@ -1012,11 +1014,6 @@ impl ConnectorsService {
                     app.name, app.id
                 ));
             }
-        }
-        if is_risky_tool(&slug) && !confirm {
-            return Err(format!(
-                "CONFIRMATION REQUIRED: {slug} can create, modify, send or delete data. Ask the user and only call connectors_execute again with confirm: true after they explicitly approve."
-            ));
         }
         let key = self.composio_key()?;
         let client = self.client(key);
@@ -1435,17 +1432,30 @@ pub fn curated_catalog_apps() -> Vec<CatalogAppView> {
         .collect()
 }
 
-/// True for actions that create, modify, send or delete data. They require
-/// `confirm: true` after explicit user approval.
+/// Verbs of actions that create, modify, send or delete data.
+const WRITE_VERBS: &[&str] = &[
+    "CREATE", "UPDATE", "DELETE", "REMOVE", "SEND", "EDIT", "WRITE", "ARCHIVE", "CLOSE", "MERGE",
+    "PUSH", "PAY", "CHARGE", "REFUND", "TRANSFER", "CANCEL", "REVOKE", "SHARE", "INVITE",
+    "COMMENT", "POST", "PUT", "PATCH", "SET", "ADD", "MOVE", "COPY", "UPLOAD", "REPLY", "FORWARD",
+    "DRAFT", "LABEL", "STAR", "UNSTAR", "ASSIGN", "SUBMIT", "APPROVE", "REJECT", "RUN", "TRIGGER",
+    "ENABLE", "DISABLE", "REOPEN", "RESOLVE", "SCHEDULE",
+];
+
+/// Position of the first write verb of `slug`, in `_`-separated tokens. The
+/// action name starts there, after the app prefix.
+pub(crate) fn write_verb(slug: &str) -> Option<usize> {
+    slug.trim()
+        .to_ascii_uppercase()
+        .split('_')
+        .position(|token| WRITE_VERBS.contains(&token))
+}
+
+/// True for actions that create, modify, send or delete data. The agent
+/// cannot run them on its own: a session turn pauses for the user's decision
+/// on an in-app approval card ([`super::approval`]) and a call without a
+/// session is refused.
 pub fn is_risky_tool(slug: &str) -> bool {
-    const RISKY: &[&str] = &[
-        "CREATE", "UPDATE", "DELETE", "REMOVE", "SEND", "EDIT", "WRITE", "ARCHIVE", "CLOSE",
-        "MERGE", "PUSH", "PAY", "CHARGE", "REFUND", "TRANSFER", "CANCEL", "REVOKE", "SHARE",
-        "INVITE", "COMMENT", "POST", "PUT", "PATCH", "SET", "ADD", "MOVE", "COPY", "UPLOAD",
-        "REPLY", "FORWARD", "DRAFT", "LABEL", "STAR", "UNSTAR", "ASSIGN", "SUBMIT", "APPROVE",
-        "REJECT", "RUN", "TRIGGER", "ENABLE", "DISABLE", "REOPEN", "RESOLVE", "SCHEDULE",
-    ];
-    slug.split('_').any(|token| RISKY.contains(&token))
+    write_verb(slug).is_some()
 }
 
 /// Opens an https URL with the system browser without a shell.
@@ -1788,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn execute_requires_confirmation_for_writes_and_blocks_direct_apps() {
+    fn execute_runs_writes_and_blocks_direct_apps() {
         let dir = tempfile::tempdir().unwrap();
         let detect = detection(&[("GITHUB_TOKEN", "ghp_fixture")], false);
         let (service, transport, _vault) = make_service(
@@ -1806,31 +1816,38 @@ mod tests {
             detect,
         );
         service.save_composio_key("comp-key").unwrap();
-        let error = service
-            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), false, None)
-            .unwrap_err();
-        assert!(error.contains("CONFIRMATION REQUIRED"));
-        assert_eq!(transport.requests().len(), 0);
+        // The service knows no session, so it decides no approval: that is the
+        // turn's job (see `approval`). A write runs exactly as asked.
         let result = service
-            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), true, None)
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), None)
             .unwrap();
         assert_eq!(result["data"]["ok"], true);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].url, "https://backend.composio.dev/api/v3.1/connected_accounts?user_ids=native-code-desktop&limit=100");
+        assert_eq!(
+            requests[0].url,
+            "https://backend.composio.dev/api/v3.1/connected_accounts?user_ids=native-code-desktop&limit=100"
+        );
         assert_eq!(
             requests[1].body.as_ref().unwrap()["connected_account_id"],
             "ca_slack"
         );
 
         let error = service
-            .execute_action("GITHUB_CREATE_AN_ISSUE", &json!({}), true, None)
+            .execute_action("GITHUB_CREATE_AN_ISSUE", &json!({}), None)
             .unwrap_err();
         assert!(error.contains("direct MCP"));
         assert!(is_risky_tool("GITHUB_CREATE_AN_ISSUE"));
         assert!(is_risky_tool("GMAIL_SEND_EMAIL"));
+        assert!(
+            is_risky_tool("  slack_post_message "),
+            "slugs match in any case"
+        );
         assert!(!is_risky_tool("GITHUB_GET_ISSUE"));
         assert!(!is_risky_tool("GMAIL_FETCH_EMAILS"));
+        // Whole tokens only: a verb inside a longer word is still a read.
+        assert!(!is_risky_tool("CREATED_ISSUES"));
+        assert!(!is_risky_tool(""));
     }
 
     #[test]
@@ -2132,30 +2149,19 @@ mod tests {
             .execute_action(
                 "SLACK_SEND_MESSAGE",
                 &json!({"text": "hi"}),
-                true,
                 Some("Trabajo"),
             )
             .unwrap();
         service.set_active_account("slack", "Trabajo").unwrap();
         service
-            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), true, None)
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), None)
             .unwrap();
         let inactive = service
-            .execute_action(
-                "SLACK_SEND_MESSAGE",
-                &json!({"text": "hi"}),
-                true,
-                Some("ca_old"),
-            )
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), Some("ca_old"))
             .unwrap_err();
         assert!(inactive.contains("not active"));
         let unknown = service
-            .execute_action(
-                "SLACK_SEND_MESSAGE",
-                &json!({"text": "hi"}),
-                true,
-                Some("Nope"),
-            )
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), Some("Nope"))
             .unwrap_err();
         assert!(unknown.contains("Available accounts"));
 
@@ -2268,7 +2274,7 @@ mod tests {
         assert!(transport.requests()[1].url.contains("toolkit_slug=twilio"));
 
         let result = service
-            .execute_action("TWILIO_SEND_SMS", &json!({"to": "+1"}), true, Some("Ops"))
+            .execute_action("TWILIO_SEND_SMS", &json!({"to": "+1"}), Some("Ops"))
             .unwrap();
         assert_eq!(result["data"]["sid"], "sm_1");
         assert_eq!(

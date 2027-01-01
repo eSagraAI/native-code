@@ -47,6 +47,7 @@ pub(super) struct Own {
     pub sandbox: Option<Arc<sandbox::SandboxService>>,
     pub image: Option<Arc<image::ImageService>>,
     pub screen: Option<Arc<desktops::TurnRouter>>,
+    pub connectors: Option<Arc<connectors::ConnectorsService>>,
     pub mcp: Vec<ControlMcpServer>,
 }
 
@@ -60,6 +61,7 @@ impl Own {
             sandbox: sandbox::global().filter(|_| capabilities.sandbox),
             image: image::global().filter(|service| service.available()),
             screen,
+            connectors: connectors::global().filter(|_| capabilities.connectors),
             mcp: mcp_servers(capabilities.connectors),
         }
     }
@@ -110,7 +112,7 @@ impl Context {
         if capabilities.email && email::global().is_some() {
             services.push(EMAIL);
         }
-        if capabilities.connectors && connectors::global().is_some() {
+        if own.connectors.is_some() {
             services.push(CONNECTORS);
         }
         services.extend(own.vault.as_ref().map(|_| VAULT));
@@ -158,6 +160,8 @@ impl Context {
     fn end(&self) {
         self.held.over.store(true, Ordering::Release);
         self.release_screen();
+        // A write still waiting for the user's approval must not run now.
+        connectors::cancel_pending_approval(self.summary.id);
         if let Some(vault) = &self.held.own.vault {
             vault.end_session(self.summary.id);
         }
@@ -264,8 +268,14 @@ impl Context {
                 email::execute_tool(tool, arguments, &service).map(Value::String)
             }
             CONNECTORS => {
-                let service = connectors::global().ok_or("Connected apps are not available")?;
-                connectors::execute_tool(tool, arguments, &service).map(Value::String)
+                // The write's approval card opens here, where the user is,
+                // under this session; the machine only waits for the answer.
+                let service = own
+                    .connectors
+                    .as_ref()
+                    .ok_or("Connected apps are not available")?;
+                connectors::execute_for_session(tool, arguments, service, self.summary.id)
+                    .map(Value::String)
             }
             ARTIFACT => {
                 let draft: ArtifactDraft = serde_json::from_value(payload["draft"].clone())

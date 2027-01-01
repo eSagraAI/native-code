@@ -104,6 +104,22 @@ impl Shell {
                     bots.update(cx, |bots, cx| bots.create(window, cx));
                 }
             }
+            Event::DescribeBot => {
+                self.finish_onboarding(window, cx, true);
+                if let Some(bots) = self.bots.clone() {
+                    bots.update(cx, |bots, cx| {
+                        bots.open_creator(crate::bots::CreatorTab::Describe, window, cx)
+                    });
+                }
+            }
+            Event::TeamPacks => {
+                self.finish_onboarding(window, cx, true);
+                if let Some(bots) = self.bots.clone() {
+                    bots.update(cx, |bots, cx| {
+                        bots.open_creator(crate::bots::CreatorTab::Packs, window, cx)
+                    });
+                }
+            }
             Event::ProviderChanged(id) => {
                 if Kind::parse(id).is_some() || native_code_core::engines::is_custom_harness(id) {
                     self.workspace.preferences.default_provider = Some(id.clone());
@@ -308,6 +324,8 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("onboarding-new-thread").is_some());
         assert!(visual.debug_bounds("onboarding-new-bot").is_some());
+        assert!(visual.debug_bounds("onboarding-describe-bot").is_some());
+        assert!(visual.debug_bounds("onboarding-team-packs").is_some());
 
         let skip = visual.debug_bounds("onboarding-skip").unwrap();
         visual.simulate_click(skip.center(), Default::default());

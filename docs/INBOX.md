@@ -146,11 +146,18 @@ puede usar `inbox.resolve` para conceder un permiso.
 Además, un Bot o un hilo **nunca** resuelve sus propias peticiones, con o sin
 ajuste, y un hilo en modo plan o solo lectura solo puede listar.
 
-**Límite importante:** MCP y la CLI no identifican la sesión que llama. Quien
-tenga el grant local es un cliente externo, incluido un agente que ejecute
-`native-code inbox` desde una terminal. La regla de «nunca las propias» solo se
-puede aplicar a las herramientas dentro de la app, así que activar el ajuste es
-confiar en cualquier cliente con ese grant.
+**Identidad de quien llama.** Un CLI o servidor MCP arrancado desde dentro de
+un turno (por ejemplo, cuando un agente ejecuta `native-code inbox` con su
+herramienta de shell) hereda la credencial de ese turno y la app lo trata como
+esa sesión: ve solo su alcance y nunca puede resolver sus propias peticiones. Si
+la credencial ya no vale (el turno terminó), el cliente falla sin caer al grant,
+para que un agente no pueda quitarse la identidad. Fuera de un turno, quien
+tiene el grant local es un cliente externo (sesión 0): ve todo y, con el ajuste
+activado, puede aprobar. Un agente que borre a propósito las variables de
+entorno de su turno y use el grant actúa como cliente externo, y los turnos sin
+acceso a la app (sin la credencial `NATIVE_CODE_APP_*`) también llegan como
+externos; activar **Let agents answer Needs you** sigue siendo confiar en
+cualquier cliente con ese grant.
 
 ### Alcance
 
@@ -158,7 +165,7 @@ confiar en cualquier cliente con ese grant.
 | --- | --- |
 | Hilo Operator | Lo pendiente en su mismo proyecto |
 | Bot | Su propio trabajo y lo pendiente en sus proyectos asignados |
-| MCP y CLI | Todo |
+| MCP y CLI | Todo, salvo dentro de un turno, donde se aplica el alcance de esa sesión |
 
 ### Superficies
 

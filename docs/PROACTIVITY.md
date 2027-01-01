@@ -110,7 +110,9 @@ seleccionados:
   leído si el chat no está abierto, emite `ProactivityPosted` para el toast de
   escritorio (categoría `proactive`, que respeta las preferencias de
   notificación por proyecto, el foco de ventana y los permisos del sistema) y
-  `NotificationPosted` para el push móvil (`botMessages`).
+  `NotificationPosted` para el push móvil (`botMessages`). El destino móvil es la
+  app heredada (`mobile/`), todavía sin adaptar ni verificar; el evento existe y
+  el host móvil lo emite, pero ningún teléfono lo recibe hoy.
 
 ## Acciones de app
 
