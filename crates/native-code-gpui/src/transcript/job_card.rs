@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 /// Longest output shown expanded; older lines collapse into a counted notice.
 const MAX_DETAIL_LINES: usize = 80;
 const RADIUS: f32 = 14.;
-const TILE: f32 = 34.;
+const TILE: f32 = 24.;
+/// Height of a card's compact single-line header.
+const ROW_HEIGHT: f32 = 32.;
 
 /// Where a job came from: the call that launched it and when.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,9 +129,9 @@ pub(crate) fn badge(id: SharedString, state: State, reduced: bool) -> Div {
     };
     let base = div()
         .absolute()
-        .bottom(px(-3.))
-        .right(px(-3.))
-        .size(px(15.))
+        .bottom(px(-2.))
+        .right(px(-2.))
+        .size(px(12.))
         .rounded_full()
         .flex()
         .items_center()
@@ -138,15 +140,15 @@ pub(crate) fn badge(id: SharedString, state: State, reduced: bool) -> Div {
     match glyph {
         Some(glyph) => base.child(
             div()
-                .size(px(12.))
+                .size(px(10.))
                 .rounded_full()
                 .bg(state.tone())
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, 8.).text_color(ground())),
+                .child(icon(glyph, 6.5).text_color(ground())),
         ),
-        None => base.child(status::dot(id, state, reduced, 6.)),
+        None => base.child(status::dot(id, state, reduced, 5.)),
     }
 }
 
@@ -160,7 +162,7 @@ fn tile(id: SharedString, glyph: &'static str, state: State, reduced: bool) -> D
         .child(
             div()
                 .size_full()
-                .rounded(px(10.))
+                .rounded(px(7.))
                 .border_1()
                 .border_color(if failed {
                     tone.opacity(0.28)
@@ -175,7 +177,7 @@ fn tile(id: SharedString, glyph: &'static str, state: State, reduced: bool) -> D
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, 16.).text_color(if failed { tone } else { content(0.8) })),
+                .child(icon(glyph, 12.).text_color(if failed { tone } else { content(0.8) })),
         )
         .child(badge(id, state, reduced))
 }
@@ -185,66 +187,61 @@ struct Heading {
     tile: AnyElement,
     title: SharedString,
     kind: &'static str,
-    line: AnyElement,
-    time: Option<AnyElement>,
+    /// Quiet facts at the end of the row: duration, exit code, live clock.
+    meta: Vec<AnyElement>,
     state: AnyElement,
     /// `Some(turn)` for a card that opens: how far its chevron has turned.
     chevron: Option<f32>,
 }
 
+/// One compact row: small tile, title, kind, duration/exit code, state and the
+/// chevron that opens the detail.
 fn heading(id: SharedString, parts: Heading) -> Stateful<Div> {
     div()
         .id(id)
         .group("job-card")
         .rounded(px(RADIUS - 1.))
+        .w_full()
+        .h(px(ROW_HEIGHT))
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(px(8.))
         .min_w_0()
-        .px(px(12.))
-        .py(px(11.))
+        .px(px(10.))
         .child(parts.tile)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap(px(2.))
+                .items_center()
+                .gap(px(8.))
                 .child(
                     div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(8.))
                         .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.5))
-                                .line_height(px(19.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(content(0.95))
-                                .child(parts.title),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .text_color(content(0.55))
-                                .child(parts.kind),
-                        ),
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(0.95))
+                        .child(parts.title),
                 )
-                .child(parts.line),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(content(0.5))
+                        .child(parts.kind),
+                ),
         )
         .child(
             div()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .children(parts.time)
+                .gap(px(8.))
+                .children(parts.meta)
                 .child(parts.state)
                 .when_some(parts.chevron, |d, turn| {
                     d.child(
@@ -282,31 +279,6 @@ fn opens(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_agent_part(key.clone(), !open, start, cx);
         }))
-}
-
-fn prose_line(selector: String, text: impl Into<SharedString>) -> AnyElement {
-    div()
-        .debug_selector(move || selector.clone())
-        .min_w_0()
-        .truncate()
-        .text_size(px(12.5))
-        .line_height(px(17.))
-        .text_color(content(0.66))
-        .child(text.into())
-        .into_any_element()
-}
-
-fn code_line(selector: String, text: impl Into<SharedString>) -> AnyElement {
-    div()
-        .debug_selector(move || selector.clone())
-        .min_w_0()
-        .truncate()
-        .font_family(crate::fonts::mono())
-        .text_size(px(11.5))
-        .line_height(px(17.))
-        .text_color(content(0.6))
-        .child(text.into())
-        .into_any_element()
 }
 
 fn time_text(selector: String, text: String) -> Div {
@@ -471,24 +443,16 @@ impl TranscriptView {
             .as_deref()
             .and_then(readable_command)
             .filter(|line| *line != title);
-        let phrase = match (&subject, state) {
-            (None, _) => "Finished".to_owned(),
-            (_, State::Completed) if card.status == NoticeStatus::Completed => {
-                "Finished without output".into()
-            }
-            (_, State::Cancelled) => "Stopped before it finished".into(),
-            _ => capitalized(&phrase),
-        };
-        let selector = format!("job-phrase-{start}");
-        let line = match (outcome, readable) {
-            (Some(outcome), _) => prose_line(selector, outcome),
-            (None, Some(command)) => code_line(selector, command),
-            (None, None) => prose_line(selector, phrase.clone()),
+        let summary: Option<(String, bool)> = match (outcome, readable) {
+            (Some(outcome), _) => Some((outcome, false)),
+            (None, Some(command)) => Some((command.trim().to_owned(), true)),
+            (None, None) => None,
         };
         let has_detail = command.is_some()
             || !card.detail.trim().is_empty()
             || card.meta.is_some()
-            || card.exit_code.is_some();
+            || card.exit_code.is_some()
+            || summary.is_some();
         let took = origin.and_then(|origin| origin.took).map(status::duration);
         let (word, label) = (
             state_word(state),
@@ -512,6 +476,15 @@ impl TranscriptView {
             spoken.push_str(&format!(". {excerpt}"));
         }
 
+        let mut meta: Vec<AnyElement> = Vec::new();
+        if let Some(took) = &took {
+            meta.push(time_text(format!("job-time-{start}"), took.clone()).into_any_element());
+        }
+        if failed && let Some(code) = card.exit_code {
+            meta.push(
+                time_text(format!("job-exit-{start}"), format!("exit {code}")).into_any_element(),
+            );
+        }
         let head = heading(
             SharedString::from(format!("job-row-{start}")),
             Heading {
@@ -525,9 +498,7 @@ impl TranscriptView {
                 .into_any_element(),
                 title: title.into(),
                 kind,
-                line,
-                time: took
-                    .map(|took| time_text(format!("job-time-{start}"), took).into_any_element()),
+                meta,
                 state: state_label(
                     format!("job-chip-dot-{start}").into(),
                     state,
@@ -562,12 +533,12 @@ impl TranscriptView {
         }
         if has_detail && self.agent_panels.part_visible(&key, open) {
             let width = tasks::panel_width(self, start);
-            let inner = self.job_detail(&card, origin, command, start, cx);
+            let inner = self.job_detail(&card, origin, command, summary.as_ref(), start, cx);
             let detail = detail_scroll(format!("job-detail-{start}"), inner);
             card_surface = card_surface.child(tasks::disclosure(self, &key, open, width, detail));
         }
         div()
-            .py(px(4.))
+            .py(px(2.))
             .w_full()
             .min_w_0()
             .child(card_surface)
@@ -590,7 +561,7 @@ impl TranscriptView {
                     .max_w(px(COLUMN))
                     .min_w_0()
                     .px(px(COLUMN_PAD))
-                    .py(px(6.))
+                    .py(px(3.))
                     .child(self.running_job_card(&task, cx)),
             )
             .into_any_element()
@@ -609,13 +580,6 @@ impl TranscriptView {
         } else {
             kind(&task.description, task.command.as_deref(), None, false)
         };
-        let line = match task.command.as_deref().and_then(readable_command) {
-            Some(command) => code_line(format!("running-job-command-{id}"), command),
-            None => prose_line(
-                format!("running-job-phrase-{id}"),
-                "Its result will appear here",
-            ),
-        };
         let spoken = format!("{}, {kind}. Running", task.description);
         let head = heading(
             SharedString::from(format!("running-job-{id}")),
@@ -629,12 +593,11 @@ impl TranscriptView {
                 .into_any_element(),
                 title: task.description.clone().into(),
                 kind,
-                line,
-                time: Some(live_clock(
+                meta: vec![live_clock(
                     format!("running-job-clock-{id}"),
                     task.started_at,
                     reduced,
-                )),
+                )],
                 state: state_label(
                     format!("running-job-chip-{id}").into(),
                     state,
@@ -704,6 +667,7 @@ impl TranscriptView {
         card: &NoticeCard,
         origin: Option<&JobOrigin>,
         command: Option<String>,
+        summary: Option<&(String, bool)>,
         start: usize,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -722,6 +686,20 @@ impl TranscriptView {
                 .clone()
                 .map(|pattern| ("Matched", format!("job-matched-{start}"), pattern)),
         ]));
+        if let Some((summary, mono)) = summary {
+            body = body.child(
+                div()
+                    .debug_selector(move || format!("job-phrase-{start}"))
+                    .min_w_0()
+                    .line_height(px(18.))
+                    .text_color(content(0.68))
+                    .when(*mono, |d| {
+                        d.font_family(crate::fonts::mono()).text_size(px(11.5))
+                    })
+                    .when(!*mono, |d| d.text_size(px(12.5)))
+                    .child(summary.clone()),
+            );
+        }
         if let Some(command) = &command {
             let label = if origin.is_some_and(|origin| origin.launch.language.is_some()) {
                 "Code"
@@ -814,15 +792,15 @@ fn failure(start: usize, excerpt: String, exit_code: Option<i32>) -> Div {
     let tone = State::Failed.tone();
     div()
         .debug_selector(move || format!("job-note-{start}"))
-        .mx(px(12.))
-        .mb(px(12.))
+        .mx(px(10.))
+        .mb(px(8.))
         .min_w_0()
         .rounded(px(9.))
         .border_1()
         .border_color(tone.opacity(0.18))
         .bg(tone.opacity(if is_light() { 0.05 } else { 0.08 }))
-        .px(px(10.))
-        .py(px(7.))
+        .px(px(8.))
+        .py(px(6.))
         .flex()
         .items_start()
         .gap(px(8.))
@@ -836,7 +814,7 @@ fn failure(start: usize, excerpt: String, exit_code: Option<i32>) -> Div {
             div()
                 .min_w_0()
                 .flex_1()
-                .line_clamp(3)
+                .line_clamp(2)
                 .font_family(crate::fonts::mono())
                 .text_size(px(11.5))
                 .line_height(px(17.))

@@ -561,8 +561,19 @@ fn a_live_background_task_streams_a_running_card_until_its_result_arrives(cx: &m
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         assert!(bounds(visual, "running-job-card-task-1").is_some());
         assert!(bounds(visual, "running-job-state-task-1-running").is_some());
-        assert!(bounds(visual, "running-job-command-task-1").is_some());
+        assert!(bounds(visual, "running-job-row-task-1").is_some());
+        assert!(
+            bounds(visual, "running-job-row-task-1")
+                .unwrap()
+                .size
+                .height
+                <= px(32.),
+            "the live card is a single compact row"
+        );
+        assert!(bounds(visual, "running-job-command-task-1").is_none());
         assert!(bounds(visual, "job-row-1").is_none());
+        click(visual, "running-job-row-task-1");
+        assert!(bounds(visual, "running-job-command-text-task-1").is_some());
     }
     // The provider yields the completion result: the live card gives way to
     // the durable result card in the same chat.
@@ -769,6 +780,12 @@ fn job_cards_share_one_shape_in_every_state(cx: &mut TestAppContext) {
     assert_eq!(done.size, failed.size);
     assert_eq!(done.size, running.size);
     assert_eq!(done.left(), running.left());
+    assert!(
+        done.size.height <= px(32.),
+        "a job report is one compact header row"
+    );
+    assert!(bounds(visual, "job-detail-1").is_none());
+    assert!(bounds(visual, "job-detail-2").is_none());
     assert!(bounds(visual, "running-job-state-dev-running").is_some());
     assert!(bounds(visual, "running-job-clock-dev").is_some());
     assert!(bounds(visual, "job-state-2-failed").is_some());

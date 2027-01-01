@@ -8,9 +8,9 @@ use native_code_core::provider::BackgroundTask;
 use native_code_core::transcript::{NoticeKind, NoticeStatus};
 use std::time::Duration;
 
-const ROW_HEIGHT: f32 = 38.;
+const ROW_HEIGHT: f32 = 28.;
 /// More rows than this scroll inside the card.
-const VISIBLE_ROWS: f32 = 4.;
+const VISIBLE_ROWS: f32 = 3.;
 
 /// One row of the Workers popover: a live background task or a recent job or
 /// supervised-process notice from the current chat. Fields come only from
@@ -120,10 +120,10 @@ impl Conversation {
             .role(Role::Button)
             .aria_label(title.clone())
             .when(collapsible, |d| d.aria_expanded(!collapsed))
-            .h(px(32.))
+            .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .when(collapsible, |d| {
                 d.tab_index(0)
                     .focus_visible(|style| {
@@ -145,7 +145,7 @@ impl Conversation {
             .child(status::state_ring(
                 ("background-tasks-ring", 0usize),
                 State::Running,
-                22.,
+                16.,
                 reduced,
             ))
             .child(
@@ -184,7 +184,7 @@ impl Conversation {
             .when(collapsible, |d| {
                 d.child(
                     div()
-                        .size(px(20.))
+                        .size(px(18.))
                         .flex_shrink_0()
                         .rounded_md()
                         .flex()
@@ -204,6 +204,7 @@ impl Conversation {
             });
         let rows = div()
             .id("background-tasks-rows")
+            .debug_selector(|| "background-tasks-rows".into())
             .max_h(px(ROW_HEIGHT * VISIBLE_ROWS))
             .overflow_y_scroll()
             .children(tasks.iter().map(|task| {
@@ -223,6 +224,15 @@ impl Conversation {
 }
 
 fn background_row(task: &BackgroundTask, reduced: bool) -> gpui::Stateful<gpui::Div> {
+    let command = task
+        .command
+        .as_deref()
+        .map(first_line)
+        .filter(|line| !line.is_empty());
+    let aria = match command {
+        Some(command) => format!("Background task: {} — {command}", task.description),
+        None => format!("Background task: {}", task.description),
+    };
     div()
         .id(SharedString::from(format!("background-{}", task.id)))
         .debug_selector({
@@ -230,45 +240,34 @@ fn background_row(task: &BackgroundTask, reduced: bool) -> gpui::Stateful<gpui::
             move || format!("background-task-{id}")
         })
         .role(Role::Group)
-        .aria_label(format!("Background task: {}", task.description))
+        .aria_label(aria)
+        .h(px(ROW_HEIGHT))
         .min_h(px(ROW_HEIGHT))
-        .px(px(6.))
-        .mx(px(-6.))
-        .rounded(px(9.))
+        .px(px(4.))
+        .mx(px(-4.))
+        .min_w_0()
+        .rounded(px(7.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(7.))
         .border_t_1()
         .border_color(content(0.05))
         .hover(|s| s.bg(content(0.03)))
         .child(status::state_ring(
             SharedString::from(format!("background-ring-{}", task.id)),
             State::Running,
-            24.,
+            16.,
             reduced,
         ))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(content(0.8))
-                        .child(task.description.clone()),
-                )
-                .when_some(task.command.clone(), |d, command| {
-                    d.child(
-                        div()
-                            .truncate()
-                            .font_family(crate::fonts::mono())
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(format!("$ {}", first_line(&command))),
-                    )
-                }),
+                .truncate()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(content(0.8))
+                .child(task.description.clone()),
         )
         .child(live_clock(task, reduced))
 }
@@ -283,7 +282,7 @@ fn live_clock(task: &BackgroundTask, reduced: bool) -> AnyElement {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(
                 div()
                     .debug_selector(|| "background-task-clock".into())
@@ -311,7 +310,7 @@ fn live_clock(task: &BackgroundTask, reduced: bool) -> AnyElement {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(6.))
                 .child(
                     div()
                         .text_size(px(11.))
@@ -321,7 +320,7 @@ fn live_clock(task: &BackgroundTask, reduced: bool) -> AnyElement {
                 )
                 .child(
                     div()
-                        .size(px(12.))
+                        .size(px(10.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -329,7 +328,7 @@ fn live_clock(task: &BackgroundTask, reduced: bool) -> AnyElement {
                         .bg(dot_color.opacity(0.25 * (1. - breath)))
                         .child(
                             div()
-                                .size(px(6.))
+                                .size(px(5.))
                                 .rounded_full()
                                 .bg(dot_color.opacity(0.65 + 0.35 * breath)),
                         ),
@@ -482,6 +481,52 @@ mod tests {
             .unwrap();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("background-tasks-header").is_none());
+    }
+
+    #[gpui::test]
+    fn ledge_rows_are_compact_and_scroll_after_three(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/tmp").unwrap();
+        let window = cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view.summary.has_messages = true;
+                    view.set_background(
+                        vec![
+                            task("one", false),
+                            task("two", true),
+                            task("three", false),
+                            task("four", true),
+                            task("five", false),
+                        ],
+                        cx,
+                    );
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let header = visual.debug_bounds("background-tasks-header").unwrap();
+        assert!(header.size.height <= px(ROW_HEIGHT));
+        let row = visual.debug_bounds("background-task-one").unwrap();
+        assert!(row.size.height <= px(ROW_HEIGHT));
+        let rows = visual.debug_bounds("background-tasks-rows").unwrap();
+        assert!(
+            rows.size.height <= px(ROW_HEIGHT * VISIBLE_ROWS),
+            "more than three rows scroll inside the ledge"
+        );
+        window
+            .update(visual, |view, _, cx| {
+                let workers = view.workers(cx);
+                assert_eq!(workers.len(), 5, "the Workers popover keeps the full list");
+                assert_eq!(workers[0].command.as_deref(), Some("npm run dev"));
+            })
+            .unwrap();
     }
 
     #[gpui::test]
