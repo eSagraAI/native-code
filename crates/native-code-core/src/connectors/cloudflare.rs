@@ -173,6 +173,7 @@ fn decode_rpc(response: &HttpResponse, token: Option<&str>) -> Result<Value, Str
         .unwrap_or("")
         .to_ascii_lowercase();
     let body = response.body.trim();
+    let secret = token.unwrap_or("");
     let is_sse = content_type.contains("text/event-stream")
         || body.starts_with("event:")
         || body.starts_with("data:");
@@ -185,13 +186,14 @@ fn decode_rpc(response: &HttpResponse, token: Option<&str>) -> Result<Value, Str
             if data.is_empty() {
                 continue;
             }
-            if let Ok(value) = serde_json::from_str::<Value>(data) {
+            let data = redact_secret(data, secret);
+            if let Ok(value) = serde_json::from_str::<Value>(&data) {
                 return Ok(value);
             }
         }
         return Err("Cloudflare MCP returned an unreadable event stream.".into());
     }
-    serde_json::from_str::<Value>(body).map_err(|_| {
+    serde_json::from_str::<Value>(&redact_secret(body, secret)).map_err(|_| {
         let snippet = redact_secret(
             &body
                 .chars()
@@ -381,5 +383,41 @@ mod tests {
         let error = probe(Some("cf-secret-token-1234567890"), &transport).unwrap_err();
         assert!(error.contains("initialize"), "{error}");
         assert!(!error.contains("cf-secret-token-1234567890"), "{error}");
+    }
+
+    #[test]
+    fn probe_redacts_a_token_echoed_in_successful_sse_and_json_replies() {
+        let transport = MockTransport::new(vec![
+            response(
+                200,
+                vec![("content-type", "text/event-stream")],
+                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"cf-secret-token-1234567890\"}}}\n\n".into(),
+            ),
+            response(202, vec![], String::new()),
+            response(
+                200,
+                vec![("content-type", "application/json")],
+                json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "cf-secret-token-1234567890"}]}}).to_string(),
+            ),
+        ]);
+        let result = probe(Some("cf-secret-token-1234567890"), &transport).unwrap();
+        assert_eq!(result.server, "[redacted]");
+        assert_eq!(result.tools, 1);
+
+        let transport = MockTransport::new(vec![
+            response(
+                200,
+                vec![("content-type", "application/json")],
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "cf-secret-token-1234567890"}}}).to_string(),
+            ),
+            response(202, vec![], String::new()),
+            response(
+                200,
+                vec![("content-type", "application/json")],
+                json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}).to_string(),
+            ),
+        ]);
+        let result = probe(Some("cf-secret-token-1234567890"), &transport).unwrap();
+        assert_eq!(result.server, "[redacted]");
     }
 }
