@@ -161,6 +161,10 @@ mod tests {
             visual.debug_bounds("onboarding-account-cancel").is_some(),
             "SigningIn shows the waiting state"
         );
+        assert!(
+            visual.debug_bounds("onboarding-account-spinner").is_some(),
+            "SigningIn shows the subtle spinner"
+        );
         assert!(visual.debug_bounds("onboarding-account-signin").is_none());
         assert!(visual.debug_bounds("onboarding-account-local").is_some());
 
@@ -168,8 +172,10 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("onboarding-account-profile").is_some());
         assert!(visual.debug_bounds("onboarding-account-continue").is_some());
+        assert!(visual.debug_bounds("onboarding-account-manage").is_some());
         assert!(visual.debug_bounds("onboarding-account-signout").is_some());
         assert!(visual.debug_bounds("onboarding-account-cancel").is_none());
+        assert!(visual.debug_bounds("onboarding-account-spinner").is_none());
         window
             .update(visual, |shell, _, cx| match shell.cloud.read(cx).status() {
                 CloudStatus::SignedIn(profile, _) => {
@@ -225,6 +231,43 @@ mod tests {
             "Continue in local never blocks on the account"
         );
         assert!(visual.debug_bounds("onboarding-account-error").is_none());
+    }
+
+    #[gpui::test]
+    fn onboarding_account_cancel_and_sign_out_return_to_signed_out(cx: &mut TestAppContext) {
+        let fake = Arc::new(FakeCloud::new());
+        let window = shell_window(cx, fake.clone());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut visual_state = visual_for(window, cx);
+        let visual = &mut visual_state;
+        visual.run_until_parked();
+
+        click(visual, "onboarding-account-signin");
+        assert!(visual.debug_bounds("onboarding-account-spinner").is_some());
+        click(visual, "onboarding-account-cancel");
+        assert_eq!(fake.cancels(), 1);
+        assert!(visual.debug_bounds("onboarding-account-signin").is_some());
+        assert!(visual.debug_bounds("onboarding-account-local").is_some());
+        assert!(visual.debug_bounds("onboarding-account-spinner").is_none());
+
+        fake.complete_signed_in(fixture_profile());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-account-profile").is_some());
+        assert!(visual.debug_bounds("onboarding-account-manage").is_some());
+        click(visual, "onboarding-account-signout");
+        assert_eq!(fake.sign_outs(), 1);
+        assert!(visual.debug_bounds("onboarding-account-profile").is_none());
+        assert!(visual.debug_bounds("onboarding-account-manage").is_none());
+        assert!(visual.debug_bounds("onboarding-account-signin").is_some());
+        assert!(
+            visual.debug_bounds("onboarding-account-local").is_some(),
+            "signing out keeps Continue in local available"
+        );
     }
 
     #[gpui::test]
@@ -336,6 +379,7 @@ mod tests {
         click(visual, "account-signin");
         assert_eq!(fake.begins(), 1);
         assert!(visual.debug_bounds("account-cancel").is_some());
+        assert!(visual.debug_bounds("account-signin-spinner").is_some());
         assert!(
             visual
                 .debug_bounds("settings-row-account-waiting")
@@ -348,6 +392,7 @@ mod tests {
         assert!(visual.debug_bounds("account-error").is_some());
         assert!(visual.debug_bounds("account-signin").is_some());
         assert!(visual.debug_bounds("account-cancel").is_none());
+        assert!(visual.debug_bounds("account-signin-spinner").is_none());
 
         click(visual, "account-signin");
         assert_eq!(fake.begins(), 2, "Try again restarts the sign-in flow");

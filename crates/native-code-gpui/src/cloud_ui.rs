@@ -4,16 +4,17 @@
 //!
 //! The core [`native_code_core::cloud::CloudAccounts`] does all network and
 //! Vault work; the UI never blocks on either. Tests inject a [`FakeCloud`].
-use crate::primitives::working_dots;
+use crate::primitives::{focus_ring, working_dots};
 use crate::theme::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Role, Stateful, Task, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, Role, SharedString, Stateful,
+    Task, Window, div, prelude::*, px,
 };
 use native_code_core::cloud::{CloudAccounts, CloudProfile, CloudStatus};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub(crate) trait CloudClient: Send + Sync + 'static {
     fn status(&self) -> CloudStatus;
@@ -281,6 +282,261 @@ pub(crate) const PRIVACY_DOCS_URL: &str =
 pub(crate) const ACCOUNTS_DOCS_URL: &str =
     "https://github.com/eSagraAI/native-code/blob/main/docs/ACCOUNTS.md";
 
+/// Premium brand tile for account cards: the Native Code mark on a soft
+/// gradient plate with a hairline edge and a restrained drop shadow.
+pub(crate) fn account_emblem(side: f32) -> AnyElement {
+    let light = is_light();
+    div()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px((side * 0.3).round()))
+        .border_1()
+        .border_color(content(0.14))
+        .bg(gpui::linear_gradient(
+            145.,
+            gpui::linear_color_stop(content(0.16), 0.),
+            gpui::linear_color_stop(content(0.04), 1.),
+        ))
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(8.), black(if light { 0.1 } else { 0.3 }))
+                .blur_radius(px(20.))
+                .spread_radius(px(-8.)),
+        ])
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui::svg()
+                .path("native-code-mark-mono.svg")
+                .size(px((side * 0.52).round()))
+                .text_color(content(0.92)),
+        )
+        .into_any_element()
+}
+
+/// Error sibling of [`account_emblem`] for a failed sign-in state.
+pub(crate) fn error_emblem(side: f32) -> AnyElement {
+    div()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px((side * 0.3).round()))
+        .border_1()
+        .border_color(status_fail().opacity(0.3))
+        .bg(status_fail().opacity(0.12))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("alert-circle", (side * 0.46).round()).text_color(status_fail()))
+        .into_any_element()
+}
+
+/// Tiled spinner for hero headers: a quiet gradient plate around the rotating
+/// glyph, with a stable selector for tests.
+pub(crate) fn signing_tile(id: &'static str, side: f32) -> AnyElement {
+    div()
+        .debug_selector(move || id.into())
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px((side * 0.3).round()))
+        .border_1()
+        .border_color(content(0.11))
+        .bg(gpui::linear_gradient(
+            145.,
+            gpui::linear_color_stop(content(0.11), 0.),
+            gpui::linear_color_stop(content(0.03), 1.),
+        ))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(signing_spinner(id, (side * 0.44).round()))
+        .into_any_element()
+}
+
+/// Subtle rotating spinner shared by every "Signing in…" surface. The pulse
+/// clock holds it still under reduced motion.
+pub(crate) fn signing_spinner(id: &'static str, side: f32) -> AnyElement {
+    crate::pulse::looping(
+        id,
+        Duration::from_millis(900),
+        crate::pulse::Rate::Smooth,
+        move |phase| {
+            icon("refresh-cw", side)
+                .text_color(content(0.78))
+                .with_transformation(gpui::Transformation::rotate(gpui::percentage(phase)))
+        },
+    )
+    .into_any_element()
+}
+
+/// Hero CTA used by onboarding and Settings → Account. `primary` follows the
+/// active accent; the secondary form stays quiet on the hairline surface.
+pub(crate) fn account_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    primary: bool,
+    leading: Option<&'static str>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let (bg, ink) = primary_action(true);
+    let leading = leading.map(|path| {
+        let tint = if primary { ink } else { content(0.72) };
+        icon(path, 14.).text_color(tint)
+    });
+    let base = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .focus_visible(focus_ring)
+        .h(px(34.))
+        .px(px(14.))
+        .flex_shrink_0()
+        .rounded(px(10.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .text_size(px(12.5))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(on_click)
+        .when_some(leading, |d, leading| d.child(leading))
+        .child(label);
+    if primary {
+        base.bg(bg)
+            .text_color(ink)
+            .border_color(gpui::transparent_black())
+            .hover(move |s| s.bg(bg.opacity(0.88)))
+    } else {
+        base.bg(content(0.06))
+            .text_color(content(0.84))
+            .border_color(content(0.11))
+            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+    }
+}
+
+/// Shared heading row inside account cards: leading emblem/tile, title and
+/// subtitle, plus an optional status pill on the right.
+pub(crate) fn account_header(
+    leading: AnyElement,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    badge: Option<AnyElement>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(13.))
+        .child(leading)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.5))
+                        .line_height(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(0.96))
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(content(0.52))
+                        .child(subtitle.into()),
+                ),
+        )
+        .when_some(badge, |d, badge| {
+            d.child(div().flex_shrink_0().child(badge))
+        })
+        .into_any_element()
+}
+
+/// One checked/quiet feature line inside an account card.
+pub(crate) fn account_feature(icon_path: &'static str, text: &'static str) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .child(icon(icon_path, 14.).text_color(content(0.5)))
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(content(0.62))
+                .child(text),
+        )
+        .into_any_element()
+}
+
+/// Inline actionable error box shared by onboarding and Settings.
+pub(crate) fn inline_error(id: &'static str, message: &str) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Alert)
+        .flex()
+        .items_start()
+        .gap(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(status_fail().opacity(0.24))
+        .bg(status_fail().opacity(0.1))
+        .px(px(12.))
+        .py(px(10.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(content(0.88))
+        .child(icon("alert-circle", 15.).text_color(status_fail()))
+        .child(div().min_w_0().flex_1().child(message.to_owned()))
+        .into_any_element()
+}
+
+fn status_dot(tint: Hsla, size: f32, ring: Hsla) -> AnyElement {
+    div()
+        .absolute()
+        .right(px(-1.))
+        .bottom(px(-1.))
+        .size(px(size))
+        .rounded_full()
+        .bg(tint)
+        .border_2()
+        .border_color(ring)
+        .into_any_element()
+}
+
+/// Ringed profile avatar with a signed-in status dot, for hero headers.
+pub(crate) fn profile_avatar_ringed(
+    profile: &CloudProfile,
+    side: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let ring = background_base();
+    div()
+        .relative()
+        .flex_shrink_0()
+        .rounded_full()
+        .p(px(2.))
+        .border_1()
+        .border_color(content(0.12))
+        .bg(content(0.04))
+        .child(profile_avatar(profile, side, window, cx))
+        .child(status_dot(status_ok(), (side * 0.22).max(9.), ring))
+        .into_any_element()
+}
+
 /// Small round avatar for Settings and onboarding (loads the IdP picture when
 /// present with an initials fallback).
 pub(crate) fn profile_avatar(
@@ -305,15 +561,19 @@ pub(crate) fn initial_avatar(profile: &CloudProfile, side: f32) -> AnyElement {
         .size(px(side))
         .flex_shrink_0()
         .rounded_full()
-        .bg(content(0.12))
         .border_1()
-        .border_color(content(0.1))
+        .border_color(content(0.14))
+        .bg(gpui::linear_gradient(
+            145.,
+            gpui::linear_color_stop(content(0.2), 0.),
+            gpui::linear_color_stop(content(0.08), 1.),
+        ))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px((side * 0.42).max(9.)))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(content(0.82))
+        .text_color(content(0.92))
         .child(profile.initials())
         .into_any_element()
 }
@@ -330,20 +590,30 @@ pub(crate) fn account_row(
     expanded: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (profile, signing, signed_in) = match status {
-        CloudStatus::SignedIn(profile, _) => (Some(profile), false, true),
-        CloudStatus::SigningIn => (None, true, false),
-        _ => (None, false, false),
+    let (profile, signing, signed_in, failed) = match status {
+        CloudStatus::SignedIn(profile, _) => (Some(profile), false, true, false),
+        CloudStatus::SigningIn => (None, true, false, false),
+        CloudStatus::Error(_) => (None, false, false, true),
+        CloudStatus::SignedOut => (None, false, false, false),
     };
+    let ring = sidebar_surface();
     if !expanded {
         let face: AnyElement = if let Some(profile) = profile {
-            initial_avatar(profile, 22.)
+            div()
+                .relative()
+                .child(initial_avatar(profile, 24.))
+                .child(status_dot(status_ok(), 8., ring))
+                .into_any_element()
         } else if signing {
             signing_in_dots("account-row-dots").into_any_element()
         } else {
-            icon("account-user", 18.)
-                .text_color(content(0.55))
-                .into_any_element()
+            let glyph = if failed {
+                "alert-circle"
+            } else {
+                "account-user"
+            };
+            let tint = if failed { status_fail() } else { content(0.55) };
+            icon(glyph, 18.).text_color(tint).into_any_element()
         };
         return div()
             .id(id)
@@ -351,12 +621,14 @@ pub(crate) fn account_row(
             .role(Role::Button)
             .aria_label(sidebar_account_label(status))
             .tab_index(0)
-            .focus_visible(crate::primitives::focus_ring)
+            .focus_visible(focus_ring)
             .cursor_pointer()
             .size(px(32.))
             .flex_shrink_0()
             .rounded(px(9.))
-            .bg(content(0.07))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.06))
             .flex()
             .items_center()
             .justify_center()
@@ -365,10 +637,15 @@ pub(crate) fn account_row(
             .on_click(on_click);
     }
     let leading: AnyElement = if let Some(profile) = profile {
-        initial_avatar(profile, 24.)
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(initial_avatar(profile, 26.))
+            .child(status_dot(status_ok(), 8., ring))
+            .into_any_element()
     } else if signing {
         div()
-            .size(px(24.))
+            .size(px(26.))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -376,17 +653,23 @@ pub(crate) fn account_row(
             .child(signing_in_dots("sidebar-account-dots"))
             .into_any_element()
     } else {
+        let glyph = if failed {
+            "alert-circle"
+        } else {
+            "account-user"
+        };
+        let tint = if failed { status_fail() } else { content(0.52) };
         div()
-            .size(px(24.))
+            .size(px(26.))
             .flex_shrink_0()
             .rounded_full()
             .bg(content(0.07))
             .border_1()
-            .border_color(content(0.08))
+            .border_color(content(0.1))
             .flex()
             .items_center()
             .justify_center()
-            .child(icon("account-user", 14.).text_color(content(0.5)))
+            .child(icon(glyph, 14.).text_color(tint))
             .into_any_element()
     };
     let (title, subtitle): (String, Option<String>) = match status {
@@ -394,27 +677,33 @@ pub(crate) fn account_row(
             profile.display_name(),
             Some(profile.email.trim().to_owned()).filter(|email| !email.is_empty()),
         ),
-        CloudStatus::SigningIn => ("Signing in…".into(), None),
-        CloudStatus::Error(_) => ("Sign in".into(), None),
-        CloudStatus::SignedOut => ("Sign in".into(), None),
+        CloudStatus::SigningIn => (
+            "Signing in…".into(),
+            Some("Waiting for your browser".into()),
+        ),
+        CloudStatus::Error(_) => ("Sign in".into(), Some("Retry sign-in".into())),
+        CloudStatus::SignedOut => ("Sign in".into(), Some("Optional · local-first".into())),
     };
     let aria = sidebar_account_label(status);
-    let title_color = if signed_in { 0.9 } else { 0.62 };
+    let title_color = if signed_in { 0.92 } else { 0.72 };
     div()
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(aria)
         .tab_index(0)
-        .focus_visible(crate::primitives::focus_ring)
+        .focus_visible(focus_ring)
         .cursor_pointer()
+        .group("sidebar-account-row")
         .min_w_0()
-        .h(px(36.))
+        .h(px(38.))
         .px(px(8.))
-        .rounded(px(8.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(9.))
         .text_color(content(title_color))
         .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
         .child(leading)
@@ -433,16 +722,21 @@ pub(crate) fn account_row(
                         .font_weight(FontWeight::MEDIUM)
                         .child(title),
                 )
-                .when_some(subtitle, |d, email| {
+                .when_some(subtitle, |d, subtitle| {
                     d.child(
                         div()
                             .truncate()
                             .text_size(px(11.))
                             .line_height(px(14.))
                             .text_color(content(0.42))
-                            .child(email),
+                            .child(subtitle),
                     )
                 }),
+        )
+        .child(
+            icon("chevron-right", 13.)
+                .text_color(content(0.28))
+                .group_hover("sidebar-account-row", |s| s.text_color(content(0.6))),
         )
         .on_click(on_click)
 }
