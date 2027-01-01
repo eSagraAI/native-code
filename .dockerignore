@@ -1,0 +1,33 @@
+# The relay image builds from the repository root (see services/relay/Dockerfile)
+# and only needs the protocol crate and the relay service.
+.git
+.github
+.githooks
+.claude
+.idea
+.vscode
+target
+**/target
+node_modules
+**/node_modules
+vendor
+mobile
+host
+docs
+assets
+dist
+build
+native-dist
+native-output
+logs
+*.log
+*.exe
+*.dll
+*.so
+*.dylib
+crates/native-code-core
+crates/native-code-gpui
+crates/native-code-host
+crates/mobile-link
+scripts
+services/relay/README.md
