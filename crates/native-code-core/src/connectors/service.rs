@@ -1466,31 +1466,57 @@ pub fn open_browser_url(url: &str) -> Result<(), String> {
     {
         return Err("Refusing to open an unsafe connection URL.".into());
     }
+    // Windows opens the URL straight through ShellExecuteW: going through
+    // `cmd /C start "" "<url>"` mangles quoted OAuth URLs (the `&` query
+    // separators and the manual quotes reach the shell as a file path).
     #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", "", &format!("\"{url}\"")]);
+    {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide =
+            |value: &str| -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() };
+        let operation = wide("open");
+        let target = wide(url);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        return if result > 32 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Cannot open the browser (ShellExecuteW returned {result})."
+            ))
+        };
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = std::process::Command::new("open");
+            command.arg(url);
+            command
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = {
+            let mut command = std::process::Command::new("xdg-open");
+            command.arg(url);
+            command
+        };
         command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = std::process::Command::new("open");
-        command.arg(url);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(url);
-        command
-    };
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Cannot open the browser: {error}"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Cannot open the browser: {error}"))
+    }
 }
 
 #[cfg(test)]
