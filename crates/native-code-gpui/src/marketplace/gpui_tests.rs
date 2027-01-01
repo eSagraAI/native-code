@@ -101,6 +101,12 @@ fn marketplace_shows_apps_and_reveals_connection_settings_from_its_header(cx: &m
         "marketplace-connectors-forget",
         "marketplace-connectors-direct-github",
         "marketplace-connectors-direct-google",
+        "marketplace-connectors-cloudflare",
+        "marketplace-connectors-cloudflare-status",
+        "marketplace-connectors-cloudflare-save",
+        "marketplace-connectors-cloudflare-test",
+        "marketplace-connectors-cloudflare-forget",
+        "marketplace-connectors-cloudflare-link",
         "marketplace-connectors-redetect",
     ] {
         assert!(

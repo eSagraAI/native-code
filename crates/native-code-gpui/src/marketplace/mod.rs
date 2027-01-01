@@ -253,6 +253,8 @@ pub(crate) struct ConnectorsState {
     pub menu_anchors: HashMap<String, AnchorSlot>,
     /// Last successful "Test key" answer (e.g. "… (2582 toolkits available).").
     pub composio_validated: Option<String>,
+    /// Last successful Cloudflare MCP probe answer.
+    pub cloudflare_validated: Option<String>,
     pub generation: u64,
     pub task: Option<Task<()>>,
     pub oauth_url: Option<String>,
@@ -507,6 +509,20 @@ fn app_status_detail(app: &AppView) -> Option<String> {
             })
         }
         None => None,
+    }
+}
+
+fn cloudflare_status_label(ready: bool, saved: bool, source: Option<&str>) -> &'static str {
+    if ready {
+        if source == Some("Vault") {
+            "Connected direct · token in Vault"
+        } else {
+            "Connected direct · environment token"
+        }
+    } else if saved {
+        "Token saved in Vault"
+    } else {
+        "Not connected"
     }
 }
 
@@ -1343,6 +1359,145 @@ impl Marketplace {
         }
     }
 
+    fn connectors_clear_field_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(input) = self.fields.get(key) {
+            input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+    }
+
+    fn save_cloudflare_token(&mut self, cx: &mut Context<Self>) {
+        if self.connectors.busy.is_some() {
+            return;
+        }
+        let token = self.connectors_value("connectors-cloudflare-token", cx);
+        let Some(service) = service() else {
+            self.connectors_set_notice("The connectors service is not available.", true);
+            cx.notify();
+            return;
+        };
+        if token.trim().is_empty() {
+            self.connectors_set_notice("Paste a Cloudflare API token first.", true);
+            cx.notify();
+            return;
+        }
+        self.connectors.busy = Some("Saving Cloudflare API token in the Vault…".into());
+        self.connectors.busy_app = Some("cloudflare".into());
+        self.connectors.card_error = None;
+        self.connectors.cloudflare_validated = None;
+        self.connectors.notice = None;
+        cx.notify();
+        let generation = self.connectors.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.save_cloudflare_token(&token) });
+        self.connectors.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connectors.generation != generation {
+                    return;
+                }
+                this.connectors.busy = None;
+                this.connectors.busy_app = None;
+                match result {
+                    Ok(()) => {
+                        this.connectors_clear_field_key("connectors-cloudflare-token", cx);
+                        this.connectors_set_notice(
+                            "Cloudflare API token saved in the Vault.",
+                            false,
+                        );
+                        this.refresh_connectors(cx);
+                    }
+                    Err(error) => this.connectors_set_notice(error, true),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn test_cloudflare_token(&mut self, cx: &mut Context<Self>) {
+        if self.connectors.busy.is_some() {
+            return;
+        }
+        let Some(service) = service() else {
+            self.connectors_set_notice("The connectors service is not available.", true);
+            cx.notify();
+            return;
+        };
+        self.connectors.busy = Some("Probing the Cloudflare MCP server…".into());
+        self.connectors.busy_app = Some("cloudflare".into());
+        self.connectors.card_error = None;
+        self.connectors.notice = None;
+        cx.notify();
+        let generation = self.connectors.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.cloudflare_test() });
+        self.connectors.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connectors.generation != generation {
+                    return;
+                }
+                this.connectors.busy = None;
+                this.connectors.busy_app = None;
+                match result {
+                    Ok(message) => {
+                        this.connectors.cloudflare_validated = Some(message.clone());
+                        this.connectors_set_notice(message, false);
+                    }
+                    Err(error) => {
+                        this.connectors.cloudflare_validated = None;
+                        this.connectors_set_notice(error, true);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn forget_cloudflare_token(&mut self, cx: &mut Context<Self>) {
+        if self.connectors.busy.is_some() {
+            return;
+        }
+        let Some(service) = service() else {
+            self.connectors_set_notice("The connectors service is not available.", true);
+            cx.notify();
+            return;
+        };
+        self.connectors.busy = Some("Removing the Cloudflare API token from the Vault…".into());
+        self.connectors.busy_app = Some("cloudflare".into());
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
+        self.connectors.notice = None;
+        cx.notify();
+        let generation = self.connectors.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.forget_cloudflare_token() });
+        self.connectors.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connectors.generation != generation {
+                    return;
+                }
+                this.connectors.busy = None;
+                this.connectors.busy_app = None;
+                match result {
+                    Ok(()) => {
+                        this.connectors.cloudflare_validated = None;
+                        this.connectors_set_notice(
+                            "Cloudflare API token removed from the Vault.",
+                            false,
+                        );
+                        this.refresh_connectors(cx);
+                    }
+                    Err(error) => this.connectors_set_notice(error, true),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn connectors_clear_search(&mut self, cx: &mut Context<Self>) {
         if let Some(input) = self.fields.get("connectors-filter") {
             input.update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -2088,6 +2243,11 @@ impl Marketplace {
             .unwrap_or_else(fallback_snapshot);
         let direct = snapshot.direct.clone();
         let busy = self.connectors.busy.is_some();
+        let cloudflare = div()
+            .border_t_1()
+            .border_color(content(0.05))
+            .child(self.cloudflare_token_block(cx))
+            .into_any_element();
         let github_badge = if direct.github_ready {
             status_badge("Ready", ok_ink(), true)
         } else {
@@ -2153,6 +2313,7 @@ impl Marketplace {
                         vec![google_badge],
                     ))
                     .into_any_element(),
+                cloudflare,
                 div()
                     .px_4()
                     .py_3()
@@ -2169,7 +2330,7 @@ impl Marketplace {
                     .child(mode_card(
                         "direct",
                         "Direct MCP",
-                        "Uses local credentials only: GitHub via gh/token, Google via workspace-mcp.",
+                        "Uses direct credentials only: GitHub via gh/token, Cloudflare via API token, Google via workspace-mcp.",
                     ))
                     .child(mode_card(
                         "composio",
@@ -2181,7 +2342,7 @@ impl Marketplace {
                     .border_t_1()
                     .border_color(content(0.05))
                     .child(note(
-                        "GitHub direct uses `gh auth token` or GITHUB_PERSONAL_ACCESS_TOKEN / GITHUB_TOKEN / GH_TOKEN with the official remote GitHub MCP server. Google Workspace direct uses workspace-mcp (`uvx workspace-mcp`) with GOOGLE_OAUTH_CLIENT_ID + GOOGLE_OAUTH_CLIENT_SECRET or ~/.config/workspace-mcp/client_secret.json.",
+                        "GitHub direct uses `gh auth token` or GITHUB_PERSONAL_ACCESS_TOKEN / GITHUB_TOKEN / GH_TOKEN with the official remote GitHub MCP server. Cloudflare direct uses a Cloudflare API token (Vault > CLOUDFLARE_API_TOKEN > CF_API_TOKEN) with https://mcp.cloudflare.com/mcp. Google Workspace direct uses workspace-mcp (`uvx workspace-mcp`) with GOOGLE_OAUTH_CLIENT_ID + GOOGLE_OAUTH_CLIENT_SECRET or ~/.config/workspace-mcp/client_secret.json.",
                     ))
                     .into_any_element(),
             ],
@@ -3810,7 +3971,10 @@ impl Marketplace {
             .snapshot
             .clone()
             .unwrap_or_else(fallback_snapshot);
-        let configured = snapshot.composio_key_saved || snapshot.composio_ready;
+        let configured = snapshot.composio_key_saved
+            || snapshot.composio_ready
+            || snapshot.direct.cloudflare_ready
+            || snapshot.cloudflare_token_saved;
         let button = div()
             .id("marketplace-connection-settings")
             .debug_selector(|| "marketplace-connection-settings".into())
@@ -4243,8 +4407,9 @@ mod tests {
         assert_eq!(sections.iter().map(|s| s.apps.len()).sum::<usize>(), total);
         let developer = sections.iter().find(|s| s.id == "developer").unwrap();
         assert_eq!(developer.label, "Developer");
-        assert_eq!(developer.apps.len(), 5);
+        assert_eq!(developer.apps.len(), 6);
         assert!(developer.apps.iter().any(|app| app.id == "github"));
+        assert!(developer.apps.iter().any(|app| app.id == "cloudflare"));
         // Counts reported for the category chips match the sections.
         let counts = category_counts(&apps);
         let all = counts.iter().find(|(id, _, _)| *id == "all").unwrap();
@@ -4288,7 +4453,7 @@ mod tests {
         // Category filter combines with query.
         let developer_google = filter_catalog(&apps, "google", "developer");
         assert!(developer_google.is_empty());
-        assert_eq!(filter_catalog(&apps, "", "developer").len(), 5);
+        assert_eq!(filter_catalog(&apps, "", "developer").len(), 6);
         assert_eq!(
             filter_catalog(&apps, "", "not-a-category").len(),
             apps.len()
@@ -4331,6 +4496,23 @@ mod tests {
         let curated = ids.iter().position(|id| *id == "googlecalendar").unwrap();
         let remote = ids.iter().position(|id| *id == "calendar_sync").unwrap();
         assert!(curated < remote);
+    }
+
+    #[test]
+    fn cloudflare_status_label_covers_ready_vault_env_saved_and_missing() {
+        assert_eq!(
+            cloudflare_status_label(true, true, Some("Vault")),
+            "Connected direct · token in Vault"
+        );
+        assert_eq!(
+            cloudflare_status_label(true, false, Some("CLOUDFLARE_API_TOKEN")),
+            "Connected direct · environment token"
+        );
+        assert_eq!(
+            cloudflare_status_label(false, true, None),
+            "Token saved in Vault"
+        );
+        assert_eq!(cloudflare_status_label(false, false, None), "Not connected");
     }
 
     #[test]

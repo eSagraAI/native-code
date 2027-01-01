@@ -216,6 +216,7 @@ impl AssetSource for Assets {
    "connectors/zoom.svg"=>include_bytes!("../assets/connectors/zoom.svg"),
    "connectors/confluence.svg"=>include_bytes!("../assets/connectors/confluence.svg"),
    "connectors/bitbucket.svg"=>include_bytes!("../assets/connectors/bitbucket.svg"),
+   "connectors/cloudflare.svg"=>include_bytes!("../assets/connectors/cloudflare.svg"),
    "connectors/vercel.svg"=>include_bytes!("../assets/connectors/vercel.svg"),
    "connectors/sentry.svg"=>include_bytes!("../assets/connectors/sentry.svg"),
    "connectors/supabase.svg"=>include_bytes!("../assets/connectors/supabase.svg"),

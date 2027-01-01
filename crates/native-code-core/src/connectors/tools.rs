@@ -283,10 +283,19 @@ fn test(arguments: &Value, service: &ConnectorsService) -> Result<String, String
         Ok(detail) => json!({"ok": true, "detail": detail}),
         Err(error) => json!({"ok": false, "error": error}),
     };
+    let cloudflare = if direct.cloudflare_ready {
+        match service.cloudflare_test() {
+            Ok(detail) => json!({"ok": true, "detail": detail}),
+            Err(error) => json!({"ok": false, "error": error}),
+        }
+    } else {
+        json!({"ok": false, "error": direct.cloudflare_hint})
+    };
     Ok(encode(&json!({
-        "ok": composio["ok"] == true || direct.github_ready || direct.google_ready,
+        "ok": composio["ok"] == true || direct.github_ready || direct.google_ready || direct.cloudflare_ready,
         "composio": composio,
         "direct": direct,
+        "cloudflare": cloudflare,
     })))
 }
 
@@ -345,6 +354,7 @@ mod tests {
         Ok(HttpResponse {
             status: 200,
             body: body.to_string(),
+            headers: Vec::new(),
         })
     }
 

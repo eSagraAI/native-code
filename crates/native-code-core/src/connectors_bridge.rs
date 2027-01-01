@@ -849,6 +849,10 @@ mod tests {
             crate::connectors::GITHUB_TOKEN_ENV.into(),
             "ghp_fixture_secret".into(),
         );
+        environment.insert(
+            crate::connectors::CLOUDFLARE_TOKEN_ENV.into(),
+            "cf_fixture_secret".into(),
+        );
         environment.insert("GOOGLE_OAUTH_CLIENT_ID".into(), "client-id".into());
         environment.insert("GOOGLE_OAUTH_CLIENT_SECRET".into(), "client-secret".into());
         let servers = vec![
@@ -856,6 +860,11 @@ mod tests {
                 name: "github".into(),
                 url: crate::connectors::GITHUB_MCP_URL.into(),
                 bearer_env: crate::connectors::GITHUB_TOKEN_ENV.into(),
+            },
+            DirectServer::Http {
+                name: "cloudflare".into(),
+                url: crate::connectors::CLOUDFLARE_MCP_URL.into(),
+                bearer_env: crate::connectors::CLOUDFLARE_TOKEN_ENV.into(),
             },
             DirectServer::Stdio {
                 name: "google_workspace".into(),
@@ -960,6 +969,7 @@ mod tests {
             Ok(HttpResponse {
                 status: 200,
                 body: body.to_string(),
+                headers: Vec::new(),
             })
         };
         let dir = tempfile::tempdir().unwrap();
@@ -1062,10 +1072,22 @@ mod tests {
         let names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&MCP_SERVER));
         assert!(names.contains(&"github"));
+        assert!(names.contains(&"cloudflare"));
         assert!(names.contains(&"google_workspace"));
         let encoded = serde_json::to_string(&servers).unwrap();
         assert!(!encoded.contains("ghp_fixture_secret"));
+        assert!(!encoded.contains("cf_fixture_secret"));
         assert!(!encoded.contains("client-secret"));
+        let cloudflare = servers
+            .iter()
+            .find(|(name, _)| name == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare.1["type"], "http");
+        assert_eq!(cloudflare.1["url"], crate::connectors::CLOUDFLARE_MCP_URL);
+        assert_eq!(
+            cloudflare.1["headers"]["Authorization"],
+            "Bearer ${NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN}"
+        );
         let github = servers.iter().find(|(name, _)| name == "github").unwrap();
         assert_eq!(
             github.1["headers"]["Authorization"],
@@ -1082,6 +1104,7 @@ mod tests {
         let allowed = claude_allowed_tools(&environment);
         assert!(allowed.contains(&CLAUDE_ALLOWED_TOOLS.to_owned()));
         assert!(allowed.contains(&"mcp__github".to_owned()));
+        assert!(allowed.contains(&"mcp__cloudflare".to_owned()));
         assert!(allowed.contains(&"mcp__google_workspace".to_owned()));
 
         // ACP: HTTP header carries the value over stdin; stdio env is expanded.
@@ -1093,6 +1116,15 @@ mod tests {
             .unwrap();
         assert_eq!(github["type"], "http");
         assert_eq!(github["headers"][0]["value"], "Bearer ghp_fixture_secret");
+        let cloudflare = acp
+            .iter()
+            .find(|server| server["name"] == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare["type"], "http");
+        assert_eq!(
+            cloudflare["headers"][0]["value"],
+            "Bearer cf_fixture_secret"
+        );
         let google = acp
             .iter()
             .find(|server| server["name"] == "google_workspace")
@@ -1105,14 +1137,19 @@ mod tests {
         let debug = format!("{codex:?}");
         assert!(debug.contains("mcp_servers.github.url"));
         assert!(debug.contains("bearer_token_env_var"));
+        assert!(debug.contains("mcp_servers.cloudflare.url"));
+        assert!(debug.contains("mcp_servers.cloudflare.bearer_token_env_var"));
         assert!(debug.contains("mcp_servers.google_workspace.command"));
         assert!(!debug.contains("ghp_fixture_secret"));
+        assert!(!debug.contains("cf_fixture_secret"));
         assert!(!debug.contains("client-secret"));
 
         let instructions = instructions(&environment, false).unwrap();
         assert!(instructions.contains("`github`"));
+        assert!(instructions.contains("`cloudflare`"));
         assert!(instructions.contains("`google_workspace`"));
         assert!(!instructions.contains("ghp_fixture_secret"));
+        assert!(!instructions.contains("cf_fixture_secret"));
     }
 
     #[test]
@@ -1147,6 +1184,62 @@ mod tests {
         let descriptor = environment.get(ENV_DIRECT_MCP).unwrap();
         assert!(descriptor.contains("github"));
         assert!(!descriptor.contains("ghp_bridge_fixture"));
+    }
+
+    #[test]
+    fn cloudflare_vault_token_reaches_the_bridge_environment_without_the_descriptor() {
+        use crate::vault::{KeyMode, VaultService};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::start(dir.path().join("vault")).unwrap());
+        vault
+            .initialize(KeyMode::Passphrase, Some("fixture-passphrase"))
+            .unwrap();
+        let service = Arc::new(
+            ConnectorsService::start_with(
+                dir.path().join("connectors"),
+                Arc::new(crate::connectors::http::UreqTransport::new()),
+                Some(vault),
+                DetectInput {
+                    env: HashMap::new(),
+                    home: dir.path().to_path_buf(),
+                    gh_bin: None,
+                    uvx_bin: None,
+                    gcloud_bin: None,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        service
+            .save_cloudflare_token("cf_bridge_fixture_token_123456")
+            .unwrap();
+        let server = Server::start_with_service(6, service).unwrap();
+        let environment = env(&server);
+        assert_eq!(
+            environment
+                .get(crate::connectors::CLOUDFLARE_TOKEN_ENV)
+                .map(String::as_str),
+            Some("cf_bridge_fixture_token_123456")
+        );
+        let descriptor = environment.get(ENV_DIRECT_MCP).unwrap();
+        assert!(descriptor.contains("\"cloudflare\""));
+        assert!(descriptor.contains(crate::connectors::CLOUDFLARE_MCP_URL));
+        assert!(!descriptor.contains("cf_bridge_fixture_token_123456"));
+        let claude = claude_servers(&environment);
+        let cloudflare = claude
+            .iter()
+            .find(|(name, _)| name == "cloudflare")
+            .unwrap();
+        assert_eq!(
+            cloudflare.1["headers"]["Authorization"],
+            "Bearer ${NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN}"
+        );
+        let mut codex = std::process::Command::new("codex");
+        configure_codex(&mut codex, &environment);
+        let debug = format!("{codex:?}");
+        assert!(debug.contains("mcp_servers.cloudflare.bearer_token_env_var"));
+        assert!(!debug.contains("cf_bridge_fixture_token_123456"));
     }
 
     #[test]

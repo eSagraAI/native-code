@@ -1,4 +1,4 @@
-//! Direct MCP detection for the two first-class direct backends:
+//! Direct MCP detection for the first-class direct backends:
 //! - GitHub: the official remote GitHub MCP server
 //!   (`https://api.githubcopilot.com/mcp/`) authenticated with a bearer token
 //!   from the environment or `gh auth token`.
@@ -8,6 +8,9 @@
 //!   `~/.config/workspace-mcp/oauth_secret.json`). Google Cloud ADC and the
 //!   `gcloud` CLI are detected for diagnostics; workspace-mcp itself needs an
 //!   OAuth client, so ADC alone does not enable the direct backend.
+//! - Cloudflare: the official remote Cloudflare MCP server
+//!   (`https://mcp.cloudflare.com/mcp`) authenticated with a bearer API token
+//!   from the Vault, `CLOUDFLARE_API_TOKEN` or `CF_API_TOKEN`.
 //!
 //! Detection never logs or serializes token/secret values. Tests inject fake
 //! binaries, environments and home directories.
@@ -23,15 +26,23 @@ use zeroize::Zeroizing;
 pub const GITHUB_MCP_URL: &str = "https://api.githubcopilot.com/mcp/";
 pub const GITHUB_SERVER_NAME: &str = "github";
 pub const GOOGLE_SERVER_NAME: &str = "google_workspace";
+pub const CLOUDFLARE_MCP_URL: &str = "https://mcp.cloudflare.com/mcp";
+pub const CLOUDFLARE_SERVER_NAME: &str = "cloudflare";
 pub const GITHUB_TOKEN_ENV: &str = "NATIVE_CODE_CONNECTORS_GITHUB_TOKEN";
+pub const CLOUDFLARE_TOKEN_ENV: &str = "NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN";
+pub const CLOUDFLARE_ENV_KEYS: [&str; 2] = ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"];
+pub const CLOUDFLARE_TOKEN_MIN_LEN: usize = 20;
+pub const CLOUDFLARE_TOKEN_MAX_LEN: usize = 4096;
 pub const GOOGLE_CLIENT_ID_ENV: &str = "GOOGLE_OAUTH_CLIENT_ID";
 pub const GOOGLE_CLIENT_SECRET_ENV: &str = "GOOGLE_OAUTH_CLIENT_SECRET";
 pub const GOOGLE_CLIENT_SECRET_PATH_ENV: &str = "GOOGLE_CLIENT_SECRET_PATH";
 
-const RELEVANT_ENV: [&str; 9] = [
+const RELEVANT_ENV: [&str; 11] = [
     "GITHUB_PERSONAL_ACCESS_TOKEN",
     "GITHUB_TOKEN",
     "GH_TOKEN",
+    "CLOUDFLARE_API_TOKEN",
+    "CF_API_TOKEN",
     "GOOGLE_OAUTH_CLIENT_ID",
     "GOOGLE_OAUTH_CLIENT_SECRET",
     "GOOGLE_CLIENT_SECRET_PATH",
@@ -182,6 +193,8 @@ pub struct GoogleOAuth {
 pub struct DirectDetection {
     pub github_token: Option<Zeroizing<String>>,
     pub github_source: Option<String>,
+    pub cloudflare_token: Option<Zeroizing<String>>,
+    pub cloudflare_source: Option<String>,
     pub google_oauth: Option<GoogleOAuth>,
     pub google_adc: Option<String>,
     pub google_gcloud: bool,
@@ -193,6 +206,8 @@ impl std::fmt::Debug for DirectDetection {
         f.debug_struct("DirectDetection")
             .field("github_ready", &self.github_ready())
             .field("github_source", &self.github_source)
+            .field("cloudflare_ready", &self.cloudflare_ready())
+            .field("cloudflare_source", &self.cloudflare_source)
             .field("google_ready", &self.google_ready())
             .field(
                 "google_oauth_source",
@@ -208,6 +223,17 @@ impl std::fmt::Debug for DirectDetection {
 impl DirectDetection {
     pub fn github_ready(&self) -> bool {
         self.github_token.is_some()
+    }
+
+    pub fn cloudflare_ready(&self) -> bool {
+        self.cloudflare_token.is_some()
+    }
+
+    /// Vault token overrides the environment detection (the service calls this
+    /// after `detect`). The token itself is never serialized.
+    pub fn set_cloudflare_token(&mut self, token: Zeroizing<String>, source: &str) {
+        self.cloudflare_token = Some(token);
+        self.cloudflare_source = Some(source.to_owned());
     }
 
     pub fn google_ready(&self) -> bool {
@@ -251,6 +277,9 @@ impl DirectDetection {
             google_adc: self.google_adc.clone(),
             google_gcloud: self.google_gcloud,
             google_hint,
+            cloudflare_ready: self.cloudflare_ready(),
+            cloudflare_source: self.cloudflare_source.clone(),
+            cloudflare_hint,
         }
     }
 
@@ -265,6 +294,10 @@ impl DirectDetection {
                     if bearer_env == GITHUB_TOKEN_ENV {
                         if let Some(token) = &self.github_token {
                             env.insert(GITHUB_TOKEN_ENV.into(), token.as_str().to_owned());
+                        }
+                    } else if bearer_env == CLOUDFLARE_TOKEN_ENV {
+                        if let Some(token) = &self.cloudflare_token {
+                            env.insert(CLOUDFLARE_TOKEN_ENV.into(), token.as_str().to_owned());
                         }
                     }
                 }
@@ -319,6 +352,7 @@ fn existing_file(value: Option<&String>) -> Option<PathBuf> {
 
 pub fn detect(input: &DetectInput) -> DirectDetection {
     let (github_token, github_source) = detect_github(input);
+    let (cloudflare_token, cloudflare_source) = detect_cloudflare(input);
     let google_oauth = detect_google_oauth(input);
     let google_adc = detect_google_adc(input);
     let google_gcloud = input.gcloud_bin.as_deref().is_some_and(Path::is_file);
@@ -326,11 +360,32 @@ pub fn detect(input: &DetectInput) -> DirectDetection {
     DirectDetection {
         github_token,
         github_source,
+        cloudflare_token,
+        cloudflare_source,
         google_oauth,
         google_adc,
         google_gcloud,
         uvx_available,
     }
+}
+
+/// A Cloudflare API token is a single-line bearer credential. Values are
+/// trimmed by callers before validation; spaces/controls are rejected.
+pub fn valid_cloudflare_token(token: &str) -> bool {
+    token.len() >= CLOUDFLARE_TOKEN_MIN_LEN
+        && token.len() <= CLOUDFLARE_TOKEN_MAX_LEN
+        && !token.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn detect_cloudflare(input: &DetectInput) -> (Option<Zeroizing<String>>, Option<String>) {
+    for key in CLOUDFLARE_ENV_KEYS {
+        if let Some(token) = non_empty(input.env.get(key)) {
+            if valid_cloudflare_token(&token) {
+                return (Some(Zeroizing::new(token)), Some(key.to_owned()));
+            }
+        }
+    }
+    (None, None)
 }
 
 fn detect_github(input: &DetectInput) -> (Option<Zeroizing<String>>, Option<String>) {
@@ -432,6 +487,17 @@ pub fn direct_servers(
             name: GITHUB_SERVER_NAME.into(),
             url: GITHUB_MCP_URL.into(),
             bearer_env: GITHUB_TOKEN_ENV.into(),
+        });
+    }
+    if detection.cloudflare_ready()
+        && catalog.iter().any(|app| {
+            app.direct == DirectSupport::Cloudflare && pref(app.id) != BackendPreference::Composio
+        })
+    {
+        servers.push(DirectServer::Http {
+            name: CLOUDFLARE_SERVER_NAME.into(),
+            url: CLOUDFLARE_MCP_URL.into(),
+            bearer_env: CLOUDFLARE_TOKEN_ENV.into(),
         });
     }
     if detection.google_ready() {

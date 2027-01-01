@@ -4,6 +4,7 @@
 //! credentials, and drives Composio REST v3.1 through an injectable transport.
 use super::catalog::{self, AppDef, DirectSupport, RemoteApp, CATALOG, CATEGORIES};
 use super::catalog_cache::{self, CatalogCache};
+use super::cloudflare;
 use super::composio::{valid_account_id, ComposioClient};
 use super::direct::{self, DetectInput, DirectDetection};
 use super::http::{HttpTransport, UreqTransport};
@@ -11,7 +12,8 @@ use super::trigger_cache::TriggerCache;
 use super::types::{
     AccountView, ActionSearch, ActionSummary, AppView, Backend, BackendPreference, CatalogAppView,
     ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot, TriggerTypesResult,
-    COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_VAULT_TAG, USER_ID,
+    CLOUDFLARE_API_TOKEN_ENTRY, CLOUDFLARE_VAULT_TAG, COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV,
+    COMPOSIO_VAULT_TAG, USER_ID,
 };
 use crate::app_events::{TriggerEvent, TriggerUpsertRequest, TriggerUpsertResult};
 use crate::vault::{EntryInput, EntryKind, Scope, VaultService};
@@ -46,6 +48,7 @@ pub fn global() -> Option<Arc<ConnectorsService>> {
 struct Config {
     version: u32,
     composio_entry_id: Option<String>,
+    cloudflare_token_entry_id: Option<String>,
     preferences: BTreeMap<String, BackendPreference>,
     /// Preferred active connected account id per app id (non-secret).
     active_accounts: BTreeMap<String, String>,
@@ -211,13 +214,13 @@ impl ConnectorsService {
         let status = vault.status();
         if !status.initialized {
             return Err(
-                "The Vault is not ready yet. Restart Native Code to create it before saving the Composio API key."
+                "The Vault is not ready yet. Restart Native Code to create it before saving connector credentials."
                     .into(),
             );
         }
         if status.locked {
             return Err(if status.migration_required {
-                "The legacy passphrase Vault needs its one-time migration in Settings → Vault before using the Composio API key.".into()
+                "The legacy passphrase Vault needs its one-time migration in Settings → Vault before using connector credentials.".into()
             } else {
                 status.locked_message().into()
             });
@@ -233,6 +236,10 @@ impl ConnectorsService {
         self.config().composio_entry_id.is_some()
     }
 
+    pub fn cloudflare_token_saved(&self) -> bool {
+        self.config().cloudflare_token_entry_id.is_some()
+    }
+
     /// Saves (or replaces) the Composio API key in the Vault. The key is
     /// never written to the connectors config file or returned in errors.
     pub fn save_composio_key(&self, key: &str) -> Result<(), String> {
@@ -243,38 +250,17 @@ impl ConnectorsService {
         if key.len() > 4096 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err("The Composio API key must be a single line without spaces.".into());
         }
-        let vault = self.vault()?;
         let previous_id = self.config().composio_entry_id;
-        let entries = vault
-            .list(None, None, None)
-            .map_err(|error| format!("Vault: {error}"))?;
-        let existing = previous_id
-            .as_ref()
-            .and_then(|id| entries.iter().find(|entry| &entry.id == id))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|entry| entry.name == COMPOSIO_API_KEY_ENTRY)
-            });
-        let input = EntryInput {
-            name: COMPOSIO_API_KEY_ENTRY.into(),
-            kind: EntryKind::ApiKey,
-            value: Some(key.to_owned()),
-            notes: "Native Code connectors: Composio API key".into(),
-            tags: vec![COMPOSIO_VAULT_TAG.into(), "composio".into()],
-            scope: Scope::Global,
-        };
-        let view = match existing {
-            Some(entry) => vault
-                .update_entry(&entry.id, input)
-                .map_err(|error| format!("Vault: {error}"))?,
-            None => vault
-                .add_entry(input)
-                .map_err(|error| format!("Vault: {error}"))?,
-        };
+        let id = self.upsert_secret(
+            previous_id.as_deref(),
+            COMPOSIO_API_KEY_ENTRY,
+            key,
+            "Native Code connectors: Composio API key",
+            vec![COMPOSIO_VAULT_TAG.into(), "composio".into()],
+        )?;
         self.update_config(|config| {
             config.version = 1;
-            config.composio_entry_id = Some(view.id.clone());
+            config.composio_entry_id = Some(id.clone());
             Ok(())
         })
     }
@@ -283,25 +269,8 @@ impl ConnectorsService {
     /// reference. Per-app backend preferences are kept; apps fall back to
     /// direct MCP where available. Never touches the network.
     pub fn forget_composio_key(&self) -> Result<(), String> {
-        let vault = self.vault()?;
-        let config = self.config();
-        let entries = vault
-            .list(None, None, None)
-            .map_err(|error| format!("Vault: {error}"))?;
-        let entry = config
-            .composio_entry_id
-            .as_ref()
-            .and_then(|id| entries.iter().find(|entry| &entry.id == id))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|entry| entry.name == COMPOSIO_API_KEY_ENTRY)
-            });
-        if let Some(entry) = entry {
-            vault
-                .delete_entry(&entry.id)
-                .map_err(|error| format!("Vault: {error}"))?;
-        }
+        let previous_id = self.config().composio_entry_id;
+        self.delete_secret(previous_id.as_deref(), COMPOSIO_API_KEY_ENTRY)?;
         self.update_config(|config| {
             config.version = 1;
             config.composio_entry_id = None;
@@ -312,34 +281,13 @@ impl ConnectorsService {
     /// Reads the Composio API key from the Vault for an outbound request.
     /// Callers must never log or return the returned buffer.
     pub fn composio_key(&self) -> Result<Zeroizing<String>, String> {
-        let vault = self.vault()?;
-        let config = self.config();
-        let entries = vault
-            .list(None, None, None)
-            .map_err(|error| format!("Vault: {error}"))?;
-        let entry = config
-            .composio_entry_id
-            .as_ref()
-            .and_then(|id| entries.iter().find(|entry| &entry.id == id))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|entry| entry.name == COMPOSIO_API_KEY_ENTRY)
-            })
-            .ok_or_else(|| {
-                "No Composio API key is saved. Add it in Settings → Connectors.".to_owned()
-            })?;
-        let value = vault
-            .reveal(&entry.id)
-            .map_err(|error| format!("Vault: {error}"))?;
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(
-                "The saved Composio API key is empty. Save it again in Settings → Connectors."
-                    .into(),
-            );
-        }
-        Ok(Zeroizing::new(trimmed.to_owned()))
+        let previous_id = self.config().composio_entry_id;
+        self.read_secret(
+            previous_id.as_deref(),
+            COMPOSIO_API_KEY_ENTRY,
+            "No Composio API key is saved. Add it in Settings → Connectors.",
+            "The saved Composio API key is empty. Save it again in Settings → Connectors.",
+        )
     }
 
     pub fn composio_test(&self) -> Result<String, String> {
@@ -347,8 +295,87 @@ impl ConnectorsService {
         self.client(key).test_key()
     }
 
+    /// Saves (or replaces) the Cloudflare API token in the Vault. The token
+    /// is never written to connectors.json, logged or returned in errors.
+    pub fn save_cloudflare_token(&self, token: &str) -> Result<(), String> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err("Paste a Cloudflare API token first.".into());
+        }
+        if !direct::valid_cloudflare_token(token) {
+            return Err(format!(
+                "The Cloudflare API token must be a single line of {} to {} characters without spaces.",
+                direct::CLOUDFLARE_TOKEN_MIN_LEN,
+                direct::CLOUDFLARE_TOKEN_MAX_LEN
+            ));
+        }
+        let previous_id = self.config().cloudflare_token_entry_id;
+        let id = self.upsert_secret(
+            previous_id.as_deref(),
+            CLOUDFLARE_API_TOKEN_ENTRY,
+            token,
+            "Native Code connectors: Cloudflare API token",
+            vec![COMPOSIO_VAULT_TAG.into(), CLOUDFLARE_VAULT_TAG.into()],
+        )?;
+        self.update_config(|config| {
+            config.version = 1;
+            config.cloudflare_token_entry_id = Some(id.clone());
+            Ok(())
+        })
+    }
+
+    /// Removes the saved Cloudflare API token from the Vault and clears the
+    /// local reference. Never touches the network.
+    pub fn forget_cloudflare_token(&self) -> Result<(), String> {
+        let previous_id = self.config().cloudflare_token_entry_id;
+        self.delete_secret(previous_id.as_deref(), CLOUDFLARE_API_TOKEN_ENTRY)?;
+        self.update_config(|config| {
+            config.version = 1;
+            config.cloudflare_token_entry_id = None;
+            Ok(())
+        })
+    }
+
+    /// Reads the Cloudflare API token from the Vault. Callers must never log
+    /// or return the returned buffer.
+    pub fn cloudflare_token(&self) -> Result<Zeroizing<String>, String> {
+        let previous_id = self.config().cloudflare_token_entry_id;
+        self.read_secret(
+            previous_id.as_deref(),
+            CLOUDFLARE_API_TOKEN_ENTRY,
+            "No Cloudflare API token is saved. Add it in Marketplace → Apps → Cloudflare.",
+            "The saved Cloudflare API token is empty. Save it again in Marketplace → Apps → Cloudflare.",
+        )
+    }
+
+    /// Probes the official Cloudflare MCP server (`initialize` + `tools/list`)
+    /// with the detected token (Vault over environment). Never returns the
+    /// token in errors.
+    pub fn cloudflare_test(&self) -> Result<String, String> {
+        let detection = self.direct_detection();
+        let Some(token) = detection.cloudflare_token.as_ref() else {
+            return Err(
+                "No Cloudflare API token detected. Add one in Marketplace → Apps → Cloudflare, or set CLOUDFLARE_API_TOKEN / CF_API_TOKEN."
+                    .into(),
+            );
+        };
+        let result = cloudflare::probe(Some(token.as_str()), self.transport.as_ref())?;
+        Ok(format!(
+            "Cloudflare MCP is ready ({}: {} tools available).",
+            result.server, result.tools
+        ))
+    }
+
     pub fn direct_detection(&self) -> DirectDetection {
-        direct::detect(&self.detect)
+        let mut detection = direct::detect(&self.detect);
+        // The Vault token has priority over CLOUDFLARE_API_TOKEN / CF_API_TOKEN.
+        // A locked or unreadable Vault silently falls back to the environment;
+        // `cloudflare_token_saved` and the Composio/Vault error banners expose
+        // the lock state elsewhere.
+        if let Ok(token) = self.cloudflare_token() {
+            detection.set_cloudflare_token(token, "Vault");
+        }
+        detection
     }
 
     pub fn direct_status(&self) -> DirectStatusView {
@@ -475,6 +502,7 @@ impl ConnectorsService {
             apps,
             direct: direct_view,
             composio_key_saved: key_saved,
+            cloudflare_token_saved: config.cloudflare_token_entry_id.is_some(),
             composio_ready,
             composio_error,
             user_id: USER_ID.into(),
@@ -503,6 +531,8 @@ impl ConnectorsService {
         let detection = DirectDetection {
             github_token: None,
             github_source: None,
+            cloudflare_token: None,
+            cloudflare_source: None,
             google_oauth: None,
             google_adc: None,
             google_gcloud: false,
@@ -514,6 +544,7 @@ impl ConnectorsService {
             apps,
             direct: detection.view(),
             composio_key_saved: false,
+            cloudflare_token_saved: false,
             composio_ready: false,
             composio_error: None,
             user_id: USER_ID.into(),
@@ -571,6 +602,7 @@ impl ConnectorsService {
             app.direct_ready(detection),
             key_saved,
             composio_connected,
+            app.direct == DirectSupport::Cloudflare,
         )
     }
 
@@ -641,6 +673,12 @@ impl ConnectorsService {
             Ok(key) => key,
             Err(error) => {
                 if app.direct_ready(&detection) {
+                    if app.direct == DirectSupport::Cloudflare {
+                        return Err(
+                            "Cloudflare uses direct MCP with an API token (saved in the Vault or the environment). Use Forget token in Marketplace → Apps → Cloudflare, or switch the backend to Composio."
+                                .into(),
+                        );
+                    }
                     return Err(
                         "This app uses direct MCP configured outside Native Code (gh auth or Google Cloud). Change that configuration or switch the backend to Composio."
                             .into(),
@@ -948,6 +986,13 @@ impl ConnectorsService {
                     tools,
                 });
             }
+            if app.direct_supported() && preference == BackendPreference::Direct && !direct_ready {
+                return Err(format!(
+                    "Direct MCP is not ready for {}. {}",
+                    app.name,
+                    direct_detail_for(app.direct, &detection.view())
+                ));
+            }
         }
         let key = self.composio_key()?;
         let toolkit = app.as_ref().map(|app| app.composio_slug.as_str());
@@ -971,10 +1016,12 @@ impl ConnectorsService {
                     match mapped.direct {
                         DirectSupport::GitHub => detection.github_ready(),
                         DirectSupport::GoogleWorkspace => detection.google_ready(),
+                        DirectSupport::Cloudflare => detection.cloudflare_ready(),
                         DirectSupport::None => false,
                     },
                     key_saved,
                     false,
+                    mapped.direct == DirectSupport::Cloudflare,
                 );
                 backend != Some(Backend::Direct)
             })
@@ -1009,6 +1056,13 @@ impl ConnectorsService {
             let (backend, _, _) =
                 self.effective_backend(app, preference, &detection, key_saved, false);
             if backend == Some(Backend::Direct) {
+                if !app.direct_ready(&detection) {
+                    return Err(format!(
+                        "Direct MCP is not ready for {}. {}",
+                        app.name,
+                        direct_detail_for(app.direct, &detection.view())
+                    ));
+                }
                 return Err(format!(
                     "{} is connected via direct MCP. Use its injected MCP tools instead of connectors_execute (call connectors_search with app={} for a hint).",
                     app.name, app.id
@@ -1145,6 +1199,7 @@ impl CatalogEntry {
         match self.direct {
             DirectSupport::GitHub => detection.github_ready(),
             DirectSupport::GoogleWorkspace => detection.google_ready(),
+            DirectSupport::Cloudflare => detection.cloudflare_ready(),
             DirectSupport::None => false,
         }
     }
@@ -1203,6 +1258,7 @@ fn resolve_backend(
     direct_ready: bool,
     key_saved: bool,
     composio_connected: bool,
+    direct_only: bool,
 ) -> (Option<Backend>, bool, bool) {
     if direct_supported && preference != BackendPreference::Composio && direct_ready {
         return (Some(Backend::Direct), false, true);
@@ -1210,10 +1266,13 @@ fn resolve_backend(
     match preference {
         BackendPreference::Composio => (Some(Backend::Composio), false, composio_connected),
         BackendPreference::Direct if direct_supported => {
-            if composio_connected || key_saved {
-                (Some(Backend::Composio), true, composio_connected)
-            } else {
+            if direct_only || !(composio_connected || key_saved) {
+                // Cloudflare never silently switches to Composio under an
+                // explicit Direct preference: it stays Direct and reports the
+                // missing token through the hint.
                 (Some(Backend::Direct), false, false)
+            } else {
+                (Some(Backend::Composio), true, composio_connected)
             }
         }
         BackendPreference::Direct => (Some(Backend::Composio), false, composio_connected),
@@ -1233,6 +1292,7 @@ fn direct_detail_for(direct: DirectSupport, view: &DirectStatusView) -> String {
     match direct {
         DirectSupport::GitHub => view.github_hint.clone(),
         DirectSupport::GoogleWorkspace => view.google_hint.clone(),
+        DirectSupport::Cloudflare => view.cloudflare_hint.clone(),
         DirectSupport::None => String::new(),
     }
 }
@@ -1410,6 +1470,21 @@ fn direct_action_hint(direct: DirectSupport) -> (Vec<String>, String) {
             .collect(),
             "Google Workspace is connected via direct MCP (workspace-mcp is injected as `google_workspace` in providers that support per-turn MCP). Use those MCP tools directly instead of connectors_execute.".into(),
         ),
+        DirectSupport::Cloudflare => (
+            [
+                "dns_records_list",
+                "zones_list",
+                "workers_list",
+                "kv_namespaces_list",
+                "r2_buckets_list",
+                "d1_databases_list",
+                "pages_projects_list",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            "Cloudflare is connected via direct MCP (the official remote Cloudflare MCP server is injected as `cloudflare` in providers that support per-turn MCP). Use those MCP tools directly instead of connectors_execute.".into(),
+        ),
         DirectSupport::None => (Vec::new(), String::new()),
     }
 }
@@ -1557,6 +1632,7 @@ mod tests {
         Ok(HttpResponse {
             status: 200,
             body: body.to_string(),
+            headers: Vec::new(),
         })
     }
 
