@@ -34,6 +34,7 @@ mod web;
 mod webhooks;
 mod worktrees;
 
+pub(crate) use account::AccountState;
 pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
 pub(crate) use backup::BackupState;

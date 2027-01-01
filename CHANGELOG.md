@@ -9,6 +9,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **Private, editable account profile.** Account surfaces mask the email by
+  default (`a•••@g•••.com`; first letter of local part and domain + TLD,
+  `•••` for invalid addresses) across the sidebar/rail, Settings → Account and
+  the signed-in onboarding card. Settings → Account adds a **Show email**
+  switch (eye icon, persisted in `<data dir>/profile.json`, off by default) and
+  the sidebar account row adds a reveal/hide eye button; accessible labels and
+  tooltips never carry the full address while it is hidden. Signed-in Settings
+  → Account is now a premium hero card (large ringed avatar, resolved name,
+  masked email, session badge) with **Edit profile**: display name (trimmed,
+  1–60 characters, empty = IdP name) and photo (**Change photo** through the
+  native dialog, PNG/JPG/JPEG/WebP ≤ 10 MB, validated as a real image;
+  **Remove photo** back to the IdP picture or initials), Save/Cancel and inline
+  feedback. Overrides live in `<data dir>/profile.json` and
+  `<data dir>/avatars/` (unique filename per change for cache-busting), apply
+  immediately to sidebar/rail, Settings and onboarding, and never mutate the
+  IdP `CloudProfile` or request new scopes. See `docs/ACCOUNTS.md`.
 - **Optional Native Code account (local-first).** First-run onboarding now
   starts with an Account step offering **Sign in** (OIDC Authorization Code +
   PKCE S256 against the self-hosted Zitadel at `auth.nativecode.zeryn.pro`,
