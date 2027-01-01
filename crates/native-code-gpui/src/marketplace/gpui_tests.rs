@@ -101,6 +101,12 @@ fn marketplace_shows_apps_and_reveals_connection_settings_from_its_header(cx: &m
         "marketplace-connectors-forget",
         "marketplace-connectors-direct-github",
         "marketplace-connectors-direct-google",
+        "marketplace-connectors-cloudflare",
+        "marketplace-connectors-cloudflare-status",
+        "marketplace-connectors-cloudflare-save",
+        "marketplace-connectors-cloudflare-test",
+        "marketplace-connectors-cloudflare-forget",
+        "marketplace-connectors-cloudflare-link",
         "marketplace-connectors-redetect",
     ] {
         assert!(
@@ -323,6 +329,144 @@ fn marketplace_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
         visual
             .debug_bounds("marketplace-connectors-connect-slack")
             .is_none()
+    );
+}
+
+#[gpui::test]
+fn marketplace_cloudflare_card_detail_and_token_states(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let mut snapshot = ConnectorsService::default_snapshot();
+    for app in &mut snapshot.apps {
+        if app.id == "cloudflare" {
+            app.direct_ready = true;
+            app.direct_detail =
+                "Direct MCP via the official remote Cloudflare MCP server (Vault).".into();
+            app.effective_backend = Some(Backend::Direct);
+            app.connected = true;
+            app.preference = BackendPreference::Auto;
+        }
+    }
+    snapshot.cloudflare_token_saved = true;
+    snapshot.direct.cloudflare_ready = true;
+    snapshot.direct.cloudflare_source = Some("Vault".into());
+    snapshot.direct.cloudflare_hint =
+        "Direct MCP via the official remote Cloudflare MCP server (Vault).".into();
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.connectors.snapshot = Some(std::sync::Arc::new(snapshot));
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    visual.run_until_parked();
+    // Cloudflare is in the Developer section; "See all" reveals it (6 apps).
+    click_selector(visual, "marketplace-connectors-see-all-developer");
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-cloudflare")
+            .is_some()
+    );
+    // Connected via direct MCP shows the status pill, not a Connect button.
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-connect-cloudflare")
+            .is_none()
+    );
+    click_selector(visual, "marketplace-connectors-status-cloudflare");
+    for selector in [
+        "marketplace-connectors-backend-cloudflare-auto",
+        "marketplace-connectors-backend-cloudflare-direct",
+        "marketplace-connectors-backend-cloudflare-composio",
+    ] {
+        assert!(has_selector(visual, selector), "missing {selector}");
+    }
+    assert!(!has_selector(
+        visual,
+        "marketplace-connectors-connect-another-cloudflare"
+    ));
+    // Close the popover before leaving the card for its detail page.
+    click_selector(visual, "marketplace-connectors-status-cloudflare");
+    // Detail page exposes the masked token block and test action.
+    click_selector(visual, "marketplace-connectors-details-cloudflare");
+    for selector in [
+        "marketplace-detail",
+        "marketplace-detail-title",
+        "marketplace-detail-primary",
+        "marketplace-connectors-cloudflare",
+        "marketplace-connectors-cloudflare-status",
+        "marketplace-connectors-cloudflare-save",
+        "marketplace-connectors-cloudflare-test",
+        "marketplace-connectors-cloudflare-forget",
+        "marketplace-connectors-cloudflare-link",
+    ] {
+        assert!(has_selector(visual, selector), "missing {selector}");
+    }
+    // A successful probe shows its message inline; a missing token hides it.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.cloudflare_validated =
+                Some("Cloudflare MCP is ready (cloudflare-mcp: 12 tools available).".into());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(has_selector(
+        visual,
+        "marketplace-connectors-cloudflare-validated"
+    ));
+    // Not connected / saved-only states render the actionable hint and disable
+    // Forget when nothing is stored.
+    let mut missing = ConnectorsService::default_snapshot();
+    for app in &mut missing.apps {
+        if app.id == "cloudflare" {
+            app.direct_ready = false;
+            app.direct_detail = "Not detected. Add a Cloudflare API token in Marketplace → Apps → Cloudflare, or set CLOUDFLARE_API_TOKEN / CF_API_TOKEN. Without it, Native Code falls back to Composio."
+                .into();
+            app.effective_backend = Some(Backend::Composio);
+            app.fallback = true;
+            app.connected = false;
+        }
+    }
+    missing.direct.cloudflare_hint =
+        "Not detected. Add a Cloudflare API token in Marketplace → Apps → Cloudflare, or set CLOUDFLARE_API_TOKEN / CF_API_TOKEN. Without it, Native Code falls back to Composio."
+            .into();
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.detail = Some(MarketplaceDetail::App("cloudflare".into()));
+            view.connectors.cloudflare_validated = None;
+            view.connectors.snapshot = Some(std::sync::Arc::new(missing));
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(has_selector(visual, "marketplace-connectors-cloudflare"));
+    assert!(has_selector(
+        visual,
+        "marketplace-connectors-cloudflare-save"
+    ));
+    assert!(!has_selector(
+        visual,
+        "marketplace-connectors-cloudflare-validated"
+    ));
+    // Back to the catalog: a cloudflare search matches the curated app.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.detail = None;
+            view.connectors.query = "cloudflare".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-cloudflare")
+            .is_some()
     );
 }
 

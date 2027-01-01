@@ -9,6 +9,7 @@
 mod config;
 mod oidc;
 mod pkce;
+mod profile;
 pub mod relay;
 mod service;
 mod session;
@@ -21,6 +22,10 @@ pub use config::{
     CloudConfig, DEFAULT_API_BASE, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, DEFAULT_SIGN_IN_TIMEOUT,
     DEFAULT_UI_LOCALES, ENV_API_BASE, ENV_CLIENT_ID, ENV_ISSUER, ENV_REDIRECT_PORT, ENV_UI_LOCALES,
     REDIRECT_HOST, REDIRECT_PATH, REDIRECT_PORT, SCOPES,
+};
+pub use profile::{
+    mask_email, normalize_display_name, validate_avatar, LocalProfile, LocalProfileStore,
+    AVATAR_EXTENSIONS, MASKED_EMAIL_FALLBACK, MAX_AVATAR_BYTES, MAX_DISPLAY_NAME_CHARS,
 };
 pub use relay::{EnrolledRelayMachine, RegisterRelayMachine, RelayMachine};
 pub use service::{global, init_global, BrowserOpener, CloudAccounts, SESSION_EXPIRED};

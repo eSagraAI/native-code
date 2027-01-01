@@ -46,9 +46,9 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
     gmail, google_workspace, googlecalendar, googledrive, jira, microsoft_365,
     microsoft_teams, paypal, slack, supabase, todoist, trello y zoom.
   - [`simple-icons`](https://github.com/simple-icons/simple-icons) 16.41.0
-    (CC0-1.0): azuredevops, box, calendly, clickup, github, googledocs,
-    googlesheets, hubspot, intercom, linear, notion, quickbooks, salesforce,
-    sentry, stripe, vercel y zendesk.
+    (CC0-1.0): azuredevops, box, calendly, clickup, cloudflare, github,
+    googledocs, googlesheets, hubspot, intercom, linear, notion, quickbooks,
+    salesforce, sentry, stripe, vercel y zendesk.
   - [`pheralb/svgl`](https://github.com/pheralb/svgl) (MIT, Copyright (c) 2022
     Pablo Hdez): outlook; la licencia está en
     [`docs/licenses/LICENSE-SVGL-MIT`](licenses/LICENSE-SVGL-MIT).

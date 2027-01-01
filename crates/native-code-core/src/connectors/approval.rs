@@ -243,6 +243,7 @@ mod tests {
         Ok(HttpResponse {
             status: 200,
             body: body.to_string(),
+            headers: Vec::new(),
         })
     }
 

@@ -15,6 +15,8 @@
 
 [Español](README.md) · [English](README.en.md) · [Português (Brasil)](README.pt-BR.md) · **简体中文**
 
+**网站：** [nativecode.zeryn.pro](https://nativecode.zeryn.pro) · **相关项目：** [MemoriuM](https://memorium.zeryn.pro)（命令行代理记忆） · [AgentVault](https://agentvault.zeryn.pro)（代理密钥库）
+
 # Native Code
 
 **一个以 Bots 为核心的完全原生 ADE。** 具有身份、历史和记忆的常驻智能体

@@ -20,6 +20,7 @@ pub(crate) fn asset(app_id: &str) -> Option<(&'static str, Paint)> {
         "github" => ("connectors/github.svg", Paint::Ink),
         "notion" => ("connectors/notion.svg", Paint::Ink),
         "vercel" => ("connectors/vercel.svg", Paint::Ink),
+        "cloudflare" => ("connectors/cloudflare.svg", Paint::Ink),
         "linear" => ("connectors/linear.svg", Paint::Ink),
         "sentry" => ("connectors/sentry.svg", Paint::Ink),
         "zendesk" => ("connectors/zendesk.svg", Paint::Ink),
