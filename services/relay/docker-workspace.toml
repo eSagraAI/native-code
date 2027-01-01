@@ -1,0 +1,6 @@
+# Minimal workspace root copied to crates/native-code-gpui/Cargo.toml inside the
+# relay Docker build so that the protocol crate's `workspace =
+# "../native-code-gpui"` resolves without the desktop crates.
+[workspace]
+resolver = "2"
+members = ["../native-code-cloud-protocol"]
