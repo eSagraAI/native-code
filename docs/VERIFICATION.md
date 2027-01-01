@@ -14,7 +14,35 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-31**.
+Última actualización: **2027-01-01**.
+
+## Cuentas propias y relay E2E (2027-01-01)
+
+Rama `nc/native-5826864666392607-1798815256262` sobre `dev` (`7282d0a`).
+Se añaden el crate compartido `native-code-cloud-protocol` (handshake X25519 +
+HKDF-SHA256, `welcome`, frames `req`/`res` AES-256-GCM con AAD por dirección e
+id, límites y pruebas), el servicio `services/relay` (workspace Cargo propio;
+API `/v1/health`, `/v1/me`, `/v1/machines`, sockets `/v1/relay/machine` y
+`/v1/relay/client`, verificación JWT OIDC/JWKS con recarga por `kid`, store en
+memoria y Postgres con migración automática, Dockerfile y README), y los
+documentos [`CLOUD.md`](CLOUD.md) y
+[`ADR 0009`](adr/0009-cuentas-propias-y-relay.md). No se tocan la app/UI,
+`crates/native-code-core/src/remote.rs` ni `crates/native-code-host`.
+
+| Check | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` (Windows) | **OK** (3m03s); solo el aviso preexistente `HistoryRevision::matches` y el aviso `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-cloud-protocol --all-targets -- -D warnings` | **OK**. |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-cloud-protocol` | **25 passed + 1 doctest**, 0 failed. |
+| `services/relay`: `cargo fmt --check` · `cargo clippy --locked --all-targets -- -D warnings` | **OK** · **OK**. |
+| `services/relay`: `cargo test --locked` | **OK**: 11 unit (config y JWT/JWKS), 8 API (store en memoria + auth), 1 Postgres (se omite sin `DATABASE_URL`), 5 WebSocket (puente real con el protocolo E2E, sustitución de cliente, caída de host, borrado y auth); 0 failed. |
+| Postgres real (`docker run postgres:17-alpine` + `DATABASE_URL=… cargo test --locked --test postgres`) | **1 passed**: doble migración idempotente, CRUD, hash único, `touch_machine` y aislamiento de dueño. |
+| `docker build -f services/relay/Dockerfile -t nativecode-relay:verify .` (contexto raíz) | **OK** (136 MB, runtime `debian:bookworm-slim`, UID 10001). |
+| Contenedor de la imagen contra Postgres | **OK**: `/v1/health` → `200 {"ok":true,"service":"nativecode-relay","version":"0.1.0"}`; `/v1/me` sin token → `401`; `/v1/relay/machine` sin token → `401`; la migración creó `machines` con índice `machines_owner_sub_idx` y `machines_token_hash_key`. |
+| `node scripts/check-repo.mjs` · `npm run check:fast` | **OK — 6 comprobaciones** · **OK — 29 passed, 3 skipped** (scripts macOS). |
+| Plataformas | Windows: app workspace + protocolo. Linux (contenedor Debian bookworm): compilación release y ejecución del relay dentro de la imagen. No ejecutado en macOS; sin UI nueva. |
+| App real y despliegue | No se levantó la app del usuario ni se desplegó en el VPS; pendiente DevOps y fase 3 (transporte host↔escritorio por el relay). |
 
 ## Botijo avatars (2026-12-31)
 

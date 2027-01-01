@@ -25,6 +25,15 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   `NATIVE_CODE_AUTH_REDIRECT_PORT`. Nothing about chats or usage is sent;
   relay calls beyond optional `/v1/me` validation belong to the relay thread.
   See `docs/ACCOUNTS.md` and `docs/PRIVACY.md`.
+- **Self-hosted cloud API and E2E relay (`nativecode-relay`).** New shared
+  `native-code-cloud-protocol` crate (X25519 + HKDF + AES-256-GCM tunnel with a
+  pinned host key, `welcome` proof, encrypted request/response frames and
+  tested limits) and standalone `services/relay` Rust service (Zitadel JWT
+  verification through OIDC/JWKS with refetch on unknown `kid`, Postgres
+  machine registry storing only token hashes, `/v1/health`, `/v1/me`,
+  `/v1/machines` and `/v1/relay/*` WebSocket pairing with bounded queues and
+  fixed connection caps), with Dockerfile, `docs/CLOUD.md` and ADR 0009. The
+  relay never parses frames; desktop/host transport wiring is phase 3.
 - **Human approval for connector writes.** `connectors_execute` actions that
   create, modify, send or delete data now pause on a native in-app approval card
   (Allow once / Deny) inside the calling session turn; only an explicit Allow

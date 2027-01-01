@@ -123,7 +123,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"
-members = [".", "../native-code-core", "../native-code-host"]
+members = [".", "../native-code-cloud-protocol", "../native-code-core", "../native-code-host"]
 
 [workspace.package]
 version = "0.9.5"

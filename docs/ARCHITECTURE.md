@@ -52,6 +52,8 @@
 | `crates/native-code-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
 | `crates/native-code-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
 | `crates/native-code-host/` | Host de máquinas remotas (macOS y Linux): sesiones, agentes y Bots que corren allí. Reutiliza `native-code-core`. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y el [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md). |
+| `crates/native-code-cloud-protocol/` | Protocolo E2E del relay (X25519, HKDF-SHA256 y AES-256-GCM): handshake con clave fijada, frames de petición/respuesta cifrados, límites y API para host y escritorio. Ver [`CLOUD.md`](CLOUD.md) y el [ADR 0009](adr/0009-cuentas-propias-y-relay.md). |
+| `services/relay/` | Servicio `nativecode-relay` (API de cuentas y máquinas + relay WebSocket opaco), con workspace Cargo y `Cargo.lock` propios; la app no lo compila. Ver [`CLOUD.md`](CLOUD.md) y [`services/relay/README.md`](../services/relay/README.md). |
 | `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `native-code-core`. |
 | `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
@@ -65,9 +67,11 @@
 ## Workspace Cargo y build
 
 - El workspace Cargo vive en `crates/native-code-gpui/Cargo.toml`:
-  - `members = [".", "../native-code-core"]`
+  - `members = [".", "../native-code-cloud-protocol", "../native-code-core", "../native-code-host"]`
   - `crates/mobile-link` entra como dependencia de path de `native-code-core`.
   - El lockfile es `crates/native-code-gpui/Cargo.lock` (usar siempre `--locked`).
+  - `services/relay` es un workspace Cargo aparte (su propio `Cargo.lock`), no
+    un miembro de la app; depende por ruta de `crates/native-code-cloud-protocol`.
 - `[patch.crates-io]` redirige `gpui-pre*` a `vendor/gpui-pre*`.
 - Perfiles:
   - `native-dev`: hereda de `dev`, `debug = 0`, `incremental = false`,
@@ -87,6 +91,28 @@
     `zed-scap` (captura de pantalla) en el lockfile.
 - `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
   compilar su implementación.
+
+## Cuentas y relay en la nube
+
+- **Identidad** con Zitadel en `https://auth.nativecode.zeryn.pro` (cliente
+  público de escritorio con PKCE; tokens en el Vault local) y **relay** Rust en
+  `https://relay.nativecode.zeryn.pro` detrás de Traefik, decidido en el
+  [ADR 0009](adr/0009-cuentas-propias-y-relay.md) y detallado en
+  [`CLOUD.md`](CLOUD.md).
+- **Servicio**: `services/relay` (`nativecode-relay`), binario axum/tokio con
+  Postgres, descubrimiento OIDC/JWKS con caché, API `/v1/health`, `/v1/me`,
+  `/v1/machines` y sockets `/v1/relay/machine` y `/v1/relay/client`. El relay
+  reenvía frames sin interpretarlos.
+- **Túnel E2E**: `crates/native-code-cloud-protocol` con X25519 estático del
+  host fijado por el escritorio, efímero del escritorio, HKDF-SHA256 y
+  AES-256-GCM por frame con AAD de dirección e id. El relay no ve el contenido.
+- **Límites y operación**: 20 MiB por mensaje WebSocket, 64 conexiones por
+  cuenta, cola saliente acotada, ping de 25 s, migración automática y Dockerfile
+  multi-stage no root. Ver [`CLOUD.md`](CLOUD.md) y
+  [`services/relay/README.md`](../services/relay/README.md).
+- **Pendiente de la fase 3**: conectar el host y el escritorio a los sockets del
+  relay; la identidad/onboarding en la app va en otro hilo. El acceso remoto
+  activo sigue siendo el túnel SSH de [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 
 ## Instalador y auto-update propio (F5)
 
