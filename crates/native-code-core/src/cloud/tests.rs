@@ -1,9 +1,9 @@
 //! Deterministic cloud-account tests against an in-process mock OIDC server on
 //! ephemeral loopback ports. No test reaches the internet or launches a browser.
 use super::config::{
-    CloudConfig, DEFAULT_API_BASE, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, DEFAULT_UI_LOCALES,
-    ENV_API_BASE, ENV_CLIENT_ID, ENV_ISSUER, ENV_REDIRECT_PORT, ENV_UI_LOCALES, REDIRECT_PORT,
-    SCOPES,
+    CloudConfig, DEFAULT_API_BASE, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, DEFAULT_REVOKE_TIMEOUT,
+    DEFAULT_UI_LOCALES, ENV_API_BASE, ENV_CLIENT_ID, ENV_ISSUER, ENV_REDIRECT_PORT, ENV_UI_LOCALES,
+    REDIRECT_PORT, SCOPES,
 };
 use super::oidc::{self, FlowError, GrantError};
 use super::pkce;
@@ -146,6 +146,12 @@ enum RefreshBehavior {
     ServerError,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevokeBehavior {
+    Success,
+    ServerError,
+}
+
 #[derive(Clone, Debug)]
 struct Recorded {
     #[allow(dead_code)]
@@ -164,6 +170,8 @@ struct FlowState {
     userinfo: Mutex<Option<Value>>,
     me: Mutex<Option<Value>>,
     refresh_outcome: Mutex<Option<RefreshBehavior>>,
+    revoke_outcome: Mutex<Option<RevokeBehavior>>,
+    revoke_delay: Mutex<Option<Duration>>,
     pkce_valid: Mutex<Option<bool>>,
     token_delay: Mutex<Option<Duration>>,
 }
@@ -198,6 +206,7 @@ impl MockIdp {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let flow = Arc::new(FlowState::default());
         *flow.refresh_outcome.lock().unwrap() = Some(RefreshBehavior::Success);
+        *flow.revoke_outcome.lock().unwrap() = Some(RevokeBehavior::Success);
         let state = Arc::new(MockState {
             base: base.clone(),
             client_id: client_id.to_owned(),
@@ -261,6 +270,7 @@ impl MockIdp {
             scopes: SCOPES.into(),
             ui_locales: DEFAULT_UI_LOCALES.into(),
             sign_in_timeout: Duration::from_secs(5),
+            revoke_timeout: DEFAULT_REVOKE_TIMEOUT,
         }
     }
 
@@ -279,8 +289,23 @@ impl MockIdp {
             .collect()
     }
 
+    fn revoke_requests(&self) -> Vec<Recorded> {
+        self.requests()
+            .into_iter()
+            .filter(|request| request.path == "/oauth/v2/revoke")
+            .collect()
+    }
+
     fn set_refresh_outcome(&self, outcome: RefreshBehavior) {
         *self.flow.refresh_outcome.lock().unwrap() = Some(outcome);
+    }
+
+    fn set_revoke_outcome(&self, outcome: RevokeBehavior) {
+        *self.flow.revoke_outcome.lock().unwrap() = Some(outcome);
+    }
+
+    fn set_revoke_delay(&self, delay: Duration) {
+        *self.flow.revoke_delay.lock().unwrap() = Some(delay);
     }
 
     fn set_id_token(&self, shape: IdTokenShape) {
@@ -452,6 +477,25 @@ fn handle_request(
                     400,
                     "Bad Request",
                     json!({"error": "unsupported_grant_type"}).to_string(),
+                ),
+            }
+        }
+        ("POST", "/oauth/v2/revoke") => {
+            if let Some(delay) = *state.flow.revoke_delay.lock().unwrap() {
+                std::thread::sleep(delay);
+            }
+            match state
+                .flow
+                .revoke_outcome
+                .lock()
+                .unwrap()
+                .unwrap_or(RevokeBehavior::Success)
+            {
+                RevokeBehavior::Success => (200, "OK", json!({}).to_string()),
+                RevokeBehavior::ServerError => (
+                    500,
+                    "Internal Server Error",
+                    json!({"error": "server_error"}).to_string(),
                 ),
             }
         }
@@ -1450,9 +1494,17 @@ fn signing_out_removes_the_vault_entry_and_clears_state() {
     assert_eq!(accounts.refresh_if_needed().unwrap(), false);
     assert_eq!(
         mock.request_count(),
-        before,
-        "sign-out must not call the network"
+        before + 1,
+        "sign-out makes only the best-effort revocation request"
     );
+    let revokes = mock.revoke_requests();
+    assert_eq!(revokes.len(), 1);
+    assert_eq!(revokes[0].method, "POST");
+    assert_eq!(revokes[0].path, "/oauth/v2/revoke");
+    let form: HashMap<_, _> = revokes[0].form.iter().cloned().collect();
+    assert_eq!(form["token"], FIXTURE_REFRESH);
+    assert_eq!(form["token_type_hint"], "refresh_token");
+    assert_eq!(form["client_id"], CLIENT_ID);
     assert_eq!(
         CloudAccounts::new(vault.clone(), mock.config(free_loopback_port())).status(),
         CloudStatus::SignedOut
@@ -1460,6 +1512,98 @@ fn signing_out_removes_the_vault_entry_and_clears_state() {
     // Signing out again is a no-op.
     accounts.sign_out().unwrap();
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
+}
+
+#[test]
+fn sign_out_revokes_the_refresh_token_before_deleting_the_vault_entry() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    seed_session(&vault, now_ms() + 3_600_000, Some(FIXTURE_REFRESH));
+    mock.set_revoke_delay(Duration::from_millis(250));
+    let accounts = CloudAccounts::new(vault.clone(), mock.config(free_loopback_port()));
+    let worker = accounts.clone();
+    let handle = std::thread::spawn(move || worker.sign_out());
+    assert!(wait_until(Duration::from_secs(2), || !mock
+        .revoke_requests()
+        .is_empty()));
+    // The revoke request is in flight; the Vault entry must still exist.
+    assert!(session::load_session(&vault).unwrap().is_some());
+    handle.join().unwrap().unwrap();
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+    assert!(session::load_session(&vault).unwrap().is_none());
+    let revokes = mock.revoke_requests();
+    assert_eq!(revokes.len(), 1);
+    assert_eq!(revokes[0].method, "POST");
+    assert_eq!(revokes[0].path, "/oauth/v2/revoke");
+    let form: HashMap<_, _> = revokes[0].form.iter().cloned().collect();
+    assert_eq!(form["token"], FIXTURE_REFRESH);
+    assert_eq!(form["token_type_hint"], "refresh_token");
+    assert_eq!(form["client_id"], CLIENT_ID);
+}
+
+#[test]
+fn sign_out_completes_when_revocation_fails_and_never_leaks_the_token() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    seed_session(&vault, now_ms() + 3_600_000, Some(FIXTURE_REFRESH));
+    mock.set_revoke_outcome(RevokeBehavior::ServerError);
+    let accounts = CloudAccounts::new(vault.clone(), mock.config(free_loopback_port()));
+    accounts.sign_out().unwrap();
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+    assert!(vault.list(None, None, None).unwrap().is_empty());
+    assert_eq!(mock.revoke_requests().len(), 1);
+
+    let error = oidc::revoke_refresh_token(&mock.config(free_loopback_port()), FIXTURE_REFRESH)
+        .unwrap_err();
+    assert!(error.contains("HTTP 500"), "error: {error}");
+    assert!(!error.contains(FIXTURE_REFRESH));
+    let status_debug = format!("{:?}", accounts.status());
+    assert!(!status_debug.contains(FIXTURE_REFRESH));
+    let stored = StoredSession::from_tokens(
+        "https://issuer.example.test",
+        CLIENT_ID,
+        Zeroizing::new("fixture-access-secret".into()),
+        Some(Zeroizing::new(FIXTURE_REFRESH.into())),
+        now_ms(),
+        fixture_profile(),
+    );
+    let stored_debug = format!("{stored:?}");
+    assert!(!stored_debug.contains(FIXTURE_REFRESH));
+    assert!(!stored_debug.contains("fixture-access-secret"));
+}
+
+#[test]
+fn sign_out_completes_when_revocation_times_out() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    seed_session(&vault, now_ms() + 3_600_000, Some(FIXTURE_REFRESH));
+    mock.set_revoke_delay(Duration::from_millis(600));
+    let mut config = mock.config(free_loopback_port());
+    config.revoke_timeout = Duration::from_millis(150);
+    let accounts = CloudAccounts::new(vault.clone(), config);
+    let started = Instant::now();
+    accounts.sign_out().unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(100),
+        "revoke should have waited for the short timeout: {elapsed:?}"
+    );
+    assert!(elapsed < Duration::from_secs(2), "elapsed: {elapsed:?}");
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+    assert!(vault.list(None, None, None).unwrap().is_empty());
+    assert_eq!(mock.revoke_requests().len(), 1);
+}
+
+#[test]
+fn sign_out_without_a_refresh_token_makes_no_network_request() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    seed_session(&vault, now_ms() + 3_600_000, None);
+    let accounts = CloudAccounts::new(vault.clone(), mock.config(free_loopback_port()));
+    accounts.sign_out().unwrap();
+    assert_eq!(mock.request_count(), 0);
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+    assert!(vault.list(None, None, None).unwrap().is_empty());
 }
 
 #[test]

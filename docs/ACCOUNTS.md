@@ -17,8 +17,11 @@ sent by signing in, and every local feature keeps working when you choose
   local Vault; it never contacts the identity provider or the relay. When
   signed in, the only background request is a token refresh when the access
   token is close to expiry.
-- **Sign out is local and complete.** It removes the account entry from the
-  Vault; the local app keeps working as before.
+- **Sign out is local and complete.** Before removing the account entry from
+  the Vault it makes a best-effort revocation of the stored refresh token at
+  the issuer (`POST {issuer}/oauth/v2/revoke`, short ~3 s timeout); if that
+  request fails or times out, local sign-out still completes and the app keeps
+  working as before. Tokens are never logged or included in error messages.
 - **The email is masked by default.** Sidebar/rail, Settings → Account and
   onboarding show `a•••@g•••.com` (first letter of local part and domain host
   + TLD; invalid emails render as `•••`). The full address appears only when
@@ -90,6 +93,12 @@ token. `invalid_grant` removes the session and reports
 `Session expired — sign in again`; transient network or server errors keep the
 session signed in and show the error.
 
+Sign-out first sends `POST {issuer}/oauth/v2/revoke` with
+`token=<refresh_token>&token_type_hint=refresh_token&client_id=<client_id>`
+and a ~3 s timeout, then deletes the Vault entry. Revocation errors (network,
+5xx or timeout) are ignored so a failed request never prevents local sign-out;
+the token is never written to logs or error messages.
+
 The hosted login page (`https://auth.nativecode.zeryn.pro`) offers Google and
 GitHub through Zitadel. The app only needs the OIDC endpoints; any
 provider-agnostic self-hosted OIDC provider (Keycloak, Authentik, Zitadel, …)
@@ -122,6 +131,9 @@ the public client (the port override exists for tests).
   PKCE verifier, code) and, only if the profile needs enriching, a userinfo
   request with the new access token. The identity itself (email, name, picture,
   subject) comes from the IdP.
+- **When you sign out:** a best-effort refresh-token revocation
+  (`token`, `token_type_hint=refresh_token`, `client_id`) goes to the
+  configured issuer; failures are ignored after the short timeout.
 - **What never leaves the app:** chats, transcripts, files, project data,
   usage/cost ledgers, installed providers, settings, Vault secrets and crash
   logs. Signing in does not upload any of them; Native Code still has no

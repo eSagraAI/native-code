@@ -164,6 +164,19 @@ impl Store for PostgresStore {
         Ok(rows.first().map(machine_from_row))
     }
 
+    async fn count_machines(&self, owner_sub: &str) -> Result<usize, StoreError> {
+        let client = self.pool.get().await.map_err(unavailable)?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(*) FROM machines WHERE owner_sub = $1",
+                &[&owner_sub],
+            )
+            .await
+            .map_err(unavailable)?;
+        let count: i64 = row.get(0);
+        Ok(count.max(0) as usize)
+    }
+
     async fn delete_machine(&self, id: Uuid, owner_sub: &str) -> Result<bool, StoreError> {
         let client = self.pool.get().await.map_err(unavailable)?;
         let result = client

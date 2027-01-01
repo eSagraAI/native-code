@@ -91,6 +91,14 @@ async fn postgres_migration_and_crud() {
     let owned = store.list_machines(&owner).await.expect("list");
     let owned_ids: Vec<Uuid> = owned.iter().map(|machine| machine.id).collect();
     assert_eq!(owned_ids, vec![machine_a.id, machine_b.id]);
+    assert_eq!(store.count_machines(&owner).await.expect("count"), 2);
+    assert_eq!(
+        store
+            .count_machines(&other_owner)
+            .await
+            .expect("count other"),
+        0
+    );
     assert!(store
         .list_machines(&other_owner)
         .await
@@ -151,9 +159,12 @@ async fn postgres_migration_and_crud() {
         .await
         .expect("touch missing");
 
+    assert_eq!(store.count_machines(&owner).await.expect("count"), 1);
+
     // Cleanup the remaining row created by this test.
     store
         .delete_machine(machine_b.id, &owner)
         .await
         .expect("cleanup");
+    assert_eq!(store.count_machines(&owner).await.expect("count"), 0);
 }

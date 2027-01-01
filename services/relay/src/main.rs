@@ -1,5 +1,6 @@
 use nativecode_relay::postgres::{self, PostgresStore};
 use nativecode_relay::{router, AppState, Config, JwtVerifier};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -17,7 +18,11 @@ async fn run() -> Result<(), String> {
     let pool = postgres::connect(&config.database_url).await?;
     postgres::migrate(&pool).await?;
     let verifier = JwtVerifier::new(config.verifier_config());
-    let state = AppState::new(Arc::new(PostgresStore::new(pool)), Arc::new(verifier));
+    let state = AppState::with_limits(
+        Arc::new(PostgresStore::new(pool)),
+        Arc::new(verifier),
+        config.limits.clone(),
+    );
 
     let listener = TcpListener::bind(config.bind_addr)
         .await
@@ -34,10 +39,13 @@ async fn run() -> Result<(), String> {
     );
 
     let app = router(state.clone());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(state))
-        .await
-        .map_err(|error| format!("server error: {error}"))
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal(state))
+    .await
+    .map_err(|error| format!("server error: {error}"))
 }
 
 async fn shutdown_signal(state: AppState) {

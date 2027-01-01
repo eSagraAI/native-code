@@ -1,12 +1,14 @@
 //! HTTP API and WebSocket entry points.
 use crate::auth::{AuthError, TokenVerifier, User};
+use crate::limits::{resolve_client_ip, retry_after_seconds, ClientIp, Limits, RateLimits};
 use crate::relay::{self, Hubs};
 use crate::store::{hash_machine_token, Machine, NewMachine, Store, StoreError};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use axum::{Json, Router};
@@ -18,7 +20,9 @@ use native_code_cloud_protocol::MAX_FRAME_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Maximum JSON request body accepted by the HTTP API.
@@ -32,14 +36,24 @@ pub struct AppState {
     pub store: Arc<dyn Store>,
     pub verifier: Arc<dyn TokenVerifier>,
     pub hubs: Hubs,
+    pub limits: RateLimits,
 }
 
 impl AppState {
     pub fn new(store: Arc<dyn Store>, verifier: Arc<dyn TokenVerifier>) -> Self {
+        Self::with_limits(store, verifier, Limits::default())
+    }
+
+    pub fn with_limits(
+        store: Arc<dyn Store>,
+        verifier: Arc<dyn TokenVerifier>,
+        limits: Limits,
+    ) -> Self {
         Self {
             store,
             verifier,
             hubs: Hubs::new(),
+            limits: RateLimits::new(limits),
         }
     }
 }
@@ -55,7 +69,24 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/relay/client", get(relay_client))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http_rate_limit,
+        ))
         .with_state(state)
+}
+
+/// Overall per-IP HTTP rate limit, keyed by the resolved client address.
+async fn http_rate_limit(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let ip = resolve_client_ip(request.headers(), peer);
+    match state.limits.check_http(ip) {
+        Ok(()) => next.run(request).await,
+        Err(retry) => ApiError::rate_limited(retry).into_response(),
+    }
 }
 
 /// Error body: `{"error":"<code>","message":"<text>"}`.
@@ -64,6 +95,7 @@ pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -72,7 +104,27 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            retry_after: None,
         }
+    }
+
+    fn rate_limited(retry_after: Duration) -> Self {
+        let seconds = retry_after_seconds(retry_after);
+        let mut error = Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!("Rate limit exceeded. Try again in {seconds} second(s)."),
+        );
+        error.retry_after = Some(seconds);
+        error
+    }
+
+    fn machine_limit(limit: usize) -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "machine_limit",
+            format!("Machine limit reached: at most {limit} machine(s) per account"),
+        )
     }
 
     fn invalid(message: impl Into<String>) -> Self {
@@ -136,18 +188,25 @@ struct ErrorBody {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let status = self.status;
+        let retry_after = self.retry_after;
         let mut response = (
-            self.status,
+            status,
             Json(ErrorBody {
                 error: self.code,
                 message: self.message,
             }),
         )
             .into_response();
-        if self.status == StatusCode::UNAUTHORIZED {
+        if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(seconds) = retry_after {
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
         }
         response
     }
@@ -194,6 +253,39 @@ async fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<User
         })
 }
 
+/// User authentication with the per-IP auth-failure backoff used by
+/// `/v1/me` and `/v1/relay/client`. Success resets the IP's failures.
+async fn authenticate_with_backoff(
+    state: &AppState,
+    headers: &HeaderMap,
+    ip: IpAddr,
+) -> Result<User, ApiError> {
+    if let Some(retry) = state.limits.auth_blocked(ip) {
+        return Err(ApiError::rate_limited(retry));
+    }
+    match authenticate_user(state, headers).await {
+        Ok(user) => {
+            state.limits.record_auth_success(ip);
+            Ok(user)
+        }
+        Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+            if let Some(retry) = state.limits.record_auth_failure(ip) {
+                Err(ApiError::rate_limited(retry))
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn check_machine_mutation(state: &AppState, owner_sub: &str) -> Result<(), ApiError> {
+    state
+        .limits
+        .check_machine_mutation(owner_sub)
+        .map_err(ApiError::rate_limited)
+}
+
 fn check_connection_cap(state: &AppState, owner_sub: &str) -> Result<(), ApiError> {
     let (user, total) = state.hubs.connection_count(owner_sub);
     if user >= relay::MAX_CONNECTIONS_PER_USER || total >= relay::MAX_CONNECTIONS_TOTAL {
@@ -228,8 +320,12 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
-    let user = authenticate_user(&state, &headers).await?;
+async fn me(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+) -> Result<Json<User>, ApiError> {
+    let user = authenticate_with_backoff(&state, &headers, ip).await?;
     Ok(Json(user))
 }
 
@@ -291,9 +387,20 @@ async fn create_machine(
     payload: Result<Json<CreateMachineRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreatedMachine>), ApiError> {
     let user = authenticate_user(&state, &headers).await?;
+    check_machine_mutation(&state, &user.sub)?;
     let body = json_body(payload)?;
     let public_key = canonical_public_key(&body.public_key)?;
     validate_machine_fields(&body)?;
+    let max_machines = state.limits.limits().max_machines_per_account;
+    if state
+        .store
+        .count_machines(&user.sub)
+        .await
+        .map_err(store_failed)?
+        >= max_machines
+    {
+        return Err(ApiError::machine_limit(max_machines));
+    }
 
     let machine_token = generate_machine_token();
     let token_hash = hash_machine_token(&machine_token);
@@ -382,6 +489,7 @@ async fn delete_machine(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let user = authenticate_user(&state, &headers).await?;
+    check_machine_mutation(&state, &user.sub)?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::invalid("invalid machine id"))?;
     let deleted = state
         .store
@@ -411,6 +519,10 @@ async fn relay_machine(
 ) -> Result<Response, ApiError> {
     let token = bearer_token(&headers)?;
     let token_hash = hash_machine_token(token);
+    state
+        .limits
+        .check_machine_token(&token_hash)
+        .map_err(ApiError::rate_limited)?;
     let machine = state
         .store
         .machine_by_token_hash(&token_hash)
@@ -447,11 +559,12 @@ fn client_query(
 /// `GET /v1/relay/client?machine={id}`: desktop socket authenticated by user JWT.
 async fn relay_client(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     query: Result<Query<ClientQuery>, QueryRejection>,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
-    let user = authenticate_user(&state, &headers).await?;
+    let user = authenticate_with_backoff(&state, &headers, ip).await?;
     let query = client_query(query)?;
     let raw_id = query
         .machine
