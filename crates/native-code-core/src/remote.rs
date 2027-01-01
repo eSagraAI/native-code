@@ -620,14 +620,11 @@ impl Connections {
         machine: &StoredMachine,
         binding: &relay::RelayBinding,
     ) -> Result<Arc<relay::RelayLink>, String> {
-        if let Some(link) = self
-            .relay_links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&machine.id)
-            .cloned()
-        {
-            return Ok(link);
+        // The map lock stays held across creation so two threads racing on the
+        // same machine cannot both spawn a worker for it.
+        let mut links = self.relay_links.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(link) = links.get(&machine.id) {
+            return Ok(link.clone());
         }
         let auth = self
             .relay_auth
@@ -650,10 +647,7 @@ impl Connections {
             auth,
             timing,
         );
-        self.relay_links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(machine.id.clone(), link.clone());
+        links.insert(machine.id.clone(), link.clone());
         Ok(link)
     }
 
