@@ -57,6 +57,13 @@ túnel E2E, y el acceso por SSH/Tailscale sigue como fallback. Ver
   recuperar, solo revocar borrando la máquina y registrando otra.
 - **Nunca se registran** tokens de acceso, tokens de máquina ni contenido de
   frames. Los errores usan códigos y mensajes fijos.
+- **Cierre de sesión del escritorio:** antes de borrar la entrada del Vault,
+  `CloudAccounts::sign_out` envía una revocación best-effort del refresh token
+  al emisor: `POST {issuer}/oauth/v2/revoke` con
+  `token=<refresh_token>&token_type_hint=refresh_token&client_id=<client_id>`
+  y un timeout corto (~3 s). Si falla (red o 5xx) se ignora y el cierre de
+  sesión local se completa igualmente; el token nunca aparece en logs ni en
+  mensajes de error.
 
 ## API HTTP y WebSocket
 
@@ -91,10 +98,13 @@ luego `id`.
 
 **Códigos de estado.** `400 invalid_request` (validación o UUID/consulta
 incorrectos), `401 unauthorized` (`WWW-Authenticate: Bearer`), `403 forbidden`
-(máquina de otra cuenta), `404 not_found` (máquina o ruta inexistente; borrar
-una máquina ajena también es 404), `413 payload_too_large` (cuerpo JSON > 64
-KiB), `429 too_many_connections`, `503 machine_offline` / `auth_unavailable`,
-`500 internal_error`.
+(máquina de otra cuenta), `403 machine_limit` (se alcanzó
+`MAX_MACHINES_PER_ACCOUNT`), `404 not_found` (máquina o ruta inexistente;
+borrar una máquina ajena también es 404), `413 payload_too_large` (cuerpo JSON
+> 64 KiB), `429 too_many_connections` (tope de sockets), `429 rate_limited`
+(límite de tasa o cuota; incluye `Retry-After` en segundos y
+`{"error":"rate_limited","message":"..."}`), `503 machine_offline` /
+`auth_unavailable`, `500 internal_error`.
 
 ### Emparejamiento WebSocket
 
@@ -116,9 +126,9 @@ KiB), `429 too_many_connections`, `503 machine_offline` / `auth_unavailable`,
   máquina pasa a offline y el siguiente cliente recibe `503`. Borrar la máquina
   cierra ambos sockets con `4003` y revoca el token del host.
 - **Códigos de cierre:** `4001` cliente sustituido, `4002` host sustituido,
-  `4003` máquina borrada, `4004` máquina offline, `1009` frame demasiado
-  grande, `1013` peer lento (cola acotada llena), `1001` apagado ordenado del
-  servidor.
+  `4003` máquina borrada, `4004` máquina offline, `1008` cuota de frames
+  superada (policy violation), `1009` frame demasiado grande, `1013` peer
+  lento (cola acotada llena), `1001` apagado ordenado del servidor.
 - **Ping del relay:** un `Ping` WebSocket cada 25 s en cada socket; axum
   responde a los `Ping` de los pares. Un ping de relay es solo liveness de
   transporte, no un mensaje del protocolo E2E.
@@ -141,6 +151,44 @@ Como el protocolo codifica el cuerpo en base64 dentro de un JSON cifrado que a
 su vez va en base64url, sobre el relay manda el límite de 20 MiB del frame
 (cuerpo efectivo ≈ 11 MiB). Los archivos grandes deben ir por los endpoints de
 adjuntos/trozos del host, no en un único frame del relay.
+
+### Límites de tasa y cuotas
+
+Todo el estado de rate limiting vive en memoria del proceso (reiniciar el
+relay lo limpia) y nunca es un bloqueo permanente: las ventanas deslizantes y
+los backoffs temporales expiran solos. La IP de cliente es la del peer TCP;
+solo si ese peer es loopback o privado (Traefik en la red interna) se toma la
+primera dirección válida de `X-Forwarded-For` y, si no hay ninguna,
+`X-Real-IP`. El servidor usa `ConnectInfo<SocketAddr>`; las pruebas aceptan
+conexiones directas sin proxy.
+
+| Límite | Defecto | Variable | Ámbito y efecto |
+| --- | --- | --- | --- |
+| Ventana deslizante | 60 s | `RATE_LIMIT_WINDOW_SECONDS` | Ventana de todos los límites "por minuto" |
+| Peticiones HTTP | 120/ventana | `RATE_LIMIT_HTTP_PER_IP` | Por IP real, todos los endpoints; `429 rate_limited` + `Retry-After` |
+| Mutaciones de máquinas | 30/ventana | `RATE_LIMIT_MACHINE_MUTATIONS_PER_ACCOUNT` | Por cuenta (`sub`) en `POST`/`DELETE /v1/machines`; `429 rate_limited` |
+| Fallos de autenticación | 20/ventana | `RATE_LIMIT_AUTH_FAILURES` | Por IP en `/v1/me` y `/v1/relay/client` (401); al llegar al umbral y en intentos posteriores responde `429` con backoff creciente (30 s, 60 s, 120 s… hasta 300 s; `RATE_LIMIT_AUTH_BACKOFF_BASE_SECONDS`, `RATE_LIMIT_MAX_BACKOFF_SECONDS`); una autenticación correcta lo reinicia |
+| Conexiones por token de máquina | 30/ventana | `RATE_LIMIT_MACHINE_TOKEN_CONNECTS` | Por hash SHA-256 del token en `/v1/relay/machine`, además del límite por IP; no usa cuenta |
+| Máquinas por cuenta | 50 | `MAX_MACHINES_PER_ACCOUNT` | `POST /v1/machines` responde `403 machine_limit` al alcanzarlo |
+| Frames reenviados por socket | 6000/ventana | `RATE_LIMIT_FRAMES_PER_SOCKET` | Solo frames de texto/binario recibidos del peer (pings/pongs excluidos); al superarlo se cierra el socket infractor con `1008` y se suelta el emparejamiento como con un peer lento |
+| Frames reenviados por cuenta | 12000/ventana | `RATE_LIMIT_FRAMES_PER_ACCOUNT` | Compartido por todos los sockets y reconexiones de la cuenta; al superarlo se cierra el socket con `1008` |
+
+Los bloqueos por IP (límite HTTP o backoff de autenticación) no afectan a
+cuentas que llegan desde otra IP, y las cuotas por cuenta (`sub`) son
+independientes entre cuentas. La cuota de frames por cuenta vive en el estado
+del servidor: reconectar no la reinicia. `relay_machine` (WebSocket del host)
+se autentica por token de máquina, así que se limita por IP y por hash del
+token, nunca por cuenta.
+
+## Metadatos y retención
+
+El relay persiste únicamente la tabla `machines`: `id`, `owner_sub`, `name`,
+`platform`, `arch`, `host_version`, `public_key`, `token_hash` (SHA-256 del
+token de máquina), `created_at` y `last_seen_at`. Los sockets vivos, las colas
+y los contadores de rate limiting viven solo en memoria del proceso. El relay
+no guarda contenido de frames, tokens de acceso ni IPs en la base de datos ni
+en los logs con `RUST_LOG=info`; las filas permanecen hasta que el dueño
+elimina la máquina (`DELETE /v1/machines/{id}`).
 
 ## Protocolo E2E y fronteras de confianza
 
@@ -242,7 +290,9 @@ de frame). Características:
 
 - **Configuración por entorno:** `BIND_ADDR` (`0.0.0.0:8080`), `DATABASE_URL`
   (obligatoria), `OIDC_ISSUER`, `OIDC_CLIENT_ID` (obligatoria),
-  `OIDC_AUDIENCE` (opcional), `PUBLIC_URL`, `RUST_LOG`.
+  `OIDC_AUDIENCE` (opcional), `PUBLIC_URL`, `RUST_LOG`, y todas las variables
+  `RATE_LIMIT_*` y `MAX_MACHINES_PER_ACCOUNT` de la tabla de límites de tasa y
+  cuotas.
 - **Migraciones automáticas:** `services/relay/migrations/0001_init.sql`
   crea `machines` (id uuid pk, owner_sub, name, platform, arch, host_version,
   public_key, token_hash único, created_at, last_seen_at) e índice por

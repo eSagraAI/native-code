@@ -409,6 +409,31 @@ pub fn refresh_tokens(
     post_token(&agent, &discovery.token_endpoint, &form)
 }
 
+/// Best-effort refresh-token revocation at `{issuer}/oauth/v2/revoke`.
+///
+/// Errors carry only a fixed message or HTTP status, never the token, so the
+/// caller can ignore them without leaking secrets.
+pub fn revoke_refresh_token(config: &CloudConfig, refresh_token: &str) -> Result<(), String> {
+    let agent = http_agent(config.revoke_timeout);
+    let endpoint = format!("{}/oauth/v2/revoke", config.issuer.trim_end_matches('/'));
+    let form = [
+        ("token", refresh_token),
+        ("token_type_hint", "refresh_token"),
+        ("client_id", config.client_id.as_str()),
+    ];
+    match agent
+        .post(&endpoint)
+        .set("Accept", "application/json")
+        .send_form(&form)
+    {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(status, _)) => {
+            Err(format!("Token revocation failed (HTTP {status})."))
+        }
+        Err(ureq::Error::Transport(_)) => Err("Token revocation request failed.".into()),
+    }
+}
+
 fn decode_id_token_claims(id_token: &str) -> Result<Value, String> {
     let malformed =
         || "The sign-in service returned a malformed ID token. Start again.".to_string();

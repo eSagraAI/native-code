@@ -70,6 +70,9 @@ pub trait Store: Send + Sync + 'static {
     /// Looks a machine up by the SHA-256 hash of its machine token.
     async fn machine_by_token_hash(&self, token_hash: &str) -> Result<Option<Machine>, StoreError>;
 
+    /// Counts the machines registered by `owner_sub`.
+    async fn count_machines(&self, owner_sub: &str) -> Result<usize, StoreError>;
+
     /// Deletes a machine only when it belongs to `owner_sub`; returns whether a row was deleted.
     async fn delete_machine(&self, id: Uuid, owner_sub: &str) -> Result<bool, StoreError>;
 
@@ -163,6 +166,14 @@ impl Store for MemoryStore {
             .values()
             .find(|machine| machine.token_hash == token_hash)
             .cloned())
+    }
+
+    async fn count_machines(&self, owner_sub: &str) -> Result<usize, StoreError> {
+        Ok(self
+            .read()
+            .values()
+            .filter(|machine| machine.owner_sub == owner_sub)
+            .count())
     }
 
     async fn delete_machine(&self, id: Uuid, owner_sub: &str) -> Result<bool, StoreError> {

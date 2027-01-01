@@ -9,6 +9,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **Relay rate limiting and quotas (security hardening).** `services/relay`
+  now enforces in-memory sliding-window limits with temporary progressive
+  backoff (never a permanent ban): 120 HTTP requests/min per resolved client
+  IP, 30 machine mutations/min per account, escalating per-IP auth-failure
+  backoff (20 failures/min, 30 s → 300 s, reset on success) on `/v1/me` and
+  `/v1/relay/client`, 30 host WebSocket attempts/min per machine-token hash
+  plus the per-IP limit, 50 machines per account (`403 machine_limit`,
+  `Store::count_machines`), and frame quotas of 6000/min per socket and
+  12000/min per account across reconnects (close `1008`). Rate-limited
+  responses are `429 {"error":"rate_limited","message":"..."}` with
+  `Retry-After`. Client IPs come from `ConnectInfo<SocketAddr>`; only
+  loopback/private peers may supply `X-Forwarded-For` (first valid address)
+  or `X-Real-IP`. All limits are documented in `docs/CLOUD.md` and
+  configurable through `RATE_LIMIT_*` and `MAX_MACHINES_PER_ACCOUNT`.
 - **Remote access through the relay (phase 3).** `native-code-host` can now
   pair with the Native Code relay and the desktop talks to paired machines over
   the existing end-to-end encrypted tunnel in `native-code-cloud-protocol`,
@@ -146,6 +160,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   scrolling, while the Workers popover keeps the full list with commands. All
   cards keep keyboard focus rings, `aria-expanded`, reduced-motion handling and
   clickable source URLs.
+- **Desktop sign-out revokes the refresh token (best effort).**
+  `CloudAccounts::sign_out` now calls `POST {issuer}/oauth/v2/revoke`
+  (`token`, `token_type_hint=refresh_token`, `client_id`, ~3 s timeout)
+  before deleting the Vault session and ignores network/5xx/timeout failures
+  so local sign-out always completes (the UI runs it on a background thread).
+  Tokens are never logged or included in error messages.
 - **Premium Native Code account surfaces and OIDC polish.** Onboarding's
   Account step, Settings → Account and the sidebar/rail account row now share
   premium cards and controls (brand emblem, subtle signing spinner, clear

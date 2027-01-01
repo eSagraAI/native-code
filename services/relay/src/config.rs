@@ -1,4 +1,5 @@
 use crate::auth::VerifierConfig;
+use crate::limits::Limits;
 use std::net::SocketAddr;
 
 /// Default listen address inside the container (Traefik terminates TLS).
@@ -17,6 +18,7 @@ pub struct Config {
     pub oidc_client_id: String,
     pub oidc_audience: Option<String>,
     pub public_url: String,
+    pub limits: Limits,
 }
 
 impl Config {
@@ -46,6 +48,7 @@ impl Config {
             .ok_or("OIDC_CLIENT_ID is required (desktop public client id)")?;
         let oidc_audience = value("OIDC_AUDIENCE");
         let public_url = value("PUBLIC_URL").unwrap_or_else(|| DEFAULT_PUBLIC_URL.to_string());
+        let limits = Limits::from_lookup(&lookup)?;
         Ok(Self {
             bind_addr,
             database_url,
@@ -53,6 +56,7 @@ impl Config {
             oidc_client_id,
             oidc_audience,
             public_url,
+            limits,
         })
     }
 
@@ -88,6 +92,7 @@ mod tests {
         assert_eq!(config.public_url, DEFAULT_PUBLIC_URL);
         assert_eq!(config.oidc_client_id, "native-code-desktop");
         assert!(config.oidc_audience.is_none());
+        assert_eq!(config.limits, Limits::default());
     }
 
     #[test]
@@ -99,11 +104,19 @@ mod tests {
             ("OIDC_CLIENT_ID", "desktop"),
             ("OIDC_AUDIENCE", "native-code"),
             ("PUBLIC_URL", "https://relay.example.test"),
+            ("RATE_LIMIT_HTTP_PER_IP", "9"),
+            ("MAX_MACHINES_PER_ACCOUNT", "4"),
+            ("RATE_LIMIT_FRAMES_PER_SOCKET", "500"),
+            ("RATE_LIMIT_FRAMES_PER_ACCOUNT", "1000"),
         ]))
         .unwrap();
         assert_eq!(config.bind_addr.to_string(), "127.0.0.1:9000");
         assert_eq!(config.oidc_audience.as_deref(), Some("native-code"));
         assert_eq!(config.public_url, "https://relay.example.test");
+        assert_eq!(config.limits.http_per_ip, 9);
+        assert_eq!(config.limits.max_machines_per_account, 4);
+        assert_eq!(config.limits.frames_per_socket, 500);
+        assert_eq!(config.limits.frames_per_account, 1000);
 
         assert!(
             Config::from_lookup(lookup(&[("OIDC_CLIENT_ID", "desktop")]))
@@ -138,5 +151,12 @@ mod tests {
         .unwrap();
         assert_eq!(defaults.oidc_issuer, DEFAULT_OIDC_ISSUER);
         assert!(defaults.oidc_audience.is_none());
+        assert!(Config::from_lookup(lookup(&[
+            ("DATABASE_URL", "postgres://db/relay"),
+            ("OIDC_CLIENT_ID", "desktop"),
+            ("RATE_LIMIT_HTTP_PER_IP", "nope"),
+        ]))
+        .unwrap_err()
+        .contains("RATE_LIMIT_HTTP_PER_IP"));
     }
 }

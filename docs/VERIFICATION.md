@@ -16,6 +16,68 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2027-01-01**.
 
+## Endurecimiento del relay y revocación al cerrar sesión (2027-01-01)
+
+Worktree `NativeCode-worktrees/nc-native-896952063344175-1798841504058`
+(rama `nc/native-896952063344175-1798841504058`, base `dev` `4e13da9`,
+Native Code v0.9.5). Windows 10.0.26300 x64.
+
+### Qué cambió
+
+- **Rate limiting y cuotas del relay** (`services/relay/src/limits.rs`,
+  `api.rs`, `relay.rs`, `config.rs`, `main.rs`, `store.rs`, `postgres.rs`):
+  ventanas deslizantes en memoria con backoff temporal progresivo (sin bloqueo
+  permanente), `429 rate_limited` con `Retry-After`, IP de cliente por
+  `ConnectInfo<SocketAddr>` con `X-Forwarded-For`/`X-Real-IP` solo desde peer
+  loopback/privado, cuota de mutaciones por cuenta, backoff por fallos de auth
+  en `/v1/me` y `/v1/relay/client`, límite por hash de token de máquina en
+  `/v1/relay/machine`, `Store::count_machines` (memoria y Postgres) con
+  `403 machine_limit`, y cuota de frames por socket/cuenta con cierre `1008`
+  compartida entre reconexiones. Nuevas variables `RATE_LIMIT_*` y
+  `MAX_MACHINES_PER_ACCOUNT`; `main.rs` sirve con
+  `into_make_service_with_connect_info`.
+- **Revocación al cerrar sesión** (`crates/native-code-core/src/cloud/oidc.rs`,
+  `service.rs`, `config.rs`): `CloudAccounts::sign_out` revoca el refresh token
+  best-effort en `POST {issuer}/oauth/v2/revoke` (timeout ~3 s configurable en
+  `CloudConfig.revoke_timeout`) antes de borrar la entrada del Vault; ignora
+  fallos de red/5xx/timeout y nunca expone el token.
+- **Tests nuevos**: rate limit HTTP (ráfaga, `Retry-After`, recuperación,
+  aislamiento por IP y por cuenta), backoff de auth progresivo y reset por
+  éxito, límite por hash de token de máquina, límite de máquinas, cuotas de
+  frames por socket y por cuenta (incluida reconexión), tráfico realista
+  (128 chunks binarios + 16 RPC en rondas de 4 concurrentes) y revocación al
+  cerrar sesión (orden antes de borrar, fallo 500, timeout y sesión sin refresh
+  token). El mock OIDC añade `/oauth/v2/revoke`.
+- **Docs**: `docs/CLOUD.md` (tabla de límites y cuotas, códigos de error y
+  cierre, variables de entorno y «Metadatos y retención»),
+  `services/relay/README.md`, `docs/ACCOUNTS.md` y `CHANGELOG.md`
+  `[Unreleased]`.
+
+### Ejecutado (Windows x64, 2027-01-01)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path services/relay/Cargo.toml -- --check` | OK |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | OK |
+| `cargo check --locked --all-targets --profile native-dev --manifest-path crates/native-code-gpui/Cargo.toml` | OK (solo warning preexistente `store/shared.rs:127`) |
+| `cargo test --manifest-path services/relay/Cargo.toml --locked` | 40 passed, 0 failed (15 unit + 8 api + 7 limits + 1 postgres omitido sin `DATABASE_URL` + 9 ws) |
+| `cargo clippy --manifest-path services/relay/Cargo.toml --locked --all-targets -- -D warnings` | OK |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- cloud::tests -- --test-threads=1` | 37 passed, 0 failed |
+| `node scripts/check-repo.mjs` | OK (6 comprobaciones; 580 enlaces válidos) |
+| `npm run check:fast` | OK (32 tests: 29 pass, 3 skipped, 0 fail) |
+
+### No ejecutado o límites
+
+- Sin verificación en vivo contra `relay.nativecode.zeryn.pro` ni cambios en
+  VPS/Traefik/`web/` (fuera de alcance; DevOps gestiona infraestructura y
+  Zitadel).
+- El test de integración de Postgres (`tests/postgres.rs`) se omite sin
+  `DATABASE_URL`; los tests de memoria cubren `count_machines` y las cuotas.
+- Sin compilación ni pruebas en Linux/macOS en este hilo (solo Windows x64);
+  el código nuevo no añade APIs de SO específicas.
+- No se tocó la UI ni la app abierta; los tests de `cloud::tests` usan el
+  proveedor OIDC mock en loopback (sin red externa).
+
 ## Relay fase 3: host y escritorio por el túnel E2E (2027-01-01)
 
 Rama `nc/native-5670349819018110-1798832416496` sobre `dev` (`6e84c22`).

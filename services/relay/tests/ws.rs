@@ -8,7 +8,7 @@ use native_code_cloud_protocol::{
     ClientFrame, ClientSession, HostFrame, HostKeypair, HostSession, Request, Response,
 };
 use nativecode_relay::store::{hash_machine_token, NewMachine, Store};
-use nativecode_relay::{router, AppState, MemoryStore};
+use nativecode_relay::{router, AppState, Limits, MemoryStore};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,9 +26,14 @@ const BOB: &str = "bob-access-token";
 const HOST_TOKEN: &str = "host-machine-token-for-tests";
 
 fn state_for(store: Arc<MemoryStore>) -> AppState {
-    AppState::new(
+    state_with_limits(store, Limits::default())
+}
+
+fn state_with_limits(store: Arc<MemoryStore>, limits: Limits) -> AppState {
+    AppState::with_limits(
         store,
         Arc::new(StaticVerifier::new(&[(ALICE, "alice"), (BOB, "bob")])),
+        limits,
     )
 }
 
@@ -60,7 +65,9 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = router(state);
-        let serving = app.clone();
+        let serving = app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, serving).await;
         });
@@ -518,6 +525,221 @@ async fn websocket_endpoints_authenticate_and_check_ownership() {
         .unwrap();
     send_text(&mut desktop, "alice only").await;
     assert_eq!(recv_text(&mut host).await, "alice only");
+    drop(desktop);
+    drop(host);
+}
+
+#[tokio::test]
+async fn frame_rate_socket_quota_closes_offender_with_1008_and_reconnect_resets_socket_bucket() {
+    let store = Arc::new(MemoryStore::new());
+    let machine = add_machine(&store, "alice", "MacBook", HOST_TOKEN).await;
+    let limits = Limits {
+        frames_per_socket: 3,
+        frames_per_account: 100,
+        ..Limits::default()
+    };
+    let server = Server::start(state_with_limits(store.clone(), limits)).await;
+    let mut host = connect(&server, "/v1/relay/machine", Some(HOST_TOKEN))
+        .await
+        .unwrap();
+    wait_machine(&server.app, ALICE, machine, true).await;
+    let mut desktop = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+
+    // Protocol/control pings are not forwarded data frames and do not count.
+    for _ in 0..3 {
+        desktop
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .unwrap();
+    }
+
+    for index in 0..3 {
+        let text = format!("data-{index}");
+        send_text(&mut desktop, &text).await;
+        assert_eq!(recv_text(&mut host).await, text);
+    }
+    let _ = desktop.send(Message::text("over-quota".to_string())).await;
+    let (code, reason) = recv_close(&mut desktop).await;
+    assert_eq!(code, 1008);
+    assert!(reason.contains("rate"), "reason: {reason:?}");
+
+    // The offending socket closed, the host stays open and a reconnected
+    // desktop gets a fresh per-socket bucket (account quota still has room).
+    let mut desktop2 = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+    send_text(&mut desktop2, "after-reconnect").await;
+    assert_eq!(recv_text(&mut host).await, "after-reconnect");
+    drop(desktop2);
+    drop(host);
+}
+
+#[tokio::test]
+async fn frame_rate_account_quota_persists_across_reconnects_and_recovers() {
+    let store = Arc::new(MemoryStore::new());
+    let machine = add_machine(&store, "alice", "MacBook", HOST_TOKEN).await;
+    let limits = Limits {
+        frames_per_socket: 100,
+        frames_per_account: 3,
+        window: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let server = Server::start(state_with_limits(store.clone(), limits)).await;
+    let mut host = connect(&server, "/v1/relay/machine", Some(HOST_TOKEN))
+        .await
+        .unwrap();
+    wait_machine(&server.app, ALICE, machine, true).await;
+    let mut desktop = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+    for index in 0..3 {
+        let text = format!("data-{index}");
+        send_text(&mut desktop, &text).await;
+        assert_eq!(recv_text(&mut host).await, text);
+    }
+    let _ = desktop.send(Message::text("over-quota".to_string())).await;
+    let (code, reason) = recv_close(&mut desktop).await;
+    assert_eq!(code, 1008);
+    assert!(reason.contains("rate"), "reason: {reason:?}");
+
+    // Reconnecting cannot bypass the account quota: the shared bucket is full.
+    let mut desktop2 = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+    let _ = desktop2
+        .send(Message::text("still-over-quota".to_string()))
+        .await;
+    let (code, reason) = recv_close(&mut desktop2).await;
+    assert_eq!(code, 1008);
+    assert!(reason.contains("rate"), "reason: {reason:?}");
+    wait_machine(&server.app, ALICE, machine, true).await;
+
+    // The quota is temporary: after the window frames flow again.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut desktop3 = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+    send_text(&mut desktop3, "recovered").await;
+    assert_eq!(recv_text(&mut host).await, "recovered");
+    drop(desktop3);
+    drop(host);
+}
+
+#[tokio::test]
+async fn host_frame_quota_violation_closes_host_with_1008_and_drops_pairing() {
+    let store = Arc::new(MemoryStore::new());
+    let machine = add_machine(&store, "alice", "MacBook", HOST_TOKEN).await;
+    let limits = Limits {
+        frames_per_socket: 2,
+        frames_per_account: 100,
+        ..Limits::default()
+    };
+    let server = Server::start(state_with_limits(store.clone(), limits)).await;
+    let mut host = connect(&server, "/v1/relay/machine", Some(HOST_TOKEN))
+        .await
+        .unwrap();
+    wait_machine(&server.app, ALICE, machine, true).await;
+    let mut desktop = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+    for index in 0..2 {
+        let text = format!("host-{index}");
+        send_text(&mut host, &text).await;
+        assert_eq!(recv_text(&mut desktop).await, text);
+    }
+    let _ = host.send(Message::text("over-quota".to_string())).await;
+    let (host_code, host_reason) = recv_close(&mut host).await;
+    assert_eq!(host_code, 1008);
+    assert!(host_reason.contains("rate"), "reason: {host_reason:?}");
+    // The paired desktop is closed with 4004 like a slow-peer overflow.
+    let (client_code, client_reason) = recv_close(&mut desktop).await;
+    assert_eq!(client_code, 4004);
+    assert!(
+        client_reason.contains("offline"),
+        "reason: {client_reason:?}"
+    );
+    wait_machine(&server.app, ALICE, machine, false).await;
+}
+
+#[tokio::test]
+async fn realistic_chunked_traffic_and_concurrent_rpc_fit_default_limits() {
+    let store = Arc::new(MemoryStore::new());
+    let machine = add_machine(&store, "alice", "MacBook", HOST_TOKEN).await;
+    let server = Server::start(state_for(store.clone())).await;
+    let mut host = connect(&server, "/v1/relay/machine", Some(HOST_TOKEN))
+        .await
+        .unwrap();
+    wait_machine(&server.app, ALICE, machine, true).await;
+    let mut desktop = connect(&server, &client_path(machine), Some(ALICE))
+        .await
+        .unwrap();
+
+    let keys = HostKeypair::generate();
+    let pinned = keys.public_key();
+    let machine_id = machine.to_string();
+    let (hello, mut client_session) = ClientSession::start(&pinned, &machine_id).unwrap();
+    send_text(&mut desktop, &hello).await;
+    let received_hello = recv_text(&mut host).await;
+    let (welcome, mut host_session) =
+        HostSession::accept(&keys, &machine_id, &received_hello).unwrap();
+    send_text(&mut host, &welcome).await;
+    let received_welcome = recv_text(&mut desktop).await;
+    assert!(matches!(
+        client_session.open_frame(&received_welcome).unwrap(),
+        ClientFrame::Welcome
+    ));
+
+    // Chunked attachment-like upload: many binary data frames desktop -> host.
+    let chunk = vec![0x5au8; 4096];
+    for _ in 0..128 {
+        send_binary(&mut desktop, &chunk).await;
+        assert_eq!(recv_binary(&mut host).await.len(), chunk.len());
+    }
+
+    // Concurrent RPC: 4 sealed requests in flight per round, matching the
+    // documented 4-frame outbound queue, for 16 total requests.
+    for round in 0..4 {
+        let mut sent = Vec::new();
+        for slot in 0..4 {
+            let index = round * 4 + slot;
+            let request = Request::post("/rpc", format!(r#"{{"index":{index}}}"#).into_bytes());
+            let outgoing = client_session.seal_request(&request).unwrap();
+            send_text(&mut desktop, &outgoing.frame).await;
+            sent.push(outgoing);
+        }
+        let mut ids = Vec::new();
+        for outgoing in &sent {
+            let forwarded = recv_text(&mut host).await;
+            assert_eq!(forwarded, outgoing.frame);
+            let HostFrame::Request { id, request } = host_session.open_frame(&forwarded).unwrap()
+            else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.path, "/rpc");
+            ids.push(id);
+        }
+        for id in &ids {
+            let reply = host_session
+                .seal_response(
+                    id,
+                    &Response::new(200, Vec::new(), br#"{"ok":true}"#.to_vec()),
+                )
+                .unwrap();
+            send_text(&mut host, &reply).await;
+        }
+        for _ in &ids {
+            let forwarded = recv_text(&mut desktop).await;
+            let ClientFrame::Response { response, .. } =
+                client_session.open_frame(&forwarded).unwrap()
+            else {
+                panic!("expected a response");
+            };
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, br#"{"ok":true}"#);
+        }
+    }
     drop(desktop);
     drop(host);
 }
