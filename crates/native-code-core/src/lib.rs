@@ -16,6 +16,7 @@ pub mod browser_bridge;
 pub mod capabilities;
 pub mod catalog;
 pub mod checkpoint;
+pub mod cloud;
 pub mod computer;
 pub mod computer_bridge;
 pub mod connectors;

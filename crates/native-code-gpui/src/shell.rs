@@ -1,3 +1,4 @@
+mod account;
 mod accounts;
 mod actions;
 mod app_commands;
@@ -832,6 +833,8 @@ pub(crate) struct Shell {
     app_view_events: Vec<Subscription>,
     automation_state: automation_runs::State,
     settings: Option<Entity<crate::settings::SettingsView>>,
+    /// Shared Native Code account state (onboarding, Settings, sidebar).
+    cloud: Entity<crate::cloud_ui::CloudState>,
     /// Whether something Settings shows about the workspace may have changed
     /// since `sync_settings` last read it. Drawing alone never does.
     settings_stale: bool,
@@ -1118,6 +1121,29 @@ impl Shell {
             log::warn!("The vault is unavailable: {error}");
         }
         startup_step!("vault");
+        // Optional Native Code account (self-hosted OIDC; tokens in the Vault).
+        // The process-wide service is not installed by test shells: a test
+        // that needs it injects its own client (see `set_cloud_client`).
+        if !cx.is_test()
+            && let Some(vault) = native_code_core::vault::global()
+        {
+            let accounts = native_code_core::cloud::init_global(
+                vault,
+                native_code_core::cloud::CloudConfig::from_env(),
+            );
+            // Local Vault read plus a background refresh only when a signed-in
+            // session is near expiry; never touches the network when signed out.
+            accounts.reload();
+        }
+        let cloud_client: Arc<dyn crate::cloud_ui::CloudClient> = if cx.is_test() {
+            Arc::new(crate::cloud_ui::NullCloud::new())
+        } else {
+            native_code_core::cloud::global()
+                .map(|accounts| accounts as Arc<dyn crate::cloud_ui::CloudClient>)
+                .unwrap_or_else(|| Arc::new(crate::cloud_ui::NullCloud::new()))
+        };
+        let cloud = cx.new(|cx| crate::cloud_ui::CloudState::new(cloud_client, cx));
+        startup_step!("account");
         // Sandbox provider connections live beside the app data; their API keys
         // live in the Vault above. Shared by Settings and every turn's bridge.
         if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
@@ -1342,6 +1368,7 @@ impl Shell {
             .get(&workspace.project)
             .map(|id| classic_sidebar::ClassicSidebarTab::from_id(id))
             .unwrap_or_default();
+        let cloud_observation = cx.observe(&cloud, |_, _, cx| cx.notify());
         let mut this = Self {
             bots: None,
             quick_open: None,
@@ -1464,6 +1491,7 @@ impl Shell {
             app_view_events: Vec::new(),
             automation_state: Default::default(),
             settings: None,
+            cloud,
             settings_stale: false,
             settings_data_dir: Default::default(),
             feedback_data_dir: remote_dir.clone(),
@@ -1578,6 +1606,7 @@ impl Shell {
                 resource_observation,
                 resource_stops,
                 classic_search_subscription,
+                cloud_observation,
             ],
             session_observations: HashMap::new(),
             generation: Arc::new(AtomicU64::new(0)),
@@ -8129,6 +8158,7 @@ impl Shell {
                         .child(self.unified_sidebar_header(cx))
                         .child(self.virtual_sidebar(cx))
                         .children(live_agents)
+                        .child(self.account_footer_row(cx))
                         .child(self.app_update_footer(cx))
                         // The Focused layout has no project rail footer to hold it.
                         .when(!self.workspace.classic_layout, |d| {

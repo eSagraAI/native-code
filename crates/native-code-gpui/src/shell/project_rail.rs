@@ -289,6 +289,14 @@ impl Shell {
                 .child(self.project_rail_compact_actions(cx))
                 .child(div().min_h(px(8.)).flex_1())
                 .child(
+                    div()
+                        .w_full()
+                        .py(px(3.))
+                        .flex()
+                        .justify_center()
+                        .child(self.account_compact_button("rail-account-compact", cx)),
+                )
+                .child(
                     div().w_full().py(px(6.)).flex().justify_center().child(
                         icon_button("rail-feedback", "Send feedback", "message-square")
                             .debug_selector(|| "rail-feedback".into())
@@ -525,6 +533,7 @@ impl Shell {
             .pl(px(if compact { 8. } else { 6. }))
             .pr_2()
             .flex_shrink_0()
+            .when(!compact, |d| d.child(self.account_footer_row(cx)))
             .when(!compact, |d| {
                 d.children(
                     self.github_star_prompt(cx)

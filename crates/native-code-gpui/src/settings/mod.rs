@@ -82,6 +82,8 @@ pub(crate) struct SettingsContext {
     pub mobile: Option<native_code_core::mobile::Status>,
     /// The pairing code on show.
     pub mobile_invite: Option<native_code_core::mobile::Invite>,
+    /// The shared Native Code account state (onboarding, sidebar, Settings).
+    pub cloud: Option<Entity<crate::cloud_ui::CloudState>>,
 }
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
@@ -107,6 +109,11 @@ impl PartialEq for SettingsContext {
         }
         match (&self.store, &other.store) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
+            (None, Some(_)) | (Some(_), None) => return false,
+            _ => {}
+        }
+        match (&self.cloud, &other.cloud) {
+            (Some(a), Some(b)) if a != b => return false,
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
         }
@@ -338,6 +345,10 @@ pub(crate) struct SettingsView {
     mcp: pages::McpState,
     engines: pages::CustomEnginesState,
     pub(crate) malibu: crate::malibu_ui::MalibuUi,
+    /// The Native Code account entity shared by the shell, onboarding and the
+    /// sidebar; `None` when Settings runs without a shell context.
+    pub(crate) cloud: Option<Entity<crate::cloud_ui::CloudState>>,
+    _cloud_watch: Option<Subscription>,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
@@ -472,6 +483,10 @@ impl SettingsView {
             });
         }));
         let selected_project = ctx.cwd.clone();
+        let cloud = ctx.cloud.clone();
+        let cloud_watch = cloud
+            .as_ref()
+            .map(|cloud| cx.observe(cloud, |_, _, cx| cx.notify()));
         let runtime_data_dir = ctx
             .data_dir
             .clone()
@@ -517,6 +532,8 @@ impl SettingsView {
             binary_anchors: RefCell::default(),
             mcp: pages::McpState::default(),
             malibu: crate::malibu_ui::MalibuUi::new(runtime_data_dir.clone()),
+            cloud,
+            _cloud_watch: cloud_watch,
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
@@ -573,6 +590,7 @@ impl SettingsView {
         this.watch_telegram(cx);
         this.watch_engines(cx);
         this.watch_malibu(cx);
+        this.watch_account(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -626,6 +644,16 @@ impl SettingsView {
                 _ => true,
             };
             self.ctx = ctx;
+            if self.cloud != self.ctx.cloud {
+                self.cloud = self.ctx.cloud.clone();
+                self._cloud_watch = self
+                    .cloud
+                    .as_ref()
+                    .map(|cloud| cx.observe(cloud, |_, _, cx| cx.notify()));
+                if self.section == Section::Account {
+                    self.watch_account(cx);
+                }
+            }
             self.mobile_context_changed(cx);
             if remote_changed {
                 self.leave_connections(cx);
@@ -675,6 +703,7 @@ impl SettingsView {
             self.watch_telegram(cx);
             self.watch_engines(cx);
             self.watch_malibu(cx);
+            self.watch_account(cx);
             if section == Section::Voice {
                 self.voice.loaded = false;
                 self.refresh_voice(cx);
