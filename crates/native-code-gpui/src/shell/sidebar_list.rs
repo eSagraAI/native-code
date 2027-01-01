@@ -963,6 +963,36 @@ impl Shell {
             })
             .when(count > 0, |d| {
                 d.child(
+                    icon_button("team-packs-button", "Team packs", "package")
+                        .debug_selector(|| "sidebar-team-packs".into())
+                        .group("sidebar-bot-add")
+                        .size(px(22.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(bots) = this.bots.clone() {
+                                bots.update(cx, |bots, cx| {
+                                    bots.open_creator(crate::bots::CreatorTab::Packs, window, cx)
+                                });
+                            }
+                        })),
+                )
+                .child(
+                    icon_button("describe-bot-button", "Describe your Bot", "sparkles")
+                        .debug_selector(|| "sidebar-describe-bot".into())
+                        .group("sidebar-bot-add")
+                        .size(px(22.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(bots) = this.bots.clone() {
+                                bots.update(cx, |bots, cx| {
+                                    bots.open_creator(crate::bots::CreatorTab::Describe, window, cx)
+                                });
+                            }
+                        })),
+                )
+                .child(
                     icon_button("new-bot", "New bot", "plus")
                         .debug_selector(|| "sidebar-bot-button".into())
                         .group("sidebar-bot-add")
@@ -1187,6 +1217,23 @@ mod tests {
             .unwrap();
         visual.simulate_click(new.center(), Default::default());
         visual.run_until_parked();
+        visual.refresh().unwrap();
+        // Every New thread entry point opens the chooser first, preloaded with
+        // the current project; nothing starts until the choice is confirmed.
+        assert!(visual.debug_bounds("new-thread-dialog").is_some());
+        window
+            .update(visual, |shell, _, cx| {
+                let project = shell.workspace.project.clone();
+                assert_eq!(shell.workspace.active, Some(active));
+                assert_eq!(
+                    shell.new_thread_selection(cx),
+                    Some((Some(project), new_thread::Mode::Thread))
+                );
+            })
+            .unwrap();
+        let create = visual.debug_bounds("new-thread-create").unwrap();
+        visual.simulate_click(create.center(), Default::default());
+        visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
                 let opened = shell.workspace.active.expect("a new thread opened");
@@ -1194,6 +1241,7 @@ mod tests {
                 let session = shell.session_metadata(opened, cx);
                 assert_eq!(session.summary.cwd, shell.workspace.project);
                 assert!(!session.summary.has_messages);
+                assert!(!shell.new_thread_open(), "the chooser closes once used");
             })
             .unwrap();
         // The classic layout keeps its own header instead.

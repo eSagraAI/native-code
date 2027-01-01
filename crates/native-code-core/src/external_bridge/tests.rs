@@ -543,7 +543,9 @@ fn client_discovers_the_grant_and_talks_to_the_server() {
         }
     });
 
-    let client = Client::discover(Some(&path)).unwrap();
+    // Ignore any turn capability inherited from the harness running the tests:
+    // this test is about discovering an explicit grant.
+    let client = Client::discover_with(|_| None, Some(&path)).unwrap();
     assert_eq!(
         client.call("ping", json!({}), "p-1").unwrap(),
         json!({"app":"native-code"})
@@ -568,6 +570,119 @@ fn client_discovers_the_grant_and_talks_to_the_server() {
 }
 
 #[test]
+fn a_turn_credential_needs_all_three_keys() {
+    use crate::bot::bridge::TurnCredential;
+    assert!(TurnCredential::read(|_| None).is_none());
+    assert!(
+        TurnCredential::read(|key| (key != "NATIVE_CODE_APP_SESSION").then(|| "x".into()))
+            .is_none()
+    );
+    assert!(TurnCredential::read(|_| Some(String::new())).is_none());
+    let full = TurnCredential::read(|_| Some("x".into())).unwrap();
+    assert_eq!(full.session(), "x");
+}
+
+#[test]
+fn a_client_inside_a_turn_calls_as_its_session() {
+    use crate::bot::bridge::TurnCredential;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        writeln!(
+            stream,
+            "{}",
+            json!({"ok":true,"result":{"echo":request["session"]}})
+        )
+        .unwrap();
+        request
+    });
+    let values = [
+        ("NATIVE_CODE_APP_ENDPOINT", endpoint.as_str()),
+        ("NATIVE_CODE_APP_TOKEN", "turn-token"),
+        ("NATIVE_CODE_APP_SESSION", "42"),
+    ];
+    let turn = TurnCredential::read(|key| {
+        values
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_string())
+    })
+    .unwrap();
+    let client = Client {
+        transport: Transport::Turn(turn),
+    };
+    assert_eq!(
+        client.call("ping", json!({}), "p-1").unwrap(),
+        json!({"echo":42})
+    );
+    let request = server.join().unwrap();
+    assert_eq!(request["session"], 42);
+    assert_eq!(request["token"], "turn-token");
+    assert_eq!(request["request_id"], "p-1");
+}
+
+#[test]
+fn a_client_inside_a_turn_never_falls_back_to_the_grant() {
+    let (_dir, path) = temp_grant();
+    let (server, rx) = Server::start(&path).unwrap();
+    // A live grant that must not be used, and a turn capability nothing answers.
+    let deadline = std::time::Instant::now() + Duration::from_millis(400);
+    let dispatcher = std::thread::spawn(move || {
+        let mut calls = 0;
+        while std::time::Instant::now() < deadline {
+            if let Ok(call) = rx.try_recv() {
+                calls += 1;
+                let _ = call.reply.send(Ok(json!({})));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        calls
+    });
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_endpoint = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    let error = Client::discover_with(
+        |key| match key {
+            "NATIVE_CODE_APP_ENDPOINT" => Some(dead_endpoint.clone()),
+            "NATIVE_CODE_APP_TOKEN" => Some("stale".into()),
+            "NATIVE_CODE_APP_SESSION" => Some("7".into()),
+            _ => None,
+        },
+        Some(&path),
+    )
+    .err()
+    .expect("a stale turn capability must not discover the grant");
+    assert!(
+        error.contains("cannot fall back to the external grant"),
+        "{error}"
+    );
+    assert_eq!(dispatcher.join().unwrap(), 0, "the grant was used");
+    drop(server);
+}
+
+#[test]
+fn a_client_outside_a_turn_keeps_using_the_grant() {
+    let (_dir, path) = temp_grant();
+    let (server, rx) = Server::start(&path).unwrap();
+    let dispatcher = std::thread::spawn(move || {
+        while let Ok(call) = rx.recv_blocking() {
+            let _ = call.reply.send(Ok(json!({"session": call.session})));
+        }
+    });
+    let client = Client::discover_with(|_| None, Some(&path)).unwrap();
+    assert_eq!(
+        client.call("ping", json!({}), "p-3").unwrap(),
+        json!({"session": EXTERNAL_SESSION})
+    );
+    drop(server);
+    drop(dispatcher);
+}
+
+#[test]
 fn full_stack_mcp_client_reaches_the_app_over_tcp() {
     let (_dir, path) = temp_grant();
     let (_server, rx) = Server::start(&path).unwrap();
@@ -583,9 +698,10 @@ fn full_stack_mcp_client_reaches_the_app_over_tcp() {
         }
     });
 
+    // Ignore any turn capability inherited from the harness running the tests.
     let mut mcp = mcp_with(Box::new(McpClient {
         explicit: Some(path.clone()),
-        cached: None,
+        cached: Some(Client::discover_with(|_| None, Some(&path)).unwrap()),
     }));
     let init = mcp
         .reply(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))

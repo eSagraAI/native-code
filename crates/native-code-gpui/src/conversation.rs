@@ -300,6 +300,11 @@ pub(crate) struct Conversation {
     sandbox_error: Option<String>,
     /// A provider is connected, so the Environment pill has something to show.
     sandbox_offer: bool,
+    /// Test seam: the shared sandbox service is process-wide, so a test that
+    /// checks the visibility rules must not depend on whether another test
+    /// already initialized it.
+    #[cfg(test)]
+    sandbox_offer_override: Option<bool>,
     /// Cloud sandbox tools are on for this thread.
     sandbox_capable: bool,
     /// This thread's capability overrides, loaded with the session and kept
@@ -876,7 +881,11 @@ impl Conversation {
         });
         perf_prompt(cx);
         let interaction_session = summary.id;
-        let interaction_changes = native_code_core::interact::watch_pending_changes();
+        // The broker's change channels are process-wide. In tests several apps
+        // share one process and scheduler, so a worker in another test must not
+        // wake this task from its thread; the timer is enough there.
+        let interaction_changes =
+            (!cx.is_test()).then(native_code_core::interact::watch_pending_changes);
         let interaction_poll = cx.spawn(async move |this, cx| {
             loop {
                 let visible = this
@@ -896,12 +905,14 @@ impl Conversation {
                 }
                 // Ask/Vault requests wake every conversation immediately; the
                 // timer is only the safety net for other pending changes.
-                interaction::wait_for_changes(
-                    &interaction_changes,
-                    Duration::from_millis(if visible { 2_000 } else { 30_000 }),
-                    cx.background_executor(),
-                )
-                .await;
+                let timeout = Duration::from_millis(if visible { 2_000 } else { 30_000 });
+                match &interaction_changes {
+                    Some(changes) => {
+                        interaction::wait_for_changes(changes, timeout, cx.background_executor())
+                            .await;
+                    }
+                    None => cx.background_executor().timer(timeout).await,
+                }
             }
         });
         let plan_store = store.clone();
@@ -1062,6 +1073,8 @@ impl Conversation {
             sandbox_loaded_at: None,
             sandbox_error: None,
             sandbox_offer: false,
+            #[cfg(test)]
+            sandbox_offer_override: None,
             sandbox_capable: false,
             thread_capabilities: Default::default(),
             backdrop_override: Default::default(),
@@ -6172,10 +6185,11 @@ mod menu_tests {
         let window = conversation(cx);
         window
             .update(cx, |c, _, cx| {
+                c.sandbox_offer_override = Some(false);
                 assert!(!c.environment_visible(cx));
                 c.sandbox_capable = true;
                 assert!(!c.environment_visible(cx), "no provider is connected yet");
-                c.sandbox_offer = true;
+                c.sandbox_offer_override = Some(true);
                 assert!(c.environment_visible(cx));
                 assert_eq!(c.environment_label(cx), "Local");
                 assert_eq!(c.environment_items(cx).len(), 3);

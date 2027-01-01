@@ -7,6 +7,83 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Human approval for connector writes.** `connectors_execute` actions that
+  create, modify, send or delete data now pause on a native in-app approval card
+  (Allow once / Deny) inside the calling session turn; only an explicit Allow
+  once runs the action, once. Deny, cancel, a 300 s timeout or the end of the
+  turn (including Stop) return `NOT EXECUTED` without executing. `confirm: true`
+  is accepted and ignored, and a call without a session turn fails closed.
+  Remote turns show the card on the desktop; CLI/MCP and Codex tool timeouts are
+  raised to 540 s. Direct GitHub/Google Workspace MCP tools keep relying on
+  their own provider permissions.
+- **Per-session identity for external CLI/MCP clients.** A `native-code` CLI or
+  MCP process started inside a turn inherits the turn's `NATIVE_CODE_APP_*`
+  capability and the app treats it as that session (own scope; it cannot resolve
+  its own requests). If the app no longer accepts the capability the lookup fails
+  closed instead of falling back to the external grant.
+- **`backup.export` generates and stores its passphrase.** The operator action
+  now accepts only `{path}`: the app generates a strong CSPRNG passphrase, stores
+  it in the encrypted Vault as `Native Code backup <yyyy-mm-dd HH:MM>` (archive
+  path in the notes) and returns only `{path, bytes, vaultEntry}`. A supplied
+  `passphrase` is rejected without being echoed; if the Vault is not ready the
+  action fails with an actionable error and exports nothing. A failed export
+  removes the Vault entry it created.
+- **Vault export and import in Settings → Vault.** A "Move your vault" group adds
+  Export (masked passphrase + confirmation, native save dialog, background
+  execution, success/error notice) and Import (native open dialog, masked
+  passphrase, confirmation step before merging, notice with added/skipped
+  counts), with one line explaining that this moves a vault between Windows,
+  macOS and Linux.
+- **Describe your Bot and ready-made team packs.** Bot creation and onboarding
+  add a deterministic "Describe your Bot" flow that turns a free-text
+  description into an editable draft (name, role, mascot, color, instructions)
+  reviewed and confirmed before anything is saved, plus 5 team packs (DevOps,
+  Email, Research, Release, Support) that preview three Bots and a room before
+  applying. No network or LLM call is used.
+- **Thin LTO for release builds.** `[profile.release]` now uses
+  `lto = "thin"` and `codegen-units = 1`; `scripts/package-host.sh` opts the
+  remote host packages out (linux-arm64 is built under qemu).
+
+### Changed
+
+- **Roadmap and docs rewritten against the real state.** `docs/ROADMAP.md`
+  records F0–F6 status and the path to v1.0 with Hitos 0–3; `LIMITATIONS.md`,
+  `ARCHITECTURE.md`, `MCP.md`, `BOTS.md`, `PROACTIVITY.md`, `INBOX.md`,
+  `CLI.md`, `ASK_SCREEN.md`, `EMAIL.md`, `CONNECTORS.md`, `BACKUP.md` and
+  `VAULT.md` were updated (mobile is documented as planned, not verified; the
+  updater and row-block transcripts are described as implemented; connector
+  writes document the approval card; Vault export/import and the backup
+  passphrase-in-Vault flow are documented).
+- **Connectors guidance for models** (tool specs, bridge instructions, CLI
+  hints) tells the agent to call a write once, wait for the approval card and
+  never ask the user to confirm with `confirm: true`.
+- **`docs/PERFORMANCE.md`** records the LTO build measurements and the startup
+  CPU profile.
+
+### Fixed
+
+- **Backup summary message count** now reads `bot_blocks` for sessions stored in
+  row blocks and only falls back to `blocks_json` for legacy sessions without a
+  row marker.
+- **Stale `store::bots` tests** now write row-block history (or clear the row
+  marker for the legacy blob case) instead of relying on `blocks_json` being
+  read for new sessions.
+- **GPUI test suite**: fixed the long-failing composer motion, Bot automation
+  and Bot chat image tests; made the login-shell test robust across shell
+  families; removed the parallel flakes in `shell::app_commands` and the GPUI
+  scheduler.
+- **Browser integration test determinism**: turn-credential-aware grant tests
+  in `external_bridge` no longer depend on ambient `NATIVE_CODE_APP_*` variables
+  inherited when tests run inside a Native Code turn.
+- **GPUI test isolation in a single serial process**: test shells no longer
+  install the process-wide connectors and email services, so later email and
+  marketplace tests no longer inherit a previous test's directory and state.
+- **Startup after an unclean shutdown**: the external grant liveness probe now
+  uses a 60 ms loopback timeout instead of 250 ms, removing a ~200 ms wall-time
+  stall on startup when a dead `external-access.json` was left behind.
+
 ## [0.9.5] - 2026-12-31
 
 ### Added

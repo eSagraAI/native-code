@@ -464,12 +464,25 @@ fn a_document_deleted_by_the_desktop_while_its_bot_is_inactive_returns_to_docume
         .unwrap();
     let blocks = json!([{"id":"reply","role":"assistant","text":"Saved it.",
         "artifactCards":[{"id":doc,"kind":"document","title":"Saved document","summary":""}]}]);
+    // New Bot sessions store rows in bot_blocks; the legacy sessions.blocks_json
+    // blob is only read when no bot_transcripts marker exists.
     desktop
-        .execute(
-            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
-            rusqlite::params![original, blocks.to_string()],
-        )
+        .execute("DELETE FROM bot_blocks WHERE session_id=?1", [&original])
         .unwrap();
+    for (seq, block) in blocks.as_array().unwrap().iter().enumerate() {
+        desktop
+            .execute(
+                "INSERT INTO bot_blocks(session_id,seq,block_id,block_json,search_text,is_user,is_draft,content_hash)
+                 VALUES(?1,?2,?3,?4,'',0,0,'')",
+                rusqlite::params![
+                    original,
+                    seq as i64 + 1,
+                    block["id"].as_str().unwrap(),
+                    block.to_string()
+                ],
+            )
+            .unwrap();
+    }
     s.manager.update(cx, |m, cx| m.refresh_work(&s.id, cx));
     cx.run_until_parked();
     let listed = |cx: &mut TestAppContext| {
@@ -6643,6 +6656,9 @@ fn template_import_modal_previews_conflict_toggles_overwrite_and_cancels(cx: &mu
 #[gpui::test]
 fn bot_chat_renders_the_pending_agent_interaction_card_above_its_composer(cx: &mut TestAppContext) {
     use native_code_core::interact::{AskDecision, AskInput, AskItem, AskKind, AskOption};
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let s = setup(cx);
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();

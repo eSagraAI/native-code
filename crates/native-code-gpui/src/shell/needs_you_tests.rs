@@ -56,6 +56,9 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui::test]
 fn an_approval_is_listed_counted_and_allowed_from_the_inbox(cx: &mut TestAppContext) {
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, session, _) = window(cx);
     let received = window
@@ -96,6 +99,9 @@ fn an_approval_is_listed_counted_and_allowed_from_the_inbox(cx: &mut TestAppCont
 
 #[gpui::test]
 fn the_keyboard_opens_the_inbox_and_denies(cx: &mut TestAppContext) {
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, session, _) = window(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -126,6 +132,9 @@ fn the_keyboard_opens_the_inbox_and_denies(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_bot_sees_its_own_requests_but_not_another_bots(cx: &mut TestAppContext) {
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, session, _) = window(cx);
     window
@@ -154,6 +163,9 @@ fn a_bot_sees_its_own_requests_but_not_another_bots(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn agents_may_only_deny_until_the_user_lets_them_answer(cx: &mut TestAppContext) {
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, session, other) = window(cx);
     let received = window
@@ -254,6 +266,9 @@ fn isolated_session(shell: &mut Shell, cx: &mut Context<Shell>) -> i64 {
 #[gpui::test]
 fn an_ask_user_request_is_answered_from_outside_its_chat(cx: &mut TestAppContext) {
     use native_code_core::interact::{AskInput, AskItem, AskKind, ask_service};
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, _, _) = window(cx);
     let session = window
@@ -334,6 +349,9 @@ fn an_ask_user_request_is_answered_from_outside_its_chat(cx: &mut TestAppContext
 
 #[gpui::test]
 fn an_empty_inbox_shows_its_quiet_placeholder(cx: &mut TestAppContext) {
+    let _guard = crate::conversation::interaction::INTERACT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     bind(cx);
     let (window, _session, _) = window(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

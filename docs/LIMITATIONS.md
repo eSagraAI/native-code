@@ -31,9 +31,9 @@ resume el estado real; el registro de verificaciones está en
   `scripts/package-host.sh` en equipos propios y `npm run release` los exige en
   `dist/host` con su SHA-256 verificado. El proceso de release es local y
   reproducible (`npm run release`, con `--dry-run`), con feed `latest.json`
-  firmado con clave propia y updater nativo. La primera release firmada real
-  (con clave privada y, si procede, certificado Authenticode del mantenedor)
-  queda pendiente de ejecutar el proceso; ver [`RELEASES.md`](RELEASES.md).
+  firmado con clave propia y updater nativo. Las releases se publican con el
+  feed firmado desde `v0.9.0` (2026-12-29); la firma de código sigue pendiente;
+  ver [`RELEASES.md`](RELEASES.md).
 - **Regeneración de bundles del editor**: `native-editor.js`, `native-format.js`,
   `editor-palettes.json`, `settings-arcade.js` y su licencia se regeneran con
   `npm run editor:build` desde `scripts/editor-tools/` (F2). Para regenerarlos
@@ -148,9 +148,8 @@ Advertencias:
 - **Windows 10/11 x64** es el objetivo activo de desarrollo y verificación.
   Estado actual de la suite, Clippy y formateo en [`VERIFICATION.md`](VERIFICATION.md).
   Se sigue pendiente: firma Authenticode con un certificado real del mantenedor
-  (el flujo está implementado y probado con herramientas simuladas), primera
-  publicación real del feed firmado (no se publican releases desde el repo de
-  desarrollo) y prueba interactiva con datos reales; la instalación,
+  (el flujo está implementado y probado con herramientas simuladas) y prueba
+  interactiva con datos reales; la instalación,
   actualización y desinstalación silenciosa del instalador NSIS sí se prueba
   localmente. Quedan pendientes la lectura de preferencias WebView2 con un
   perfil real de Windows (solo hay cobertura con fixtures sintéticos), el cierre
@@ -185,7 +184,8 @@ Advertencias:
   - El icono `Assets.car` Liquid Glass de macOS 26 queda pendiente; el bundle
     usa `icon.icns`.
   - Un vault de Windows (DPAPI) o de Linux (Secret Service) no se abre en
-    macOS, ni al revés: se lleva con un export cifrado con passphrase.
+    macOS, ni al revés: se lleva con un export cifrado con passphrase desde
+    **Settings → Vault** (Export vault / Import vault).
   - Con firma **ad-hoc**, cada compilación tiene un CDHash distinto: macOS
     vuelve a pedir los permisos de Grabación de pantalla, AppleEvents y Llavero
     tras actualizar. Al abrir con una build nueva un vault del Llavero creado
@@ -212,7 +212,8 @@ Advertencias:
   - El navegador integrado usa el Chrome, Chromium, Edge o Brave del equipo.
     Computer Use sobre este PC pide X11 y accesibilidad (AT-SPI), y no se ha
     probado aquí.
-  - Un vault DPAPI de Windows no se abre en Linux: se lleva con un export cifrado.
+  - Un vault DPAPI de Windows no se abre en Linux: se lleva con un export
+    cifrado desde **Settings → Vault** (Export vault / Import vault).
   - Los paquetes no van firmados con GPG ni hay repositorio apt o rpm. El `.rpm` se
     puede generar, pero no se ha instalado en una distribución real.
   - ARM64 comparte el código y los scripts; no se ha compilado en esta versión.

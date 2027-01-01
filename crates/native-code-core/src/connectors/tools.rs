@@ -1,14 +1,57 @@
 //! Execution of the connectors tools exposed to models. Every reply is compact
 //! JSON and never contains API keys or OAuth tokens.
-use super::service::ConnectorsService;
+use super::approval;
+use super::service::{is_risky_tool, ConnectorsService};
 use super::tool_spec::{documentation_text, TOOL_NAMES};
 use super::types::{BackendPreference, ConnectOutcome};
+use crate::interact::AskService;
 use serde_json::{json, Value};
 
+/// Runs a connectors tool outside any session turn. An action that creates,
+/// modifies, sends or deletes data is refused here: there is nobody to ask.
+/// Session turns use [`execute_for_session`], which pauses for the user.
 pub fn execute(
     tool: &str,
     arguments: &Value,
     service: &ConnectorsService,
+) -> Result<String, String> {
+    dispatch(tool, arguments, service, None)
+}
+
+/// Runs a connectors tool inside the turn of `session`. An action that
+/// creates, modifies, sends or deletes data pauses for the user's decision on
+/// an in-app approval card; the agent cannot approve it itself.
+pub fn execute_for_session(
+    tool: &str,
+    arguments: &Value,
+    service: &ConnectorsService,
+    session: i64,
+) -> Result<String, String> {
+    execute_in_turn(
+        tool,
+        arguments,
+        service,
+        session,
+        crate::interact::ask_service(),
+    )
+}
+
+/// [`execute_for_session`] against a given question broker.
+pub(crate) fn execute_in_turn(
+    tool: &str,
+    arguments: &Value,
+    service: &ConnectorsService,
+    session: i64,
+    broker: &AskService,
+) -> Result<String, String> {
+    dispatch(tool, arguments, service, Some((broker, session)))
+}
+
+fn dispatch(
+    tool: &str,
+    arguments: &Value,
+    service: &ConnectorsService,
+    turn: Option<(&AskService, i64)>,
 ) -> Result<String, String> {
     if !TOOL_NAMES.contains(&tool) {
         return Err(format!(
@@ -26,7 +69,23 @@ pub fn execute(
         "connectors_docs" => Ok(documentation_text()),
         "connectors_list" => list(&arguments, service),
         "connectors_search" => search(&arguments, service),
-        "connectors_execute" => execute_action(&arguments, service),
+        "connectors_execute" => {
+            let input = parse_execute(&arguments)?;
+            if is_risky_tool(&input.slug) {
+                let Some((broker, session)) = turn else {
+                    return Err(approval::no_session(&input.slug));
+                };
+                approval::request(
+                    broker,
+                    session,
+                    &input.slug,
+                    &input.arguments,
+                    input.account.as_deref(),
+                    approval::APPROVAL_WAIT,
+                )?;
+            }
+            execute_action(&input, service)
+        }
         "connectors_connect" => connect(&arguments, service),
         "connectors_test" => test(&arguments, service),
         "connectors_set_backend" => set_backend(&arguments, service),
@@ -144,20 +203,33 @@ fn search(arguments: &Value, service: &ConnectorsService) -> Result<String, Stri
     ))
 }
 
-fn execute_action(arguments: &Value, service: &ConnectorsService) -> Result<String, String> {
-    let tool_slug = text(arguments, "tool_slug", 120)?;
-    let arguments_value = match arguments.get("arguments") {
+/// What one `connectors_execute` call carries. `confirm` is accepted for
+/// compatibility and ignored: the user approves on the card, not the agent.
+struct ExecuteInput {
+    slug: String,
+    arguments: Value,
+    account: Option<String>,
+}
+
+fn parse_execute(arguments: &Value) -> Result<ExecuteInput, String> {
+    let slug = text(arguments, "tool_slug", 120)?
+        .trim()
+        .to_ascii_uppercase();
+    let account = optional_text(arguments, "account", 120)?;
+    let arguments = match arguments.get("arguments") {
         None | Some(Value::Null) => json!({}),
         Some(value) if value.is_object() => value.clone(),
         Some(_) => return Err("arguments must be a JSON object.".into()),
     };
-    let confirm = arguments
-        .get("confirm")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let account = optional_text(arguments, "account", 120)?;
-    let result =
-        service.execute_action(&tool_slug, &arguments_value, confirm, account.as_deref())?;
+    Ok(ExecuteInput {
+        slug,
+        arguments,
+        account,
+    })
+}
+
+fn execute_action(input: &ExecuteInput, service: &ConnectorsService) -> Result<String, String> {
+    let result = service.execute_action(&input.slug, &input.arguments, input.account.as_deref())?;
     Ok(encode(&result))
 }
 
@@ -346,24 +418,50 @@ mod tests {
         assert!(connect.contains("\"browser_opened\":true"));
         assert!(connect.contains("\"alias\":\"Personal\""));
 
+        // A write is refused without a session turn, whatever `confirm` says.
         let refused = execute(
-            "connectors_execute",
-            &json!({"tool_slug": "SLACK_POST_MESSAGE", "arguments": {"channel": "C1"}}),
-            &service,
-        )
-        .unwrap_err();
-        assert!(refused.contains("CONFIRMATION REQUIRED"));
-        let executed = execute(
             "connectors_execute",
             &json!({
                 "tool_slug": "SLACK_POST_MESSAGE",
                 "arguments": {"channel": "C1"},
-                "confirm": true,
-                "account": "team"
+                "confirm": true
             }),
             &service,
         )
-        .unwrap();
+        .unwrap_err();
+        assert!(
+            refused.starts_with("NOT EXECUTED: SLACK_POST_MESSAGE"),
+            "{refused}"
+        );
+        // Inside a session turn it waits for the user's Allow once.
+        let broker = approval::testing::private_broker();
+        let worker = {
+            let service = Arc::clone(&service);
+            std::thread::spawn(move || {
+                execute_in_turn(
+                    "connectors_execute",
+                    &json!({
+                        "tool_slug": "SLACK_POST_MESSAGE",
+                        "arguments": {"channel": "C1"},
+                        "account": "team"
+                    }),
+                    &service,
+                    51,
+                    broker,
+                )
+            })
+        };
+        let card = approval::testing::pending_approval(broker, 51).expect("no approval card");
+        assert_eq!(card.title, "Allow Slack: post message?");
+        broker
+            .resolve_request(
+                &card.id,
+                crate::interact::AskDecision::Answer {
+                    answers: vec![vec![approval::ALLOW.to_owned()]],
+                },
+            )
+            .unwrap();
+        let executed = worker.join().unwrap().unwrap();
         assert!(executed.contains("1.2"));
         assert!(!executed.contains("comp-key-fixture"));
 

@@ -172,6 +172,14 @@ impl SettingsView {
             active.push(empty("bot", "No Bots yet", None, None).into_any_element());
         }
         let template_controls = vec![
+            secondary_button("describe-bot", "Describe…", false, false)
+                .debug_selector(|| "settings-describe-bot".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::DescribeBot)))
+                .into_any_element(),
+            secondary_button("team-packs", "Team packs…", false, false)
+                .debug_selector(|| "settings-team-packs".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::TeamPacks)))
+                .into_any_element(),
             secondary_button("import-bot-template", "Import…", false, false)
                 .debug_selector(|| "settings-import-template".into())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportBotTemplate)))
@@ -185,7 +193,10 @@ impl SettingsView {
             Some("bot-templates"),
             false,
             "Templates",
-            Some("Share a Bot, or the whole team, as a file.".into()),
+            Some(
+                "Draft a Bot from a description, start from a team pack, or share a Bot or team as a file."
+                    .into(),
+            ),
             template_controls,
         ));
         let mut groups = vec![

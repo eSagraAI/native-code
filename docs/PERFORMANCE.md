@@ -469,3 +469,68 @@ Not done / not verified:
   threads not identified in this pass. Threads could not be named through
   `GetThreadDescription` (Rust thread names are not exposed on this Windows
   build).
+
+## LTO y arranque en release (2027-01-01, Hito 0)
+
+Medido en Windows 10.0.26300 x64 (16 núcleos lógicos, Rust 1.100.1) con el
+binario **release** del worktree `NativeCode-wt-hito0`, compilado con el nuevo
+perfil (`lto = "thin"`, `codegen-units = 1`) y con el opt-out de
+`scripts/package-host.sh` para los paquetes del host remoto. Los hilos/etapas
+se perfilaron con el registro de frames (`NATIVE_CODE_FRAME_LOG`), las líneas
+`Startup:` del log de la app (los pasos de `Shell::new_with_metadata` ahora
+aparecen también en el resumen INFO) y muestreo de CPU por hilo cada ~100 ms.
+El muestreo de CPU por hilo se hace desde PowerShell con
+`Process.TotalProcessorTime`/`Process.Threads`; los nombres de hilo de Rust no
+se exponen por `GetThreadDescription` en esta build.
+
+### Build y tamaño
+
+| Medida | Base v0.9.5 | Con LTO thin + 1 CGU |
+| --- | --- | --- |
+| `native-code.exe` release | 139 361 280 B (portable) | **131 122 176 B** (−8 239 104 B, −5,9 %) |
+| Instalador NSIS | 29 437 252 B | no reempaquetado en esta pasada |
+| Build en frío (`cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --release --bin native-code`, `CARGO_TARGET_DIR` temporal vacío, jobs por defecto) | — | **975 s (16 min 14 s)**, con otra compilación de tests concurrente en la misma máquina |
+
+El binario se verificó con `--version` (`Native Code 0.9.5`). No se generó
+instalador ni paquete portable nuevo en esta pasada.
+
+### Arranque (CPU del proceso, muestra de 6 s)
+
+Perfil aislado (`NATIVE_CODE_DATA_DIR` temporal, `--dev-data --cwd <temp>`),
+binario release con LTO, `TotalProcessorTime` muestreada cada ~100 ms y proceso
+matado por PID al acabar la muestra (nunca contra los datos del usuario).
+
+| Perfil | Total CPU (6 s) | 1.er segundo | 2.º segundo | 3.er segundo | Primer frame |
+| --- | --- | --- | --- | --- | --- |
+| Primera ejecución (onboarding visible) | 3,922–4,094 s | 1,328–1,547 s | 2,188–2,234 s | 0,141–0,406 s | empezado 570–578 ms, presentado 676–677 ms |
+| Perfil ya usado (sin onboarding) | 2,063–2,359 s | 0,922–0,969 s | 1,000–1,141 s | 0,078–0,234 s | empezado ~622 ms |
+| Instalada v0.9.5 sin LTO, mismo perfil usado | 1,953–2,141 s | 1,563–1,781 s | 344–359 ms | 16–31 ms | empezado 620–627 ms, presentado 627–644 ms |
+
+- El objetivo `< 1,5 s` **no se alcanza**: el perfil usado queda en
+  2,06–2,36 s y la primera ejecución en 3,9–4,1 s. LTO no cambia el arranque
+  (coincide con la auditoría anterior: 438 vs 408 ms en el primer frame); su
+  beneficio medido es el tamaño del ejecutable.
+- `Shell::new_with_metadata` tarda 72–75 ms en frío y 301–310 ms en el perfil
+  usado; de esos ~300 ms, **261 ms son espera de pared sin CPU** en
+  `external_bridge::Server::start`: la sonda `grant_is_live` conecta con
+  `connect_timeout(250 ms)` al endpoint de un `external-access.json` muerto que
+  dejó una ejecución matada. El timeout se redujo a 60 ms (un listener loopback
+  vivo acepta de inmediato), lo que recorta ~200 ms de arranque tras un cierre
+  sucio; no cambia el CPU total.
+- El resto de pasos de la app suma poco: `connectors` 9–13 ms, `email` 5–13 ms,
+  `webhooks` 1–14 ms, `telegram` 1–8 ms, `bots` 2–3 ms, `vault` 1–3 ms; el
+  resto de servicios <1 ms cada uno. `active session` 0 ms en este perfil.
+- En el registro de frames del perfil usado, el hilo principal consume
+  `main=` 0–10 % durante los primeros segundos (en el primer segundo, `draw` medio 2,5–2,8 ms, máximo 15–18 ms). La primera ejecución con onboarding dibuja a
+  16–18 fps con `draw` medio 62–72 ms y máximo 134–136 ms en el primer segundo
+  (`InkField` + animaciones), lo que explica sus ~2 s de CPU extra.
+- El muestreo por hilo (resolución ~0,1–0,5 s desde PowerShell) apunta el CPU
+  restante a hilos de plataforma/GPU: uno de ~0,5 s que nace al crear la
+  ventana y muere ~1,2 s después, otro persistente de ~0,25–0,33 s (renderer
+  DirectX/DirectComposition) y varios workers de ≤0,16 s. No hay tareas de la
+  app por encima de ~30 ms fuera de `Shell::new`; sin nombres de hilo nativos no
+  se puede atribuir cada worker a un componente concreto.
+- Conclusión honesta: el arranque sigue por encima de 1,5 s de CPU y el margen
+  está en el renderizador/plataforma (GPUI/DirectX/DirectWrite) y en la
+  animación de onboarding del primer arranque, no en los servicios de la app.
+  El hook `Startup:` del log permite seguir midiendo por etapas.

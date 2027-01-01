@@ -265,6 +265,39 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// Stores conversation blocks in the row-block tables every new session uses.
+    fn write_blocks(store: &Store, session: &str, blocks: &serde_json::Value) {
+        for (seq, block) in blocks.as_array().unwrap().iter().enumerate() {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO bot_blocks(session_id,seq,block_id,block_json,search_text,is_user,is_draft,content_hash) VALUES(?1,?2,?3,?4,'',0,0,'')",
+                    rusqlite::params![
+                        session,
+                        i64::try_from(seq).unwrap(),
+                        block["id"].as_str().unwrap(),
+                        block.to_string()
+                    ],
+                )
+                .unwrap();
+        }
+    }
+
+    /// Removes the row marker and writes the legacy single-blob layout instead.
+    fn write_legacy_blocks(store: &Store, session: &str, blocks: &serde_json::Value) {
+        store
+            .conn
+            .execute("DELETE FROM bot_transcripts WHERE session_id=?1", [session])
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+                rusqlite::params![session, blocks.to_string()],
+            )
+            .unwrap();
+    }
+
     #[test]
     fn hidden_bot_summary_preserves_original_session_and_provider() {
         let store = Store::open_desktop(Path::new(":memory:")).unwrap();
@@ -304,13 +337,7 @@ mod tests {
             {"id":"c","role":"visual","text":visual("Deploys per week"),"sentAt":20},
             {"id":"d","role":"visual","text":"not a visual"}
         ]);
-        store
-            .conn
-            .execute(
-                "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
-                rusqlite::params![original, blocks.to_string()],
-            )
-            .unwrap();
+        write_blocks(&store, &original, &blocks);
         let (documents, launches) = store.bot_work(bot.id).unwrap().unwrap();
         assert!(launches.is_empty());
         assert_eq!(documents.len(), 1);
@@ -325,7 +352,7 @@ mod tests {
     #[test]
     fn desktop_work_uses_saved_block_references_and_note_bodies_without_mutation() {
         use serde_json::json;
-        for indexed in [false, true] {
+        for legacy in [false, true] {
             let store = Store::open_desktop(Path::new(":memory:")).unwrap();
             let bot = store.create("codex", "/bot").unwrap();
             let child = store.create("claude", "/moved-project").unwrap();
@@ -336,36 +363,10 @@ mod tests {
                 {"id":"assistant","role":"assistant","text":"Done"}
             ]);
             store.conn.execute("INSERT INTO notes(id,slug,title,body,tags_json,created_at,updated_at,content_kind,artifact_kind) VALUES('existing-artifact','existing-artifact','Saved title','<h1>Actual HTML</h1>','[]',10,20,'artifact','html')", []).unwrap();
-            if indexed {
-                store.conn.execute_batch("CREATE TABLE bot_transcripts(session_id TEXT PRIMARY KEY); CREATE TABLE bot_blocks(session_id TEXT,seq INTEGER,block_json TEXT);").unwrap();
-                store
-                    .conn
-                    .execute(
-                        "INSERT INTO bot_transcripts(session_id) VALUES(?1)",
-                        [&original],
-                    )
-                    .unwrap();
-                for (seq, block) in blocks.as_array().unwrap().iter().enumerate() {
-                    store
-                        .conn
-                        .execute(
-                            "INSERT INTO bot_blocks VALUES(?1,?2,?3)",
-                            rusqlite::params![
-                                original,
-                                i64::try_from(seq).unwrap(),
-                                block.to_string()
-                            ],
-                        )
-                        .unwrap();
-                }
+            if legacy {
+                write_legacy_blocks(&store, &original, &blocks);
             } else {
-                store
-                    .conn
-                    .execute(
-                        "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
-                        rusqlite::params![original, blocks.to_string()],
-                    )
-                    .unwrap();
+                write_blocks(&store, &original, &blocks);
             }
             let before = store.shared_blocks(bot.id).unwrap();
             let (documents, launches) = store.bot_work(bot.id).unwrap().unwrap();

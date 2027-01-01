@@ -155,3 +155,11 @@ opt-level = 1
 
 [profile.native-dev.package.native-code-gpui]
 opt-level = 1
+
+# Release builds link with thin LTO and one codegen unit, which trades release
+# build time for a smaller binary. `lto` cannot be scoped to one package, so the
+# remote host packages opt out in scripts/package-host.sh (the linux-arm64 one
+# is built under qemu). Numbers are in docs/PERFORMANCE.md.
+[profile.release]
+lto = "thin"
+codegen-units = 1

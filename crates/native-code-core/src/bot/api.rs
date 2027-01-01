@@ -78,8 +78,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "mcp.add" | "mcp.update" => "name server enabled",
         "mcp.remove" | "mcp.test" => "name",
         "mcp.import" => "provider name",
-        "backup.inspect" => "path",
-        "backup.export" | "backup.restore" => "path passphrase",
+        "backup.inspect" | "backup.export" => "path",
+        "backup.restore" => "path passphrase",
         "automations.list" => "project limit offset",
         "automations.read" | "automations.pause" | "automations.resume" | "automations.run"
         | "automations.delete" | "automations.undo" => "id",
@@ -121,11 +121,21 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if !std::path::Path::new(path).is_absolute() {
             return Err("Provide an absolute .ncbak file path".into());
         }
-        if matches!(action, "backup.export" | "backup.restore") {
+        if action == "backup.restore" {
             let passphrase = input.get("passphrase").and_then(Value::as_str);
             if !passphrase.is_some_and(|value| (8..=1024).contains(&value.len())) {
                 return Err("Provide a passphrase of at least 8 characters".into());
             }
+        }
+        if action == "backup.export"
+            && input
+                .as_object()
+                .is_some_and(|fields| fields.contains_key("passphrase"))
+        {
+            return Err(
+                "backup.export does not take a passphrase; it generates one and stores it in the Vault."
+                    .into(),
+            );
         }
     }
     for (key, value) in input.as_object().ok_or("Input must be an object")? {

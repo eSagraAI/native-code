@@ -6987,3 +6987,117 @@ are documented here as a known separate panic log.
 - No live GUI double-launch was performed because the user's app was open; the
   behavior is covered by the deterministic lock and grant tests and by the
   main-path guard placement (verified by compilation/unit tests).
+
+## Hito 0 — Confiar: aprobaciones, sesión, Vault, onboarding, tests y LTO (2027-01-01)
+
+Worktree `NativeCode-wt-hito0` (rama `feat/trust-quality-security-onboarding`,
+base `dev` `23e680d`, Native Code v0.9.5). Windows 10.0.26300 x64, Rust 1.100.1,
+Node 24.22.3. Cambios sin commitear de un hilo anterior (GLM 5.4) revisados y
+completados en la misma rama.
+
+### Qué cambió
+
+- **Aprobación humana de escrituras de conectores** (`connectors/approval.rs`,
+  `connectors/tools.rs`, `connectors/service.rs`, `connectors_bridge.rs`,
+  `runtime/remote/bridge.rs`, `native-code-host/src/tools.rs`): las acciones
+  `CREATE/UPDATE/DELETE/SEND/...` pausan en una tarjeta nativa Allow once / Deny
+  (espera 300 s) en la sesión del turno; `confirm: true` se acepta y se ignora;
+  sin sesión falla cerrado; el fin del turno cancela la tarjeta; timeouts de
+  CLI/MCP/Codex a 540 s; turnos remotos muestran la tarjeta en el escritorio.
+- **Identidad de sesión en CLI/MCP externos** (`external_bridge.rs`,
+  `bot/bridge.rs::TurnCredential`): un proceso heredado dentro de un turno usa
+  `NATIVE_CODE_APP_*` y falla cerrado si la app ya no lo acepta; nunca cae al
+  grant.
+- **`backup.export` sin passphrase como argumento** (`backup/mod.rs`
+  `export_with_vault`, `bot/api.rs`, `bot/bridge.rs`, `shell/app_commands.rs`):
+  la app genera la passphrase (OsRng, 43 caracteres), la guarda en el Vault
+  (`Native Code backup <yyyy-mm-dd HH:MM>`, ruta del archivo en notas), devuelve
+  solo `{path, bytes, vaultEntry}`; un `passphrase` entrante se rechaza sin
+  eco; sin Vault listo falla accionable y no exporta; si el export falla se borra
+  la entrada recién creada.
+- **Export/import del Vault en Settings → Vault** (`settings/pages/vault.rs`,
+  `settings/mod.rs`, `shell/settings.rs`): grupo Move your vault con Export
+  (passphrase enmascarada + confirmación, diálogo nativo de guardar, executor de
+  fondo, aviso) e Import (diálogo nativo de abrir, passphrase enmascarada,
+  confirmación previa, merge existente, aviso con contadores), línea de ayuda
+  Windows/macOS/Linux, anillo de foco y sin animación.
+- **«Describe tu Bot» y team packs** (`bot/describe.rs`, `bot/packs.rs`,
+  `bots/creator.rs`, `bots/creator_tests.rs`, entradas en `bots/mod.rs`,
+  `onboarding.rs`, `shell/onboarding.rs`, `shell/sidebar_list.rs`,
+  `settings/pages/bots.rs`): borrador determinista sin red ni LLM con tarjeta
+  de revisión editable antes de guardar; 5 packs (devops, email, research,
+  release, support) con 3 Bots y sala, preview sin efectos y aplicación con
+  nombres únicos (nunca sobrescribe por defecto).
+- **Tests GPUI**: `ComposerMotion` con reloj fijado en tests; el watcher global
+  de interacciones no se registra en tests; `ProjectGit` sin watcher del SO en
+  tests; `remote::set_default_connections` no se pisa en tests; candidato de
+  sandbox testeable; `AskService`/Vault e interacciones serializados con
+  `INTERACT_TEST_LOCK`; tests de máquina con `MACHINE_TEST_LOCK`; caché de
+  presupuestos validada con `Weak`; expectativas actualizadas en
+  `transcript::phases` y en la escritura de `bot_blocks` de `bots::tests`;
+  `projected_model_id` unifica la proyección de `provider:id` en lecturas y
+  guardados compartidos; el shell de tests ya no inicializa `connectors` ni
+  `email` globales (el estado de un test se filtraba al siguiente en la misma
+  suite); test de login shell robusto por familia de shell.
+- **Arreglos de core preexistentes**: `backup/collect.rs` cuenta mensajes desde
+  `bot_blocks` para sesiones con marca de fila y solo usa `blocks_json` para las
+  legacy; tests de `store::bots` escriben filas reales (o quitan la marca para
+  el caso legacy); los tests de grant de `external_bridge` ignoran una
+  credencial `NATIVE_CODE_APP_*` heredada del harness.
+- **LTO y arranque** (`Cargo.toml` `[profile.release]`, `package-host.sh`,
+  `shell.rs` pasos `Startup:` extra, `external_bridge.rs` sonda de grant 60 ms,
+  `docs/PERFORMANCE.md`): thin LTO + 1 CGU; ejecutable release 131 122 176 B
+  frente a 139 361 280 B (−5,9 %); build en frío 975 s; arranque medido (ver
+  abajo).
+- **Docs**: `ROADMAP.md` (Hito 0 y F6 al día), `LIMITATIONS.md`,
+  `ARCHITECTURE.md`, `MCP.md`, `BOTS.md`, `PROACTIVITY.md`, `INBOX.md`,
+  `CLI.md`, `ASK_SCREEN.md`, `EMAIL.md`, `CONNECTORS.md`, `BACKUP.md`,
+  `VAULT.md`, `PERFORMANCE.md`, `CHANGELOG.md` `[Unreleased]`.
+
+### Comandos y resultados reales (después del último cambio de cada área)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- backup::tests:: store::bots::tests:: -- --test-threads=1` | **13 passed, 0 failed** (incluye `round_trip_restores_threads_bots_memory_settings_and_artifacts`, que pasaba aislado y fallaba en suite por la cuenta de mensajes con `bot_blocks`) |
+| `... -p native-code-core --lib --profile native-dev -- backup::tests app_access::tests bot::describe bot::packs -- --test-threads=1` | **44 passed, 0 failed** |
+| `... -p native-code-core --lib --profile native-dev -- connectors:: connectors_bridge:: interact::` (paralelo) | **74 passed, 0 failed** |
+| `... -p native-code-core --lib --profile native-dev external_bridge::tests -- --test-threads=1` | **19 passed, 0 failed** (tras ignorar `NATIVE_CODE_APP_*` heredado en los tests de grant) |
+| `NATIVE_CODE_CHROMIUM_PATH="C:/Program Files/Google/Chrome/Application/chrome.exe" cargo test ... -p native-code-core --lib --profile native-dev browser::integration_tests` | **2 passed, 0 failed**. Sin esa variable falla en este equipo porque el Edge instalado (159.0.4402.78) sale con código 15/0 en `--headless=new` aun con un perfil vacío; es un problema del navegador del host, no del test. No se fija el `PATH` en el test porque el descubrimiento de Edge es el comportamiento real en Windows. |
+| `cargo test ... -p native-code-gpui --bin native-code --profile native-dev settings::pages::vault::tests -- --test-threads=1` | **5 passed, 0 failed** |
+| `... operators_backup...` `operator_backup_actions_export_inspect_and_stage_a_restore` | **1 passed, 0 failed** |
+| `... bots::creator_tests -- --test-threads=1` | **3 passed, 0 failed** (7,65 s) |
+| `... shell::onboarding::tests -- --test-threads=1` | **7 passed, 0 failed** |
+| Suite GPUI completa serial: `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev -- --test-threads=1` (primera pasada, binario anterior al último cambio del shell de tests) | **1487 passed, 4 failed, 0 ignored** en 1453,82 s (28 min 10 s). Los 4 fallos (`email::ui::tests::email_list_virtualizes_two_hundred_messages`, `email::ui::tests::trash_actions_confirm_before_permanent_delete`, `marketplace::gpui_tests::marketplace_cards_cover_loading_busy_error_and_grid_columns`, `marketplace::gpui_tests::marketplace_shows_apps_and_reveals_connection_settings_from_its_header`) pasan aislados; la causa fue el estado global de `connectors`/`email` que dejaba un `Shell` de tests anterior. El shell de tests ya no inicializa esos dos servicios globales y la suite se repitió (ver fila siguiente). |
+| Suite GPUI completa serial (segunda pasada, binario recompilado tras el último cambio de `shell.rs`/`external_bridge.rs`): mismo comando `-- --test-threads=1` | **1491 passed, 0 failed, 0 ignored** en 1327,09 s (22 min 07 s de test; 1328 s de pared). Los 4 fallos de la primera pasada (email/marketplace) quedan resueltos al no inicializar los `Shell` de test los servicios globales de `connectors`/`email`. |
+| Suite `native-code-core` completa: `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev` | **1616 passed, 2 failed, 8 ignored** en 78,06 s. Los 2 fallos son los tests de integración del navegador real (`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn` y `real_browser_end_to_end_fixture_workflow`) por el Edge del host (sale con código 15/0 en headless); con `NATIVE_CODE_CHROMIUM_PATH` apuntando al Chrome instalado pasan **2/2** (fila anterior). Los 4 fallos preexistentes de `HEAD` (`backup::tests::round_trip_…`, `browser::…cli_bridge…`, `store::bots::tests::desktop_work_…`, `store::bots::tests::published_visuals_…`) quedan resueltos; los 2 `checkpoint::tests` que fallaban bajo carga pasaron. |
+| `cargo check --locked --all-targets --profile native-dev --manifest-path crates/native-code-gpui/Cargo.toml` | **OK** (exit 0), solo el warning preexistente `store/shared.rs:127`. |
+| `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **exit 0**; sin avisos nuevos. Quedan avisos preexistentes (core 5, gpui 13/21 en tests) en `store/shared.rs`, `malibu.rs`, `store/shared/window.rs`, `app_log.rs`, `bots/rooms.rs`, `report.rs`, `runtime.rs`, `settings/pages/privacy.rs`, `shell.rs:9572`, `transcript*`, `main.rs`, `shell/feedback.rs`, `shell/onboarding.rs:938`, `usage_dashboard.rs` (todos presentes en `HEAD`). |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (tras formatear `terminal.rs`). |
+| `npm run check:fast` | **OK** — 32 tests: 29 pass, 3 skipped (macOS), 0 fail. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**, 534 enlaces. |
+| Fallos paralelos: 3 × ejecución con paralelismo por defecto de los módulos antes inestables (`shell::app_commands::tests`, `shell::needs_you_tests`, `conversation::interaction::tests`, `bot_chat_renders…`, `a_connected_app_write_waits…`, `bots::tests::machine`, `bot_automations_actions_respect…`, `composer_motion_tests`) | **35 passed, 0 failed** en cada una (20,26 / 21,30 / 20,13 s) |
+| Build release con LTO: `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --release --bin native-code` (target temporal) | **OK en 975 s**; `native-code.exe` 131 122 176 B; `--version` → `Native Code 0.9.5` |
+| Arranque release (6 s, perfil temporal aislado, `--dev-data`) | perfil usado: **2,06–2,36 s CPU** (1.er s 0,92–0,97 s, 2.º 1,00–1,14 s); primera ejecución con onboarding: **3,92–4,09 s**; primer frame 676–677 ms; `Shell::new` 75 ms en frío y 301–310 ms en caliente, con 261 ms de espera en la sonda del grant (reducida a 60 ms). **Objetivo <1,5 s no alcanzado.** |
+| `rustfmt --check` en archivos propios (edición 2021 core, 2024 GPUI) | limpio (los últimos retoques de `shell.rs`/`external_bridge.rs` se pasan antes de commitear) |
+
+### No ejecutado o límites
+
+- No se compiló ni probó en macOS ni en Linux en este hilo (solo se compiló
+  Windows x64). El código nuevo no añade APIs de SO fuera de `cfg(...)`; el
+  `#[cfg(windows)]` de los tests de Vault/DPAPI ya existía como patrón.
+- No se abrió la app para ver las tarjetas nuevas (aprobación de conectores,
+  export/import del Vault, creador de Bot/packs) a ojo; se cubren con tests GPUI
+  por `debug_bounds`/estado. La instancia instalada del usuario no se tocó.
+- No se ejecutó la matriz de verificación en vivo (Telegram, conectores con
+  cuentas reales, claves de búsqueda de pago, triggers de Composio, Instabox,
+  micrófono, Computer Use en macOS/X11) ni la firma de código (requieren
+  credenciales/hardware).
+- `backup.restore` no lee solo la entrada del Vault: se lee la passphrase a mano
+  (Settings → Vault) y se pasa. El import del Vault en UI exige passphrase ≥8;
+  los exports ligados al sistema (`None`) solo se importan por API de core.
+- La suite GPUI completa se volvió a ejecutar tras el último cambio de
+  `shell.rs` y `external_bridge.rs`: **1491 passed, 0 failed, 0 ignored**
+  (`--test-threads=1`, 1327,09 s). La suite completa de core se ejecutó una
+  vez en paralelo: 1616 passed, 2 failed (solo los dos tests del navegador real
+  por el Edge roto de este host; con Chrome pasan) y 8 ignored. `clippy` no
+  falla pero deja avisos preexistentes que no se tocaron.

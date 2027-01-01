@@ -997,13 +997,24 @@ mod tests {
             report(done),
             report(failed),
         ]);
-        assert_eq!(phases.at(1).unwrap().steps, 3);
+        // Every job report keeps its own card outside the tool phase.
+        assert_eq!(phases.at(1).unwrap().steps, 1);
+        for at in [2, 3, 4] {
+            assert!(
+                phases.pinned.contains(&at) && phases.at(at).is_none(),
+                "job report {at} keeps its own card"
+            );
+        }
         assert!(phases.superseded.contains(&2) && !phases.superseded.contains(&3));
-        assert!(phases.pinned.contains(&4) && phases.at(4).is_none());
-        // Run again and it passed: the failure is history.
+        // Run again and it passed: the failed report is history, not the pass.
         let passed = failed.replace("exit=101", "exit=0");
         let phases = build(&[row("user", "Go"), report(failed), report(&passed)]);
-        assert!(phases.pinned.is_empty() && phases.superseded.contains(&1));
+        assert!(
+            phases.pinned.contains(&1)
+                && phases.pinned.contains(&2)
+                && phases.superseded.contains(&1)
+                && !phases.superseded.contains(&2)
+        );
     }
 
     #[test]

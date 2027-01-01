@@ -143,12 +143,23 @@ Settings → Vault (`settings/pages/vault.rs`) queda reducido a lo esencial:
 - alta directa (nombre, tipo, valor enmascarado; notas y tags opcionales) que
   cifra el valor antes de escribirlo;
 - lista sin valores con borrado y confirmación inline;
-- tarjeta de migración puntual solo si el vault es legacy passphrase.
+- tarjeta de migración puntual solo si el vault es legacy passphrase;
+- grupo **Move your vault** para llevarlo entre sistemas con un export cifrado:
+  - **Export** pide una passphrase enmascarada y su confirmación (mínimo 8
+    caracteres, deben coincidir), abre el diálogo nativo de guardar y escribe
+    el archivo en el executor de fondo; muestra aviso de éxito o error y limpia
+    los campos al terminar. La passphrase nunca se registra en logs.
+  - **Import** abre el diálogo nativo de archivo, pide la passphrase enmascarada
+    y muestra un paso de confirmación antes de aplicar `import_from` en
+    segundo plano con la semántica de merge existente (se omiten los ids ya
+    presentes); el aviso final indica añadidos, omitidos y total.
+  - Línea de ayuda: «This is how a vault moves between Windows, macOS and
+    Linux.»
 
-No hay bloqueo/desbloqueo manual, passphrase, auto-lock, TTL, handles,
-revelar/copiar, generador, cambio de passphrase ni export/import en la UI
-principal. Las APIs de core para generador/export/import/rewrap se mantienen
-para compatibilidad y tests.
+No hay bloqueo/desbloqueo manual, passphrase maestra, auto-lock, TTL, handles,
+revelar/copiar, generador ni cambio de passphrase en la UI principal. Las APIs
+de core para generador/export/import/rewrap se mantienen, y `export_to`/
+`import_from` son las que usa ahora Settings → Vault.
 
 ## Tarjeta inline de solicitud de secreto
 
@@ -249,6 +260,10 @@ suelto, para no repartir la clave maestra fuera de la app).
   existente sin duplicarla**, **DPAPI listo al arrancar + migración passphrase no
   destructiva con backup cifrado y auto-desbloqueo posterior**, export/import y
   generador.
+- `settings/pages/vault.rs` (GPUI): validación de passphrase de export/import
+  antes de usarla, export con passphrase enmascarada y confirmada, e import con
+  paso de confirmación y aviso de contadores. El test de ausencia de controles
+  de desbloqueo/auto-lock se conserva actualizado.
 - `connectors/service.rs`: compatibilidad de consumidores (Composio guarda y lee
   su API key del vault; test Windows de auto-desbloqueo DPAPI tras reinicio).
 - `conversation/interaction.rs` (GPUI): la tarjeta de pregunta devuelve la
@@ -263,7 +278,8 @@ suelto, para no repartir la clave maestra fuera de la app).
 ## Límites conocidos
 
 - DPAPI solo existe en Windows y un vault DPAPI no se abre en otro sistema: para
-  llevarlo a Linux o macOS hay que exportarlo con passphrase e importarlo allí.
+  llevarlo a Linux o macOS hay que exportarlo con passphrase e importarlo allí
+  desde **Settings → Vault → Move your vault** (Export vault / Import vault).
   Lo mismo vale entre el Llavero de macOS y Secret Service en Linux.
 - En Linux y macOS el llavero suele quedar abierto durante la sesión, y cualquier
   proceso del mismo usuario puede pedirle claves; es el mismo límite que DPAPI.

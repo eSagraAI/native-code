@@ -179,17 +179,22 @@ fn operator_rejects_unknown_fields_and_bot_only_capabilities() {
 }
 
 #[test]
-fn operator_backup_actions_require_absolute_paths_and_passphrases() {
+fn operator_backup_actions_generate_export_passphrases_and_require_restore_ones() {
     let path = std::env::temp_dir()
         .join("operator-backup-fixture.ncbak")
         .to_string_lossy()
         .into_owned();
     assert!(validate_operator("backup.inspect", &json!({"path": path})).is_ok());
-    assert!(validate_operator(
+    // Export takes only the archive path: the app generates and stores the
+    // passphrase in the Vault. Supplying one is rejected without echoing it.
+    assert!(validate_operator("backup.export", &json!({"path": path})).is_ok());
+    let error = validate_operator(
         "backup.export",
-        &json!({"path": path, "passphrase": "long-enough-passphrase"})
+        &json!({"path": path, "passphrase": "supplied-export-secret"}),
     )
-    .is_ok());
+    .unwrap_err();
+    assert!(error.contains("does not take a passphrase"), "{error}");
+    assert!(!error.contains("supplied-export-secret"));
     assert!(validate_operator(
         "backup.restore",
         &json!({"path": path, "passphrase": "long-enough-passphrase"})
@@ -206,7 +211,8 @@ fn operator_backup_actions_require_absolute_paths_and_passphrases() {
             "backup.export",
             json!({"path": path, "passphrase": "short"}),
         ),
-        ("backup.export", json!({"path": path})),
+        ("backup.export", json!({"path": "relative.ncbak"})),
+        ("backup.restore", json!({"path": path})),
         (
             "backup.restore",
             json!({"path": "relative.ncbak", "passphrase": "long-enough-passphrase"}),

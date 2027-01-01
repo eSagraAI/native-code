@@ -665,9 +665,11 @@
 - `crates/native-code-gpui/src/settings/pages/vault.rs` (Settings → Vault) se
   limita a estado compacto (Ready · DPAPI), búsqueda, alta directa
   nombre/tipo/valor enmascarado, lista sin valores, borrado con confirmación
-  inline, toggle de tools y una tarjeta puntual de migración legacy. Ya no
-  expone bloqueo, passphrase, auto-lock, TTL, handles, export/import ni
-  generador.
+  inline, toggle de tools, una tarjeta puntual de migración legacy y el grupo
+  **Move your vault** (export e import cifrados con passphrase enmascarada,
+  diálogos nativos, trabajo en segundo plano y confirmación previa al import).
+  No expone bloqueo, passphrase maestra, auto-lock, TTL, handles, generador ni
+  cambio de passphrase.
   `crates/native-code-gpui/src/conversation/interaction.rs` dibuja la tarjeta
   nativa inline de `vault_request` (y de las preguntas secretas de
   `ask_user`) anclada sobre el composer del hilo/Bot que la pidió: valor
@@ -1625,8 +1627,16 @@ entidad `Bots`.
   `blocks_json`). Se crea al abrir una base escribible y se rehace si la tabla
   gana columnas; sin él, las consultas van a la tabla. `native_migrations`
   anota las migraciones que recorren todo el historial para no repetirlas.
-- Un guardado reescribe la fila completa: `shared_store_blocks` agrupa bloques,
-  marcas y fecha en un solo `UPDATE`, y `PendingSave` espacia los guardados de
+- Los transcripts se guardan **por filas**: `bot_transcripts` (metadatos y
+  revisión por sesión, mantenida por triggers) más `bot_blocks` (un bloque por
+  fila, con `content_hash`). Los blobs heredados de `sessions.blocks_json`
+  migran una sola vez al abrir, tras un respaldo `VACUUM INTO`
+  (`<db>.pre-row-blocks.bak`); una sesión con un blob escrito por un lector
+  antiguo vuelve al camino del blob hasta que se reabre. `shared_write_rows`
+  cachea los bloques decodificados y el número de filas por bloque, ataja las
+  actualizaciones de cola y escribe solo las filas del sufijo que cambió; las
+  cargas siguen leyendo el historial completo. Medidas en
+  [`PERFORMANCE.md`](PERFORMANCE.md). `PendingSave` espacia los guardados de
   streaming a 20 veces lo que costó el último, entre 650 ms y 5 s.
 - Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
   datos (p. ej. `native-code.db.gpui.sqlite3`).
@@ -2043,7 +2053,11 @@ En macOS (`platform/macos.rs`, `tray/macos.rs`, `global_hotkey/macos.rs`,
 - Los bundles del editor y de ajustes se regeneran desde el proyecto Node
   separado `scripts/editor-tools/` (F2); no forman parte del build de la app y
   requieren `npm ci --prefix scripts/editor-tools` solo para regenerarlos.
-- No hay feed de actualizaciones ni automatización de releases propio (F5).
+- El feed de actualizaciones y el proceso de releases propios existen desde F5
+  ([`RELEASES.md`](RELEASES.md)): `latest.json` firmado con clave Ed25519 propia,
+  updater nativo y `npm run release`. Siguen pendientes la firma Authenticode
+  real de Windows, la firma Developer ID con notarización de macOS (hoy ad-hoc)
+  y la firma GPG de los paquetes de Linux.
 - El objetivo principal es Windows 10/11 x64, con versión de escritorio para Linux
   x86_64 y macOS (Intel y Apple Silicon). La verificación de plataforma es desigual (ver
   [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md)).
