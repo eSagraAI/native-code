@@ -1027,8 +1027,11 @@ impl Shell {
                                 ))
                             }
                             "backup.export" => {
-                                let report =
-                                    native_code_core::backup::export(&data_dir, &path, passphrase)?;
+                                let vault = native_code_core::vault::global()
+                                    .ok_or_else(native_code_core::backup::vault_not_ready_error)?;
+                                let report = native_code_core::backup::export_with_vault(
+                                    &data_dir, &path, &vault,
+                                )?;
                                 Ok((
                                     serde_json::to_value(report)
                                         .map_err(|error| error.to_string())?,

@@ -1516,6 +1516,12 @@ impl Render for InteractionCard {
     }
 }
 
+/// Serializes tests that use the process-wide `ask_user` / Vault brokers:
+/// their pending requests are shared by every test in the binary.
+#[cfg(test)]
+pub(crate) static INTERACT_TEST_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1526,10 +1532,6 @@ mod tests {
     use native_code_core::vault::{EntryInput, EntryKind, Scope, SecretRequestInput};
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::LazyLock;
-    use std::sync::Mutex;
-
-    static CARD_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     fn option(label: &str) -> AskOption {
         AskOption {
@@ -1564,7 +1566,7 @@ mod tests {
 
     #[gpui::test]
     fn ask_card_collects_a_form_and_returns_answers_to_the_waiting_tool(cx: &mut TestAppContext) {
-        let _guard = CARD_TEST_LOCK
+        let _guard = INTERACT_TEST_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1641,7 +1643,7 @@ mod tests {
 
     #[gpui::test]
     fn confirm_choice_answers_on_click_and_cancel_denies(cx: &mut TestAppContext) {
-        let _guard = CARD_TEST_LOCK
+        let _guard = INTERACT_TEST_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1896,7 +1898,7 @@ mod tests {
 
     #[gpui::test]
     fn a_card_fits_a_narrow_window_and_surfaces_validation_errors(cx: &mut TestAppContext) {
-        let _guard = CARD_TEST_LOCK
+        let _guard = INTERACT_TEST_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         cx.update(|cx| cx.set_reduce_motion(true));

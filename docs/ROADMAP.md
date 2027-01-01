@@ -1,38 +1,35 @@
 # Hoja de ruta de Native Code
 
 Plan de evolución de la base nativa (Rust + GPUI) desde la importación inicial
-de Native Code hasta una aplicación propia, estable y distribuible. El roadmap se
-divide en fases **F0–F6**; cada fase tiene alcance, tareas, criterios de
-aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
+hasta una aplicación propia, estable y distribuible, y de ahí a la versión 1.0.
+Las fases **F0–F6** ordenaron la construcción; el **camino a v1.0** ordena lo que
+queda. Cada fase o hito tiene alcance, criterios de salida y riesgos, y se trabaja
+en ramas cortas con PRs hacia `dev`.
 
 > **Estado de partida (integración inicial).** `main` contiene la base nativa
-> limpia de web/Tauri; `dev` añade la documentación, el CI local sin GitHub
-> Actions, las plantillas y la recuperación de `mobile/` y `host/` como fuentes
-> heredadas. La verificación real de esta base en Windows está en
+> limpia de web/Tauri. La verificación real de esta base está en
 > [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Estrategia de plataformas
 
-- **Windows 10/11 x64 es el objetivo activo.** El desarrollo, las
-  comprobaciones, el empaquetado y las pruebas manuales se centran en Windows
-  durante F0–F5. Las fases y criterios de aceptación se refieren a Windows salvo
-  que se indique lo contrario.
+- **Windows 10/11 x64 es la referencia.** El desarrollo, la comprobación y el
+  empaquetado se centran en Windows; es la plataforma con más verificación real.
 - **Linux x86_64** tiene versión de escritorio desde el 29 de diciembre de 2026
-  (ver [`INSTALL.md`](INSTALL.md#linux)); Windows sigue siendo la referencia.
-- **macOS** tiene versión de escritorio desde el 29 de diciembre de 2026
-  (Intel x86_64 y Apple Silicon arm64, macOS 12.3 o posterior; ver
-  [`INSTALL.md`](INSTALL.md#macos)). Se probó en un Mac Intel; quedan pendientes
-  la ejecución en Apple Silicon, la firma Developer ID con notarización y la
-  actualización real desde el feed.
-- **Móvil y host son complementarios.** `mobile/` y `crates/mobile-link` se
-  conservan para F4 (el móvil iOS requerirá un Mac cuando llegue el momento;
-  Android podría abordarse desde Windows). `host/` se conserva como fuente para
-  decidir en F4 cómo hacerlo operativo.
-- F0 (2026-12-15) renombró los identificadores internos según el
-  [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md); F1 sustituyó los
-  recursos visuales temporales por la identidad propia documentada en
-  [`BRANDING.md`](BRANDING.md). Las coincidencias heredadas restantes están
-  acotadas en la allowlist del ADR.
+  ([`INSTALL.md`](INSTALL.md#linux)). Se verifica en contenedores, no en un PC con
+  escritorio y GPU reales.
+- **macOS** (Intel x86_64 y Apple Silicon arm64, 12.3 o posterior) tiene versión
+  de escritorio desde el 29 de diciembre de 2026
+  ([`INSTALL.md`](INSTALL.md#macos)). Se probó en un Mac Intel; la ejecución en
+  Apple Silicon, la firma Developer ID con notarización y la actualización real
+  desde el feed siguen pendientes.
+- **Móvil y host son complementarios.** `crates/mobile-link` conserva el
+  transporte con la app móvil; `mobile/` sigue fuera del árbol público y sin
+  adaptar. `native-code-host` es operativo en macOS y Linux desde el 29 de
+  diciembre de 2026
+  ([`ADR 0008`](adr/0008-host-propio-para-maquinas-remotas.md)).
+- Todo lo que se desarrolla debe compilar y funcionar en los tres escritorios. Lo
+  que no se pudo verificar en cada plataforma se declara en
+  [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Cómo se trabaja el roadmap
 
@@ -50,405 +47,220 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 5. Cada fase actualiza [`VERIFICATION.md`](VERIFICATION.md), `CHANGELOG.md` y la
    documentación afectada.
 
-## Resumen de fases
+## Resumen
 
-| Fase | Tema | Objetivo principal | Estado |
-| --- | --- | --- | --- |
-| **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Completada (2026-12-15, ADR 0007) |
-| **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Completada (2026-12-15) |
-| **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Completada (2026-12-15) |
-| **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Completada (2026-12-15) |
-| **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Siguiente |
-| **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Completada (2026-12-20; ver [`RELEASES.md`](RELEASES.md)) |
-| **F6** | Calidad, rendimiento y ports | Estabilizar Windows, rendimiento, accesibilidad y ports futuros macOS/Linux. | Planificada |
-
----
-
-## F0 — Rebranding interno
-
-**Estado:** Completada el 2026-12-15. Nomenclatura, corte limpio de datos y
-allowlist en [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
-
-**Objetivo:** que el proyecto deje de llamarse `monocode` en todo lo que no sea
-atribución legal, historial documentado o compatibilidad explícita.
-
-**Punto de partida (deuda heredada, histórica):**
-
-- Crates y binario: `monocode-core`, `monocode-gpui`, `crates/mobile-link`
-  (este último nombre neutro), `Monocode Native.app` (macOS), NSIS
-  `MonocodeNative_*`, paquetes Linux.
-- Variables de entorno `MONOCODE_*` (datos, versión, updater, firma,
-  proveedores, rendimiento, `MONOCODE_DEV_RELOAD`, etc.).
-- App IDs y rutas: `dev.usemono.gpui` en `Info.plist`,
-  `com.monocode.desktop` y `monocode.db`, directorios `Monocode Development`
-  (Windows `%LOCALAPPDATA%\Monocode Development\`), `com.monocode.desktop` en
-  preferencias de escritorio, archivos `*.gpui.sqlite3`, `remote-machines.json`.
-- Textos visibles: título/versión (`Monocode Native`), pistas de proveedores,
-  menús, diálogos, README de la app, `CHANGELOG` visible en actualizaciones.
-- Scripts: `package.json` raíz (`name: native-code` ya está), scripts de
-  empaquetado, `scripts/bundle-native-macos.sh`, `scripts/package-native.mjs`,
-  `scripts/perf/*` (rutas y variables), `scripts/native-installer.nsi`.
-- En componentes complementarios: `mobile/` (`monocode-mobile`,
-  `com.hardbeat920.monocode-mobile`, scheme `monocode`, textos) y `host/`
-  (`monocode-host`, `~/.monocode-host`), aplazados a F4.
-- Tests y fixtures que mencionaban la marca heredada.
-
-**Tareas:**
-
-1. Definir y documentar en un ADR la nomenclatura final: nombres de crates y
-   binario, variables de entorno (`NATIVE_CODE_*` o equivalente), app id,
-   directorios de datos, base de datos y textos visibles.
-2. Renombrar crates, binario, variables de entorno, app id, rutas de datos,
-   nombres de archivos de configuración y textos de interfaz.
-3. Diseñar la estrategia de **datos existentes**: decidir si se ofrece
-   migración/importación desde la base de datos heredada
-   (`com.monocode.desktop/monocode.db`) y desde las preferencias de la app
-   original, o si se documenta un corte limpio. Si hay migración, debe ser
-   explícita, probada y sin sobrescribir datos del usuario.
-4. Actualizar todos los scripts de desarrollo, empaquetado y pruebas, incluido
-   el empaquetador de Windows (`package-native.mjs`, `native-installer.nsi`).
-5. Actualizar la documentación completa y eliminar las notas de «heredado»
-   cuando dejen de aplicar. Mantener las excepciones legales en `LICENSE`,
-   `NOTICE` y [`ATTRIBUTION.md`](ATTRIBUTION.md).
-6. Dejar una lista de comprobación con `rg -i "monocode|usemono"` y una
-   allowlist documentada (atribución, compatibilidad, fixtures históricos).
-
-**Criterios de aceptación:**
-
-- `npm run check` en verde en Windows tras el renombrado.
-- La app compila, arranca y realiza un flujo básico en Windows con los nombres
-  nuevos; `--version` y el título muestran Native Code.
-- No quedan identificadores `monocode*` / `usemono` fuera de la allowlist
-  documentada.
-- El instalador NSIS y el empaquetado se generan con nombres propios (aunque
-  F5 los firme y publique).
-- Existe una decisión escrita sobre migración de datos y pruebas que la
-  respaldan.
-
-**Riesgos:** romper la compatibilidad de datos de usuarios existentes; renombrar
-sin toolchain o sin pruebas; olvidar cadenas dentro de assets o tests. Mitigación:
-cambios por lotes pequeños, `rg` de verificación y pruebas en cada PR.
-
-**Fuera de alcance:** logo, iconos y rediseño visual (F1); cambios de
-protocolo con el móvil o el host (F4).
+| Fase | Tema | Estado |
+| --- | --- | --- |
+| **F0** | Rebranding interno | Completada (2026-12-15, ADR 0007) |
+| **F1** | Identidad visual y diseño | Completada (2026-12-15) |
+| **F2** | Tooling del editor | Completada (2026-12-15) |
+| **F3** | Fork GPUI gestionado | Completada (2026-12-15) |
+| **F4** | Remoto, host, móvil y proveedores | En curso: host y remoto hechos; app móvil y verificación en vivo de proveedores, pendientes |
+| **F5** | Releases y updater sin Tauri | Completada (2026-12-20); releases con feed firmado publicadas desde v0.9.0 |
+| **F6** | Calidad, rendimiento y ports | En curso: ports de macOS y Linux hechos; verificación desigual |
+| **Hito 0** | Confiar | En curso |
+| **Hito 1** | Presencia | Planificado |
+| **Hito 2** | Siempre encendido | Planificado |
+| **Hito 3** | Diferencia | Planificado |
 
 ---
 
-## F1 — Identidad visual y diseño
+## F0–F3 — Base propia (completadas el 2026-12-15)
 
-**Estado:** Completada el 2026-12-15. Símbolo `N_` (N geométrica + cursor de
-terminal), logotipo claro/oscuro, iconos Windows de 9 resoluciones, tema por
-defecto azul grafito y recursos macOS/Linux documentados en
-[`BRANDING.md`](BRANDING.md).
-
-**Objetivo:** sustituir la marca provisional y definir la nueva identidad visual
-de Native Code, empezando por Windows.
-
-**Punto de partida (histórico):** `assets/branding/*` (`icon.ico`, `icon.png`,
-`icon.icns`, `Assets.car`, `Entitlements.plist`) y
-`crates/native-code-gpui/assets/monocode.png` eran heredados; `build.rs`
-incrustaba `assets/branding/icon.ico` en el ejecutable de Windows y
-`bots/status.rs` usaba `icon.png` en macOS.
-
-**Tareas:**
-
-1. Diseñar el logo y la identidad de Native Code (versiones clara/oscura,
-   monocromo y tamaños pequeños).
-2. Generar y versionar los recursos de Windows: `icon.ico` multirresolución,
-   iconos de instalador/NSIS y cualquier recurso de ventana o bandeja.
-3. Sustituir el icono embebido de la app (`assets/monocode.png` →
-   recurso propio) y actualizar `assets/branding/`.
-4. Revisar y actualizar los tokens visuales de la UI (tema claro/oscuro,
-   colores de acento, tipografía, iconos de proveedores si procede) con capturas
-   de referencia en [`VISUALS.md`](VISUALS.md) o documento de diseño.
-5. Renombrar `assets/branding`/recursos si F0 dejó nombres heredados.
-6. Dejar preparados (sin verificar) los recursos de macOS/Linux que se usarán
-   en los ports futuros, o documentar explícitamente que se generarán entonces.
-7. Verificar que no quede ningún logo o icono heredado en el `.exe`, instalador
-   y recursos visibles.
-
-**Criterios de aceptación:**
-
-- El ejecutable y el instalador de Windows muestran el icono nuevo en todas las
-  resoluciones y contextos (explorador, barra de tareas, ventana, instalador).
-- No hay recursos de marca heredados en la app ni en `assets/branding/`.
-- La UI mantiene contraste y legibilidad en tema claro y oscuro; hay capturas o
-  notas de verificación en Windows.
-- Los recursos nuevos son propios o tienen licencia compatible documentada en
-  `NOTICE`/`docs/licenses/`.
-
-**Riesgos:** iconos mal renderizados en Windows a tamaños pequeños; recursos de
-macOS (`Assets.car`) que no se pueden generar en Windows: se dejan para el port
-futuro sin bloquear F1.
+- **F0, rebranding interno.** Nomenclatura, corte limpio de datos y allowlist en
+  el [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
+- **F1, identidad visual.** Símbolo `N_`, logotipo claro/oscuro, iconos de Windows
+  y tema por defecto en [`BRANDING.md`](BRANDING.md).
+- **F2, tooling del editor.** Regeneración reproducible de los bundles del editor
+  desde `scripts/editor-tools/` (`npm run editor:build` y `editor:check`).
+- **F3, fork GPUI gestionado.** Inventario, parches, materializador y
+  procedimiento de actualización en [`GPUI_FORK.md`](GPUI_FORK.md) y
+  [`ADR 0006`](adr/0006-gestion-fork-gpui.md).
 
 ---
 
-## F2 — Tooling y regeneración de bundles del editor
+## F4 — Remoto, host, móvil y proveedores (en curso)
 
-**Estado:** Completada el 2026-12-15. Proyecto `scripts/editor-tools/`,
-comandos `npm run editor:build` / `editor:check`, globals `nativeCode*` y
-`NativeArcade`, licencias generadas y manifiesto de deriva; ver
-[`scripts/editor-tools/README.md`](../scripts/editor-tools/README.md).
+**Objetivo:** dejar operativas y propias las conexiones remotas y el enlace móvil,
+y verificar los proveedores de agentes.
 
-**Objetivo:** recuperar la capacidad de regenerar de forma reproducible los
-bundles JavaScript y datos que el editor y los ajustes incrustan en el binario.
+**Hecho:**
 
-**Punto de partida (histórico):** `crates/native-code-gpui/assets/native-editor.js`,
-`native-format.js`, `editor-palettes.json` y `settings-arcade.js` se conservan
-versionados, pero sus generadores (`scripts/native-editor/`,
-`scripts/native-settings/`) dependían del frontend React eliminado y no están
-en el repositorio. El análisis del editor usa tree-sitter en Rust y QuickJS para
-el resto.
+- `crates/native-code-host` (Rust) sustituye al host heredado, se instala por SSH
+  desde los releases propios en macOS y Linux, y los Bots pueden vivir en esas
+  máquinas ([`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)).
+- Selector de máquina remota en el composer y paridad de capacidades para los
+  Bots remotos.
 
-**Tareas:**
+**Pendiente:**
 
-1. Inventariar los bundles, sus fuentes, licencias y cómo se cargan en
-   `crates/native-code-gpui/assets/`.
-2. Recuperar del upstream las fuentes/generadores que sean útiles (adaptando
-   licencias y evitando reintroducir React en runtime) o reimplementar los
-   generadores como scripts Node.js independientes en `scripts/`.
-3. Hacer la generación determinista (versión fijada de herramientas, sin red en
-   tiempo de compilación) y documentar el comando de regeneración.
-4. Añadir comprobaciones que detecten si un bundle versionado no coincide con
-   sus fuentes o si falta su licencia.
-5. Actualizar `NOTICE`/`docs/licenses` si cambian dependencias embebidas.
-
-**Criterios de aceptación:**
-
-- Un comando local en Windows regenera los cuatro artefactos sin depender de la
-  app web eliminada.
-- La salida es reproducible y la app pasa `npm run check` y una prueba manual de
-  resaltado/formateo/ajustes en Windows.
-- Las licencias de los bundles están documentadas.
-
-**Riesgos:** diferencias de comportamiento entre el bundle heredado y el
-regenerado; tamaño del bundle; dependencias npm nuevas (deben vivir en un
-proyecto de herramientas separado, no en la raíz de runtime).
-
----
-
-## F3 — Gestión del fork de GPUI
-
-**Estado:** Completada el 2026-12-15. Inventario, parches, materializador y
-procedimiento de actualización en [`GPUI_FORK.md`](GPUI_FORK.md).
-
-**Objetivo:** convertir `vendor/gpui-pre*` en un fork gestionado, reproducible
-y fácil de actualizar.
-
-**Punto de partida:** `vendor/gpui-pre/` es GPUI 0.3.9 (instantánea de Zed) con
-parches locales y `vendor/gpui-pre-apple/`, `-linux/`, `-macos/`, `-windows/`;
-`[patch.crates-io]` los redirige. `dependency_guard.rs` rechaza `zed-scap` y
-`vendor/gpui-pre/build.rs` bloquea la feature `screen-capture`. La política
-está en [`adr/0006-gestion-fork-gpui.md`](adr/0006-gestion-fork-gpui.md).
-
-**Tareas:**
-
-1. Inventariar todos los parches locales respecto a la instantánea upstream
-   (por crate y archivo) y documentarlos con su motivo.
-2. Fijar las revisiones/commits upstream de origen y crear un procedimiento
-   reproducible de actualización (aplicar parches, resolver conflictos,
-   ejecutar `npm run check`).
-3. Reducir parches innecesarios o separarlos en commits/archivos claros;
-   considerar enviarlos aguas arriba cuando sea viable.
-4. Verificar específicamente el backend de Windows (entrada, IME, portapapeles,
-   título de ventana, escalado, renderizado) tras cada actualización.
-5. Mantener las guardas de seguridad (`zed-scap`, captura de pantalla) y sus
-   pruebas; documentar cualquier cambio de política.
-6. Conservar las licencias Apache-2.0/MIT de GPUI y sus avisos en `NOTICE`.
-
-**Criterios de aceptación:**
-
-- Documento de parques/actualización con lista completa y comandos probados en
-  Windows.
-- `cargo test`/`clippy` y la app funcionan tras una actualización de prueba o,
-  como mínimo, el procedimiento queda validado con la instantánea actual.
-- Las guardas de dependencias pasan (`npm run check`).
-
-**Riesgos:** el upstream de GPUI cambia rápido; actualizar puede romper APIs.
-No es bloqueante para F0–F2 si el fork actual compila y pasa las pruebas.
-
----
-
-## F4 — Acceso remoto, host, móvil y proveedores
-
-**Objetivo:** dejar operativas y propias las conexiones remotas y el enlace
-móvil, y verificar los proveedores de agentes en Windows.
-
-**Punto de partida:**
-
-- **Remoto y host: hecho.** `crates/native-code-host` sustituye al host
-  heredado, se instala por SSH desde los releases propios en macOS y Linux, y
-  los Bots pueden vivir en esas máquinas. Decisión en el
-  [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md), guía en
-  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
-- `crates/mobile-link` (QUIC + TLS mutuo) y `mobile/` (Expo/React Native) se
-  conservan; la app móvil usa identificadores y textos heredados y su suite de
-  tests incluye una prueba que dependía del escritorio React eliminado.
-- Los 11 proveedores tienen transporte nativo, pero las pruebas en vivo son
-  históricas (macOS/octubre) y no se han repetido en esta base Windows.
-
-**Tareas (remoto y host):**
-
-1. ~~Decidir en un ADR el futuro del host.~~ Reescrito en Rust.
-2. ~~Descargar de releases propios con verificación de integridad.~~
-3. ~~Renombrar rutas, binarios y comandos, y migrar instalaciones.~~
-4. ~~Probar la instalación por SSH.~~ `scripts/test-host-ssh.sh`.
-5. Completar en un MacBook la
+1. Completar en un MacBook la
    [lista de comprobación](REMOTE_ACCESS.md#4-lista-de-comprobación-en-tu-macbook):
    agentes reales, navegador y Computer Use con los permisos concedidos.
-
-**Tareas (móvil):**
-
-6. Actualizar `mobile/` con la marca Native Code (app id, slug, scheme,
+2. Móvil: actualizar `mobile/` con la marca Native Code (app id, slug, scheme,
    permisos, textos) y revisar su README.
-7. Ajustar la suite de tests móvil (sustituir la prueba que dependía de
-   `src/features/mobile/model/mobileWatch` por una prueba de protocolo/fixture o
-   restaurar lo mínimo necesario).
-8. Verificar el enlace con `crates/mobile-link` y el escritorio Windows en la
-   medida de lo posible (Android desde Windows; iOS cuando haya un Mac). Si no
-   se puede probar una plataforma, documentarlo como pendiente.
+3. Ajustar la suite de tests móvil (sustituir la prueba que dependía del
+   escritorio React eliminado por una prueba de protocolo o fixture).
+4. Verificar el enlace con `crates/mobile-link` y el escritorio (Android desde
+   Windows; iOS cuando haya un Mac). Si una plataforma no se puede probar,
+   documentarlo como pendiente.
+5. Pasada de verificación en vivo en Windows de los proveedores instalables,
+   registrando fecha, versión y resultados en [`VERIFICATION.md`](VERIFICATION.md).
+6. Documentar y acotar permisos, descubrimiento de modelos y limitaciones reales
+   en [`LIMITATIONS.md`](LIMITATIONS.md).
 
-**Tareas (proveedores):**
+**Criterios de salida:** ninguna URL ni descarga apunta al proyecto original; el
+host se construye desde el repositorio; la app móvil compila al menos para la
+plataforma que se pueda probar; matriz de proveedores verificada en vivo o con
+limitaciones claras.
 
-9. Revisar las pistas de instalación y textos heredados por proveedor (F0) y
-   ejecutar una pasada de verificación en vivo en Windows de los proveedores
-   instalables, registrando fecha, versión y resultados en
+**Riesgos:** la app iOS no se compila en Windows.
+
+---
+
+## F5 — Releases y updater sin Tauri (completada; firma de código pendiente)
+
+**Estado:** completada el 2026-12-20. Versión única en `package.json`, instalador
+NSIS por usuario, portable, paquetes de Linux y macOS, feed `latest.json` firmado
+con clave Ed25519/Minisign propia, updater nativo y `npm run release` (con
+`--dry-run`); detalle en [`RELEASES.md`](RELEASES.md). La primera release con feed
+firmado fue **v0.9.0** (2026-12-29) y la primera multiplataforma **v0.9.1**.
+
+**Pendiente (se retoma en el Hito 0):** firma Authenticode real de Windows (hoy
+el instalador sale sin firmar y SmartScreen avisa), firma Developer ID con
+notarización de macOS (hoy ad-hoc: cada build cambia de identidad y macOS vuelve
+a pedir permisos) y firma GPG de los paquetes de Linux. Los tres flujos están
+implementados y probados con herramientas simuladas.
+
+---
+
+## F6 — Calidad, rendimiento y ports (en curso)
+
+**Hecho:** `npm run check` como CI local; app de escritorio para macOS y Linux
+(empaquetada desde el 29 de diciembre de 2026); rendimiento medido en Windows
+(0,08–0,16 % de CPU en reposo, transcripts guardados por filas) en
+[`PERFORMANCE.md`](PERFORMANCE.md); los tests de GPUI que fallaban desde hacía
+tiempo y los flakes en paralelo están corregidos (rama
+`feat/trust-quality-security-onboarding`); perfil release con LTO thin y una
+unidad de código (ejecutable 131 122 176 B frente a 139 361 280 B de la v0.9.5,
+−5,9 %; los paquetes del host remoto se compilan sin LTO).
+
+**Pendiente:**
+
+1. Arranque por debajo de 1,5 s de CPU: medido en release con LTO el 2027-01-01
+   en 2,06–2,36 s con perfil ya usado y 3,92–4,09 s en la primera ejecución con
+   onboarding; el CPU restante está en hilos de plataforma/GPU (DirectX/
+   DirectWrite/GPUI) y en la animación de onboarding, no en los servicios de la
+   app (ver [`PERFORMANCE.md`](PERFORMANCE.md#lto-y-arranque-en-release-2027-01-01-hito-0)).
+2. Separar el shell del chat (ítems 17 y 18 del rendimiento).
+3. Verificación real en macOS (Apple Silicon, notificaciones, atajo global) y en
+   Linux (escritorio real con GPU, Wayland, KDE, GNOME).
+4. Mantener al día [`LIMITATIONS.md`](LIMITATIONS.md) y
    [`VERIFICATION.md`](VERIFICATION.md).
-10. Documentar y acotar permisos, descubrimiento de modelos y limitaciones
-    reales en [`LIMITATIONS.md`](LIMITATIONS.md).
 
-**Criterios de aceptación:**
-
-- Ninguna URL ni descarga de host apunta al proyecto original.
-- El host se construye desde el repositorio y el flujo SSH loopback pasa en
-  Windows (o el alcance remoto se retira explícitamente y se documenta).
-- La app móvil compila al menos para la plataforma que se pueda probar y su
-  suite de tests ya no depende de código eliminado.
-- Matriz de proveedores verificada en vivo en Windows o con limitaciones
-  claras documentadas.
-
-**Riesgos:** la app móvil iOS no se puede compilar en Windows.
+**Criterios de salida:** `npm run check` en verde salvo pruebas `#[ignore]`
+documentadas; ningún fallo de severidad alta sin issue o plan; rendimiento medido
+en builds release.
 
 ---
 
-## F5 — Releases y updater sin Tauri
+## Camino a v1.0
 
-**Estado:** Completada el 2026-12-20. Proceso e interfaz documentados en
-[`RELEASES.md`](RELEASES.md): versión única en `package.json` (`0.2.0` como
-próxima), empaquetado reproducible con `scripts/package-native.mjs` + NSIS
-por usuario, metadatos del ejecutable, Authenticode opcional, feed `latest.json`
-firmado con clave Ed25519/Minisign propia, verificación de firma/SHA-256/tamaño,
-updater nativo con estados en Ajustes y aviso discreto, y `npm run release`
-(con `--dry-run`) que publica con `gh release create`. La primera publicación
-real firmada y con certificado Authenticode del mantenedor queda pendiente de
-ejecutar el proceso con las claves fuera del repositorio; no se publicaron
-releases desde esta rama.
+El 31 de diciembre de 2026 se comparó Native Code con las tres apps de chat con
+agentes más activas del momento (OpenMausBot, OpenBot y Rakazo). Native Code es el
+único entorno de desarrollo de agentes (proyectos, worktrees, editor, terminal) y
+el único nativo sin Electron, pero le faltan cuatro cosas que las otras dan por
+sentadas: seguir funcionando con la app cerrada, móvil y canales de chat, voz y
+una instalación firmada.
 
-**Objetivo:** distribuir Native Code en Windows con un proceso propio de
-empaquetado, firma y actualizaciones, sin Tauri ni GitHub Actions.
+**Principio de ordenación:** primero confianza (que se instale y que lo anunciado
+sea verdad), después la paridad con la categoría, y solo al final lo que nadie más
+tiene. No se persigue la paridad función por función.
 
-**Punto de partida:** `scripts/package-native.mjs` genera paquetes con nombres
-heredados y exige una versión `x.y.z-preview.N`; `scripts/native-installer.nsi`
-es la base del instalador NSIS. El updater de `native-code-core`/`native-code-gpui`
-solo se activa con `NATIVE_CODE_UPDATER_ENDPOINT` y
-`NATIVE_CODE_UPDATER_PUBKEY` y está pensado para el feed del proyecto
-original. No hay releases propias.
+### Hito 0 — Confiar (v0.10)
 
-**Tareas:**
+**Objetivo:** que la app se instale sin avisos y que cada función publicada esté
+probada de verdad.
 
-1. Definir el esquema de versiones de Native Code y el formato de
-   `CHANGELOG.md` (la app incrusta el changelog; mantener compatibilidad con el
-   parser de `app_update`).
-2. Adaptar el empaquetado de Windows: instalador NSIS con marca Native Code
-   (F0/F1), instalación por usuario o por máquina, asociaciones si aplican,
-   desinstalador y comprobación de archivos instalados.
-3. Firmar el ejecutable y el instalador (Authenticode) y documentar la gestión
-   de secretos fuera del repositorio; permitir builds locales sin firma para
-   desarrollo.
-4. Diseñar el feed de actualizaciones propio y el proceso de firma de paquetes
-   que espera el updater (endpoint HTTPS y clave pública incrustada en build),
-   sin reutilizar el feed ni las claves del proyecto original.
-5. Crear un proceso de release local reproducible (scripts + `gh release
-   create`/subida manual, sin workflows) que publique instalador, changelog y
-   metadatos del feed.
-6. Probar en Windows: instalación limpia, actualización desde una versión
-   anterior, rollback/reintento ante fallo y desinstalación.
-7. Documentar el proceso en [`INSTALL.md`](INSTALL.md) o un documento de
-   releases.
+| Elemento | Estado |
+| --- | --- |
+| Firma de código: Authenticode, Developer ID con notarización, GPG de Linux | Pendiente (requiere certificados del mantenedor) |
+| Verificación en vivo, por plataforma, de lo ya construido (Telegram, conectores con cuentas reales, claves de búsqueda de pago, triggers de Composio, Instabox, micrófono real, Computer Use en macOS y X11) | Pendiente |
+| Calidad: tests de GPUI que fallaban, flakes en paralelo, arranque y LTO | En curso: tests y flakes corregidos y LTO thin activo (ejecutable −5,9 %); arranque medido en 2,06–2,36 s (perfil usado) y 3,92–4,09 s (primera ejecución), objetivo <1,5 s no alcanzado |
+| Guardar los transcripts por bloques | Hecho |
+| Seguridad: las escrituras de conectores pasan por una tarjeta de aprobación; `backup.export` genera la passphrase y la guarda en el Vault; MCP y CLI identifican la sesión que llama al Inbox; export e import del Vault en la interfaz | Hecho (rama `feat/trust-quality-security-onboarding`); las tools MCP directas (GitHub, Google Workspace) no pasan por la tarjeta y `backup.restore` no lee solo la entrada del Vault |
+| Onboarding: «describe tu Bot» con revisión previa y packs de equipo | Hecho (misma rama; 5 packs, sin comandos `bots.*` de app/CLI) |
+| Documentación al día (este roadmap, limitaciones e inconsistencias) | Hecho (misma rama) |
 
-**Criterios de aceptación:**
+**Criterios de salida:** instalador sin aviso en Windows y macOS; suite de GPUI
+sin tests rodos; matriz de verificación en vivo por sistema operativo; arranque
+por debajo de 1,5 s.
 
-- Un comando local genera el instalador firmado y los artefactos de release.
-- El updater descubre, verifica y aplica una actualización real en Windows; una
-  firma o paquete manipulado se rechaza.
-- El proceso no depende de GitHub Actions ni de infraestructura del proyecto
-  original.
-- La documentación permite repetir el release desde cero.
+**Riesgos:** coste anual de los certificados; hardware para Apple Silicon y
+Wayland; la velocidad de integración explica la deuda de verificación, así que el
+ritmo de funciones nuevas baja hasta cuadrar lo existente.
 
-**Riesgos:** pérdida de claves, bloqueos de SmartScreen mientras no haya
-reputación de firma, compatibilidad del updater con el formato heredado. Los
-paquetes macOS/Linux quedan para los ports futuros.
+### Hito 1 — Presencia (v0.11)
 
----
+**Objetivo:** que los Bots lleguen al usuario donde esté.
 
-## F6 — Calidad, rendimiento y ports futuros
+- Cierre a bandeja, arranque con el inicio de sesión y recuperación de horarios
+  perdidos: la ventana se cierra y los Bots siguen.
+- Telegram probado en vivo, con notas de voz, imágenes y aprobaciones con botones.
+- Discord y Slack como canales de chat (funcionan sin IP pública).
+- Voz saliente local (TTS) y conversación hablada, reutilizando el dictado local.
+- Documentos HTML de los Bots en Windows y Linux con el renderizador nativo.
+- Aplicación compañera móvil que comparta `native-code-core`.
 
-**Objetivo:** consolidar la calidad en Windows y, cuando la app esté lista,
-iniciar los ports a macOS y Linux.
+**Criterios de salida:** primer Bot en menos de tres minutos; Bots activos con la
+ventana cerrada; bucle de voz sin red.
 
-**Punto de partida:** la base histórica tenía fallos conocidos en Windows
-(pruebas GPUI de enlaces a archivos, worktrees, terminal y layout; avisos de
-Clippy estrictos) y la experiencia macOS estaba más verificada. En esta base se
-ejecutó la suite completa en Windows y se corrigieron los fallos iniciales de
-formato, Clippy y pruebas GPUI; el resultado real y el aviso pendiente de `tar`
-están en [`VERIFICATION.md`](VERIFICATION.md). La accesibilidad, IME,
-notificaciones y perfilado de scroll tienen cobertura desigual; `scripts/perf/`
-está orientado a macOS.
+### Hito 2 — Siempre encendido (v0.12)
 
-**Tareas:**
+**Objetivo:** que los Bots sigan trabajando con el escritorio cerrado.
 
-1. Mantener `npm run check` en verde de forma sostenida en Windows y eliminar
-   los avisos restantes (por ejemplo, la dependencia `tar` declarada en
-   `native-code-core`, usada solo en macOS y en tests).
-2. Revisar la experiencia Windows: ventana, escalado DPI, IME, atajos,
-   portapapeles, terminal (PowerShell 7 / Windows PowerShell / cmd), bandeja y
-   notificaciones nativas, accesibilidad básica y navegación por teclado.
-3. Portar o crear alternativas en Windows para las utilidades de rendimiento
-   (`scripts/perf/`) y medir arranque, streaming y frames en builds release.
-4. Añadir pruebas de regresión y, si aporta valor, ampliar la higiene local
-   (por ejemplo, comprobaciones de enlaces/estructura adicionales) sin depender
-   de GitHub Actions.
-5. Cuando la app esté lista para dar el salto: planificar y ejecutar los
-   **ports futuros** a macOS (bundle, firma, notarización, `Assets.car`,
-   actualizador) y Linux (dependencias, `.deb`/`.rpm`/AppImage, verificación en
-   VM), actualizando docs/instalación y el CI local para esas plataformas.
-6. Mantener la documentación de limitaciones y verificación al día.
+- Servicio sin ventana que ejecute el planificador, los bridges, los webhooks,
+  Telegram, MCP, el CLI y la sincronización de correo (requiere ADR).
+- Semántica de horarios: solapamientos, recuperación tras apagado y límite de
+  duración.
+- Relay propio para webhooks públicos, push y WhatsApp por la API oficial.
+- El host remoto programa los hábitos del Bot que vive en él.
+- Más proveedores de sandbox y `computer_*` dirigido a un sandbox.
+- Backup automático a S3 o WebDAV.
 
-**Criterios de aceptación:**
+**Criterios de salida:** webhook público sin configuración manual; horarios
+recuperados tras un apagado.
 
-- `npm run check` completo en verde en Windows (salvo pruebas `#[ignore]`
-  documentadas).
-- No hay fallos conocidos de severidad alta sin issue o plan.
-- Rendimiento medido y comparable en builds release.
-- Existe un plan o implementación inicial de los ports macOS/Linux cuando se
-  aborden.
+**Riesgos:** es el cambio arquitectónico de mayor riesgo del plan; el core ya es
+independiente de la UI y el host reutiliza esa separación.
 
-**Riesgos:** los ports requieren hardware/CI real (macOS, Linux); el fork de
-GPUI y el empaquetado son la mayor fuente de trabajo. No bloquean la salida en
-Windows.
+### Hito 3 — Diferencia (v0.13 a v1.0)
+
+**Objetivo:** lo que solo un entorno de desarrollo de agentes puede ofrecer.
+
+- Bots que trabajan en el repositorio: revisión de PRs en el Inbox con diff, y
+  tarea → worktree → propuesta con checkpoint.
+- Capa de control 2.0: overrides de MCP por Bot e hilo, catálogo remoto de skills
+  firmado y «aprender mirando».
+- Encaminamiento automático en salas y plantilla de coordinador.
+- Equipos portables en Markdown.
+- Computer Use por Bot y en macOS y Linux, con aprobaciones para enviar, pagar o
+  borrar.
+- Transporte OpenAI-compatible con tools.
+- Cadena de modelo de respaldo y presupuesto por Bot.
+- Correo como canal de entrada y OAuth2 para Gmail y Outlook.
+
+**Criterios de salida para la 1.0:** una PR revisada por un Bot de punta a punta;
+los cuatro hitos cerrados y verificados en los tres escritorios.
 
 ---
 
-## Dependencias entre fases
+## Dependencias entre fases e hitos
 
-- **F0 → F1**: el rebranding interno debe preceder a los recursos visuales
-  definitivos para no retocar nombres dos veces; F1 puede empezar el diseño del
-  logo en paralelo sin tocar código.
-- **F0 → F4/F5**: los identificadores de host, móvil, instalador y updater
-  dependen de la nomenclatura decidida en F0.
-- **F2 y F3** son independientes de F1 y pueden abordarse en paralelo cuando
-  F0 esté estable.
-- **F4 → F5**: el release del host y el updater pueden compartir firma/feed,
-  pero se puede avanzar F5 para el escritorio Windows aunque F4 se retrase.
-- **F6** es transversal al final; los ports macOS/Linux solo se abordan cuando
-  la app Windows esté lista.
+- **F4 → F5:** el release del host y el updater comparten firma y feed.
+- **Hito 0 → resto:** sin firma y sin verificación, lo que venga después no se
+  puede distribuir con confianza.
+- **Cierre a bandeja (Hito 1) → servicio sin ventana (Hito 2):** el primero es la
+  solución barata; el segundo depende de separar el shell del chat (F6).
+- **Relay (Hito 2) → WhatsApp y push móvil:** la API oficial de WhatsApp exige
+  una URL pública.

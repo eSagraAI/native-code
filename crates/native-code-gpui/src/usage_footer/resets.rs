@@ -356,6 +356,10 @@ mod tests {
             .unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
+        // The footer loads its budget section in the background; let that
+        // land before measuring, as it does long before a user opens the card.
+        visual.run_until_parked();
+        visual.refresh().unwrap();
         assert!(visual.debug_bounds("banked-resets").is_some());
         assert!(
             visual

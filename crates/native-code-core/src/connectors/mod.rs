@@ -13,7 +13,10 @@
 //! Model turns receive an ephemeral capability bridge
 //! ([`crate::connectors_bridge`]) with an MCP stdio server
 //! (`native_code_connectors`), a CLI (`native-code connectors ...`) and
-//! per-turn injection of the available direct MCP servers.
+//! per-turn injection of the available direct MCP servers. Actions that write
+//! never run on the agent's word alone: inside a session turn they pause for
+//! the user's decision on an in-app approval card ([`approval`]).
+pub(crate) mod approval;
 mod catalog;
 mod catalog_cache;
 mod composio;
@@ -28,6 +31,7 @@ mod types;
 #[cfg(test)]
 mod integration_tests;
 
+pub use approval::APPROVAL_WAIT;
 pub use catalog::{
     accent_for_remote, category_label, find, find_by_composio_slug, monogram_for_remote,
     normalize_remote_toolkit, DirectSupport, RemoteApp, CATALOG, CATEGORIES,
@@ -41,10 +45,18 @@ pub use service::{
     curated_catalog_apps, global, init_global, is_risky_tool, open_browser_url, ConnectorsService,
 };
 pub use tool_spec::{definitions as tool_definitions, documentation_text, TOOL_NAMES};
-pub use tools::execute as execute_tool;
+pub(crate) use tools::execute_in_turn;
+pub use tools::{execute as execute_tool, execute_for_session};
 pub use types::{
     AccountView, ActionParameter, ActionSearch, ActionSummary, AppView, Backend, BackendPreference,
     CatalogAppView, ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot,
     TriggerConfigField, TriggerTypeView, TriggerTypesResult, CATALOG_CACHE_FILE, CATALOG_TTL_MS,
     COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_DEFAULT_BASE, COMPOSIO_VAULT_TAG, USER_ID,
 };
+
+/// Ends every connector approval still waiting in the turn of `session`: the
+/// turn is over, so a late Allow must not run anything. Owners of a turn that
+/// routes through [`execute_for_session`] call it when the turn ends.
+pub fn cancel_pending_approval(session: i64) {
+    approval::cancel_pending(crate::interact::ask_service(), session);
+}

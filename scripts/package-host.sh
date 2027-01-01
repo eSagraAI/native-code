@@ -83,6 +83,10 @@ fi
 manifest=crates/native-code-gpui/Cargo.toml
 version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
+# The release profile enables thin LTO for the app; the host opts out because
+# linux-arm64 is built under qemu and LTO there is prohibitively slow.
+export CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 # Same minimum as the app (Info.plist LSMinimumSystemVersion, package-macos.sh).
 if [ "$os" = darwin ]; then export MACOSX_DEPLOYMENT_TARGET=12.3; fi
 cargo build --locked --release --manifest-path "$manifest" -p native-code-host --target "$triple"

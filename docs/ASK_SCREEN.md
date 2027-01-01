@@ -1,4 +1,4 @@
-# Ask the screen (Windows)
+# Ask the screen (Windows, macOS y Linux X11)
 
 Atajo global para congelar la pantalla, seleccionar una región, añadir una
 nota corta y enviarla como imagen adjunta a un hilo o a un Bot de Native Code.

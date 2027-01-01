@@ -1,10 +1,12 @@
 use super::{
-    apply_pending_restore, discard_pending_restore, export, inspect, pending_restore, restore,
-    stage_restore, BackupInfo, BackupSummary, ExportReport, RestoreReport, MAGIC, VERSION,
+    apply_pending_restore, discard_pending_restore, export, export_with_vault, inspect,
+    pending_restore, restore, stage_restore, vault_not_ready_error, BackupInfo, BackupSummary,
+    ExportReport, RestoreReport, MAGIC, VERSION,
 };
 use crate::artifacts::{ArtifactDraft, ArtifactFilter, ArtifactKind};
 use crate::store::Store;
 use crate::transcript::Row;
+use crate::vault::{EntryInput, EntryKind, KeyMode, Scope, VaultService};
 use std::{
     collections::BTreeMap,
     fs,
@@ -762,4 +764,141 @@ fn summaries_are_plain_data_and_reports_round_trip_through_json() {
     let decoded: RestoreReport =
         serde_json::from_str(&serde_json::to_string(&restore).unwrap()).unwrap();
     assert_eq!(decoded, restore);
+}
+
+fn unlocked_vault() -> (tempfile::TempDir, VaultService) {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = VaultService::start(dir.path().join("vault")).unwrap();
+    let master = "vault-master-passphrase";
+    vault.initialize(KeyMode::Passphrase, Some(master)).unwrap();
+    // On Windows a passphrase vault is the legacy mode and Settings only
+    // treats it as ready after the one-time migration to DPAPI.
+    #[cfg(windows)]
+    if vault.status().migration_required {
+        vault.migrate_passphrase_to_dpapi(master).unwrap();
+    }
+    (dir, vault)
+}
+
+#[test]
+fn export_with_vault_generates_stores_and_never_returns_the_passphrase() {
+    let (source, _store) = source_fixture();
+    let destination = tempfile::tempdir().unwrap();
+    let archive = destination.path().join("vaulted.ncbak");
+    let (_vault_dir, vault) = unlocked_vault();
+
+    let report = export_with_vault(source.path(), &archive, &vault).unwrap();
+    assert_eq!(report.path, archive.display().to_string());
+    assert_eq!(report.bytes, fs::metadata(&archive).unwrap().len());
+    assert!(
+        report.vault_entry.starts_with("Native Code backup "),
+        "entry name: {}",
+        report.vault_entry
+    );
+
+    // The passphrase is stored in the Vault as a Password entry whose notes
+    // point at the archive, and it is valid for the created backup.
+    let entries = vault.list(None, Some(EntryKind::Password), None).unwrap();
+    let entry = entries
+        .into_iter()
+        .find(|entry| entry.name == report.vault_entry)
+        .expect("export passphrase entry should exist");
+    assert!(entry.notes.contains(&archive.display().to_string()));
+    assert_eq!(entry.tags, vec!["backup"]);
+    let passphrase = vault.reveal(&entry.id).unwrap();
+    assert!(passphrase.chars().count() >= 16);
+    // The returned report, its JSON and the archive never contain it.
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains(passphrase.as_str()));
+    let bytes = fs::read(&archive).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(passphrase.as_str()));
+    assert!(!String::from_utf8_lossy(&bytes).contains(entry.id.as_str()));
+
+    // The generated passphrase really decrypts the archive: inspect works and
+    // a restore with the stored value succeeds while a wrong one fails.
+    let info = inspect(&archive).unwrap();
+    assert_eq!(info.summary.bots, 1);
+    assert_eq!(info.summary.threads, 1);
+    let error = restore(destination.path(), &archive, "wrong-passphrase").unwrap_err();
+    assert!(error.contains("Incorrect passphrase"), "{error}");
+    let target = tempfile::tempdir().unwrap();
+    let restored = restore(target.path(), &archive, passphrase.as_str());
+    assert!(
+        restored.is_ok(),
+        "stored passphrase should decrypt the archive: {restored:?}"
+    );
+
+    // A second export in the same minute gets a distinct entry name so both
+    // archives keep their own passphrase.
+    let second = destination.path().join("vaulted-2.ncbak");
+    let again = export_with_vault(source.path(), &second, &vault).unwrap();
+    assert_ne!(again.vault_entry, report.vault_entry);
+    assert!(
+        again.vault_entry.starts_with("Native Code backup "),
+        "entry name: {}",
+        again.vault_entry
+    );
+    let first_value = vault.reveal(&entry.id).unwrap();
+    let second_entry = vault
+        .list(None, Some(EntryKind::Password), None)
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.name == again.vault_entry)
+        .unwrap();
+    let second_value = vault.reveal(&second_entry.id).unwrap();
+    assert_ne!(first_value.as_str(), second_value.as_str());
+}
+
+#[test]
+fn export_with_vault_fails_closed_before_vault_is_ready() {
+    let (source, _store) = source_fixture();
+    let destination = tempfile::tempdir().unwrap();
+    let archive = destination.path().join("not-ready.ncbak");
+
+    // Fresh vault file that was never initialized/started: locked.
+    let vault_dir = tempfile::tempdir().unwrap();
+    let locked = VaultService::start(vault_dir.path().join("vault")).unwrap();
+    let error = export_with_vault(source.path(), &archive, &locked).unwrap_err();
+    assert_eq!(error, vault_not_ready_error());
+    assert!(error.contains("Settings → Backup"), "{error}");
+    assert!(error.contains("Settings → Vault"), "{error}");
+    assert!(!archive.exists());
+    assert!(locked.list(None, None, None).is_err());
+
+    // An initialized vault that is locked (passphrase mode before unlock).
+    let (initialized_dir, initialized) = unlocked_vault();
+    initialized.lock();
+    let error = export_with_vault(source.path(), &archive, &initialized).unwrap_err();
+    assert_eq!(error, vault_not_ready_error());
+    assert!(!archive.exists());
+    drop(initialized_dir);
+
+    // A source folder with nothing to back up fails after the entry is stored:
+    // the Vault entry is rolled back and no archive is written.
+    let (_ready_dir, ready) = unlocked_vault();
+    ready
+        .add_entry(EntryInput {
+            name: "Existing".into(),
+            kind: EntryKind::ApiKey,
+            value: Some("fixture-value".into()),
+            notes: String::new(),
+            tags: Vec::new(),
+            scope: Scope::Global,
+        })
+        .unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let error = export_with_vault(empty.path(), &archive, &ready).unwrap_err();
+    assert!(error.contains("Nothing to back up"), "{error}");
+    assert!(!archive.exists());
+    let entries = ready.list(None, None, None).unwrap();
+    assert!(
+        entries.iter().all(|entry| entry.name == "Existing"),
+        "failed export must remove its new Vault entry: {entries:?}"
+    );
+
+    // A passphrase never appears in validation errors for other bad paths.
+    let error =
+        export_with_vault(&destination.path().join("absent"), &archive, &ready).unwrap_err();
+    assert!(!error.contains("vault-master-passphrase"), "{error}");
+    assert!(!archive.exists());
 }

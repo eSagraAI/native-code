@@ -87,8 +87,8 @@ To-dos are actionable work: status is backlog|todo|in_progress|done (default tod
 Artifacts, memory, soul, diary, habits, cards, bots and notifyOnComplete:true require a Bot.
 The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID and identical input.
 backup.inspect {path} -> preview a .ncbak backup header (date, threads, messages, Bots, artifacts, files, size); no passphrase needed.
-backup.export {path, passphrase} -> write one AES-256-GCM encrypted .ncbak backup of threads, Bots, memory, skills, artifacts and settings (Vault secrets and provider credentials are excluded). Operator only.
-backup.restore {path, passphrase} -> verify a .ncbak backup and stage it; threads, Bots, memory, artifacts and settings are replaced on the next app restart (current data is untouched until then). Operator only.
+backup.export {path} -> write one AES-256-GCM encrypted .ncbak backup of threads, Bots, memory, skills, artifacts and settings (Vault secrets and provider credentials are excluded). The app generates a strong passphrase, stores it in the Vault as an entry named after the archive (notes carry the archive path) and returns only path, bytes and vaultEntry; never pass a passphrase. Requires an unlocked Vault. Operator only.
+backup.restore {path, passphrase} -> verify a .ncbak backup and stage it; threads, Bots, memory, artifacts and settings are replaced on the next app restart (current data is untouched until then). For backups written by backup.export, the passphrase is the Vault entry it named. Operator only.
 Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.
 "#;
 #[derive(Serialize, Deserialize)]
@@ -344,6 +344,54 @@ const ENV_KEYS: [&str; 3] = [
 
 fn configured(environment: &HashMap<String, String>) -> bool {
     ENV_KEYS.iter().all(|key| environment.contains_key(*key))
+}
+
+/// The per-session app capability a process inherits when it runs inside a
+/// turn: a provider, or a CLI or MCP server an agent started from it. The app
+/// binds the token to the session, so whoever holds it is that session.
+#[derive(Clone)]
+pub struct TurnCredential {
+    endpoint: String,
+    token: String,
+    session: String,
+}
+
+impl TurnCredential {
+    /// The capability read through `get`; `None` unless all three keys are set.
+    pub fn read(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let credential = Self {
+            endpoint: get("NATIVE_CODE_APP_ENDPOINT")?,
+            token: get("NATIVE_CODE_APP_TOKEN")?,
+            session: get("NATIVE_CODE_APP_SESSION")?,
+        };
+        if credential.endpoint.is_empty()
+            || credential.token.is_empty()
+            || credential.session.is_empty()
+        {
+            return None;
+        }
+        Some(credential)
+    }
+
+    /// The session the app takes the holder of this capability to be.
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// One authenticated request to the running app with this capability.
+    pub fn call(&self, action: String, input: Value, request_id: String) -> Result<Value, String> {
+        call_with(
+            |key| match key {
+                "NATIVE_CODE_APP_ENDPOINT" => Some(self.endpoint.clone()),
+                "NATIVE_CODE_APP_TOKEN" => Some(self.token.clone()),
+                "NATIVE_CODE_APP_SESSION" => Some(self.session.clone()),
+                _ => None,
+            },
+            action,
+            input,
+            request_id,
+        )
+    }
 }
 
 /// Claude's stdio server entry for a Bot, or None without app access.

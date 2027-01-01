@@ -757,6 +757,25 @@ fn turn_start(block: &Value) -> Option<u64> {
             .is_none_or(|sent| at.saturating_add(START_SLACK_MS) >= sent)
     })
 }
+/// The shared schema spells a turn's model id as `provider:id`, except when
+/// it is the session's current model, where the desktop spelling is kept.
+fn projected_model_id(
+    id: &str,
+    provider: &str,
+    session_provider: &str,
+    session_model: &str,
+) -> String {
+    if provider == session_provider
+        && super::legacy_import::native_model(session_model, session_provider).as_deref()
+            == Some(id)
+    {
+        session_model.to_owned()
+    } else if id.starts_with(&format!("{provider}:")) {
+        id.to_owned()
+    } else {
+        format!("{provider}:{id}")
+    }
+}
 /// Turn keys are row offsets, including invisible document/card metadata rows.
 /// Never substitute the session's current model for missing historical provenance.
 pub(super) fn project_turns(
@@ -1484,6 +1503,14 @@ impl Store {
         // Desktop blocks are authoritative. Native-only legacy metadata remains
         // available, but cannot override a saved desktop turn's identity/time.
         let blocks = self.shared_blocks(id)?;
+        for info in settings.turns.values_mut() {
+            if info.provider.is_empty() {
+                continue;
+            }
+            if let Some(id) = info.model_id.as_deref() {
+                info.model_id = Some(projected_model_id(id, &info.provider, &provider, &model));
+            }
+        }
         settings.operator_enabled |= blocks.iter().any(|block| {
             block["role"] == "user"
                 && block["draft"] != true
@@ -1634,17 +1661,12 @@ impl Store {
                     model["name"] = json!(info.model);
                 }
                 if let Some(id) = &info.model_id {
-                    model["id"] = json!(if info.provider == session_provider
-                        && super::legacy_import::native_model(&session_model, &session_provider)
-                            .as_ref()
-                            == Some(id)
-                    {
-                        session_model.clone()
-                    } else if id.starts_with(&format!("{}:", info.provider)) {
-                        id.clone()
-                    } else {
-                        format!("{}:{id}", info.provider)
-                    });
+                    model["id"] = json!(projected_model_id(
+                        id,
+                        &info.provider,
+                        &session_provider,
+                        &session_model
+                    ));
                 }
                 fields.push(("turnModel", model));
             }

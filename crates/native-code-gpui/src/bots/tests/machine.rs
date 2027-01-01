@@ -4,7 +4,12 @@ use crate::{
     runtime::remote::live::Live,
 };
 use native_code_core::remote::Machine;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+/// The live machine transport is installed as the process-wide default
+/// connection, so tests that move a Bot to a live machine take turns.
+static MACHINE_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Lets the app, its workers and the machine get on until something shows.
 fn until(
@@ -131,6 +136,9 @@ fn host_session(s: &Setup, session: i64) -> String {
 
 #[gpui::test]
 fn a_heartbeat_runs_on_the_machine_and_reports_in_the_chat(cx: &mut TestAppContext) {
+    let _guard = MACHINE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let Moved { s, live, .. } = moved(cx);
     s.manager.update(cx, |m, cx| {
         m.start_heartbeat(&s.id, "Check the garden".into(), cx)
@@ -144,6 +152,9 @@ fn a_heartbeat_runs_on_the_machine_and_reports_in_the_chat(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_bot_lives_on_a_machine_survives_a_lost_connection_and_comes_back(cx: &mut TestAppContext) {
+    let _guard = MACHINE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let Moved {
         s,
         machines,

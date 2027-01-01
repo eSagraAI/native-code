@@ -19,14 +19,24 @@ struct Launch {
     animation: Option<(Instant, Point<Pixels>)>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct ComposerMotion(Rc<RefCell<Option<Launch>>>);
+pub(crate) struct ComposerMotion {
+    state: Rc<RefCell<Option<Launch>>>,
+    /// Test clock: a pinned elapsed time overrides the wall clock so frames do
+    /// not depend on how long the render between them took.
+    #[cfg(test)]
+    elapsed: Rc<RefCell<Option<Duration>>>,
+}
 impl ComposerMotion {
     pub(crate) fn capture(&self, from: Option<Bounds<Pixels>>) {
-        *self.0.borrow_mut() = from.map(|from| Launch {
+        *self.state.borrow_mut() = from.map(|from| Launch {
             from,
             captured: Instant::now(),
             animation: None,
         });
+        #[cfg(test)]
+        {
+            *self.elapsed.borrow_mut() = None;
+        }
     }
     pub(crate) fn wrap(&self, child: impl IntoElement) -> impl IntoElement {
         Slide {
@@ -35,7 +45,7 @@ impl ComposerMotion {
         }
     }
     fn offset(&self, to: Bounds<Pixels>, now: Instant, reduced: bool) -> (Point<Pixels>, bool) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state.borrow_mut();
         let Some(launch) = state.as_mut() else {
             return (Point::default(), false);
         };
@@ -45,7 +55,7 @@ impl ComposerMotion {
             *state = None;
             return (Point::default(), false);
         }
-        let (started, delta) = *launch.animation.get_or_insert_with(|| {
+        let (_started, delta) = *launch.animation.get_or_insert_with(|| {
             (
                 now,
                 point(
@@ -54,7 +64,13 @@ impl ComposerMotion {
                 ),
             )
         });
-        let elapsed = now.saturating_duration_since(started);
+        #[cfg(test)]
+        let elapsed = self
+            .elapsed
+            .borrow()
+            .unwrap_or_else(|| now.saturating_duration_since(_started));
+        #[cfg(not(test))]
+        let elapsed = now.saturating_duration_since(_started);
         if elapsed >= DURATION || (delta.x.abs() < px(1.) && delta.y.abs() < px(1.)) {
             *state = None;
             return (Point::default(), false);
@@ -65,11 +81,7 @@ impl ComposerMotion {
     }
     #[cfg(test)]
     pub(crate) fn elapsed(&self, elapsed: Duration) {
-        if let Some(launch) = self.0.borrow_mut().as_mut()
-            && let Some((started, _)) = launch.animation.as_mut()
-        {
-            *started = Instant::now() - elapsed;
-        }
+        *self.elapsed.borrow_mut() = Some(elapsed);
     }
 }
 

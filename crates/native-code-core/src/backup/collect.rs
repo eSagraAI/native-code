@@ -293,13 +293,39 @@ fn count_threads_and_messages(database: &Path) -> (u64, u64) {
             row.get::<_, i64>(0)
         })
         .unwrap_or(0);
-    let messages = connection
+    let has_row_blocks = connection
         .query_row(
-            "SELECT COALESCE(SUM(CASE WHEN json_valid(blocks_json) AND json_type(blocks_json)='array' THEN json_array_length(blocks_json) ELSE 0 END),0) FROM sessions",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_blocks')
+                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_transcripts')",
             [],
-            |row| row.get::<_, i64>(0),
+            |row| row.get::<_, bool>(0),
         )
-        .unwrap_or(0);
+        .unwrap_or(false);
+    // New sessions keep their blocks in bot_blocks and leave blocks_json empty;
+    // sessions without a bot_transcripts marker still use the legacy blob.
+    let legacy = "SELECT COALESCE(SUM(CASE WHEN json_valid(s.blocks_json) AND json_type(s.blocks_json)='array' THEN json_array_length(s.blocks_json) ELSE 0 END),0)
+        FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM bot_transcripts t WHERE t.session_id=s.id)";
+    let messages = if has_row_blocks {
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(({legacy}),0)
+                        + COALESCE((SELECT COUNT(*) FROM bot_blocks b
+                            WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.id=b.session_id)),0)"
+                ),
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+    } else {
+        connection
+            .query_row(
+                "SELECT COALESCE(SUM(CASE WHEN json_valid(blocks_json) AND json_type(blocks_json)='array' THEN json_array_length(blocks_json) ELSE 0 END),0) FROM sessions",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+    };
     (threads.max(0) as u64, messages.max(0) as u64)
 }
 

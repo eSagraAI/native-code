@@ -19,6 +19,11 @@ datos.
   `bots.list`).
 - **Requisito**: la app debe estar abierta. Si no lo está, el comando sale con
   código **4** y un mensaje que explica qué hacer.
+- **Dentro de un turno**: si el comando lo lanza un agente desde su turno, hereda
+  la credencial de ese turno y la app lo trata como esa sesión: ve su alcance y
+  nunca resuelve sus propias peticiones; si la credencial ya no vale, falla sin
+  volver al grant. Fuera de un turno usa el grant y es un cliente externo. Ver
+  [`INBOX.md`](INBOX.md).
 
 ## Comandos
 

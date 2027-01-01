@@ -1060,8 +1060,6 @@ impl Shell {
         sidebar_metadata: native_code_core::store::SessionSidebarMetadata,
         cx: &mut Context<Self>,
     ) -> Self {
-        crate::accounts::install(store.clone(), cx);
-        crate::usage_dashboard::install(store.clone(), cx);
         let startup_started = std::time::Instant::now();
         let mut startup_last = startup_started;
         let mut startup_steps: Vec<(&'static str, u128)> = Vec::new();
@@ -1079,6 +1077,9 @@ impl Shell {
                 startup_last = now;
             }};
         }
+        crate::accounts::install(store.clone(), cx);
+        crate::usage_dashboard::install(store.clone(), cx);
+        startup_step!("accounts and usage dashboard");
         let remote_dir = locked(&store)
             .ok()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
@@ -1125,7 +1126,12 @@ impl Shell {
         startup_step!("sandbox");
         // Connected apps: the service keeps the Composio key in the vault and
         // detects direct MCP credentials; shared by Settings and the bridge.
-        if let Err(error) = native_code_core::connectors::init_global(remote_dir.join("connectors"))
+        // Process-wide services are not installed by test shells: a test that
+        // needs them initializes its own, or later tests in the same process
+        // would inherit another test's directory and state.
+        if !cx.is_test()
+            && let Err(error) =
+                native_code_core::connectors::init_global(remote_dir.join("connectors"))
         {
             log::warn!("Connectors are unavailable: {error}");
         }
@@ -1133,7 +1139,9 @@ impl Shell {
         // The email client lives beside the app data; the service is shared by
         // the Email view, Settings and the agent's email tools. Credentials
         // stay in the vault, so the email service needs it initialized first.
-        if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
+        if !cx.is_test()
+            && let Err(error) = native_code_core::email::init_global(remote_dir.join("email"))
+        {
             log::warn!("The email service is unavailable: {error}");
         }
         startup_step!("email");
@@ -1196,7 +1204,11 @@ impl Shell {
         let remote = Arc::new(native_code_core::remote::Connections::new(
             remote_dir.clone(),
         ));
-        native_code_core::remote::set_default_connections(remote.clone());
+        // Tests own their transports (machine fixtures install their own live
+        // connection); a test Shell must not replace the process-wide default.
+        if !cx.is_test() {
+            native_code_core::remote::set_default_connections(remote.clone());
+        }
         startup_step!("remote connections");
         let quit_remote = remote.clone();
         cx.on_app_quit(move |_, cx| {
@@ -1575,6 +1587,7 @@ impl Shell {
             render_passes: 0,
             perf_chats_opened: false,
         };
+        startup_step!("construction");
         if !cfg!(test) {
             this.scan_external_editors(cx);
         }
@@ -1600,6 +1613,7 @@ impl Shell {
             }
         })
         .detach();
+        startup_step!("startup tasks");
         this.init_email_live(cx);
         this.observe_accounts(cx);
         let own_changes = cx.observe_self(|this, _| this.settings_stale = true);
@@ -1714,10 +1728,15 @@ impl Shell {
                 }
             }));
         this.bots = Some(bots);
+        startup_step!("bots");
         this.bind_notices(cx);
+        startup_step!("notices");
         this.init_app_bridge(cx);
+        startup_step!("app bridge");
         this.init_external_bridge(cx);
+        startup_step!("external bridge");
         this.init_tray(cx);
+        startup_step!("bridges and tray");
         for summary in summaries {
             if this
                 .bots
@@ -1730,9 +1749,11 @@ impl Shell {
             this.session_summaries.insert(summary.id, summary);
         }
         this.init_mobile_host(cx);
+        startup_step!("mobile host");
         if let Some(id) = this.workspace.active {
             this.ensure_session(this.workspace.session_for_pane(id), cx);
             this.record_worktree_session(id, cx);
+            startup_step!("active session");
         }
         if let Some(id) = this.workspace.active {
             this.history.record(id);
@@ -1742,6 +1763,8 @@ impl Shell {
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
         this.prompt_pending_crash(cx);
+        startup_step!("final refresh");
+        let _ = startup_last;
         log::info!(
             target: "native_code_gpui::app_log",
             "Startup: Shell constructed in {} ms ({})",
@@ -10055,6 +10078,12 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                if let Some(bots) = this.bots.clone()
+                    && bots.update(cx, |m, cx| m.dismiss_creator(cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.cancel_project_rail_drag(cx) {
                     return;
                 }
@@ -10316,6 +10345,11 @@ impl Render for Shell {
             .children(self.feedback_modal(window, cx))
             .children(self.folder_picker_popover(window, cx))
             .children(self.onboarding_modal(window, cx))
+            .children(
+                self.bots
+                    .as_ref()
+                    .and_then(|bots| bots.update(cx, |bots, cx| bots.create_modal(window, cx))),
+            )
             .children(crate::usage_dashboard::get(cx))
             .children(crate::accounts::get(cx))
             .children(

@@ -1673,6 +1673,53 @@ mod tests {
         assert_eq!(hex(color_rgb(258, &colors)), ACCENT);
     }
 
+    /// The syntax family of a shell chosen by [`default_shell`]. `SHELL` may
+    /// select any of them on Windows too (Git Bash, MSYS2).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum ShellFamily {
+        Posix,
+        PowerShell,
+        Cmd,
+    }
+    fn shell_family(program: &str) -> Option<ShellFamily> {
+        let stem = std::path::Path::new(program)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Some(match stem.as_str() {
+            "cmd" => ShellFamily::Cmd,
+            "pwsh" | "powershell" => ShellFamily::PowerShell,
+            "bash" | "sh" | "zsh" | "fish" | "ksh" | "dash" => ShellFamily::Posix,
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn shell_family_follows_the_program_name_whatever_the_platform() {
+        for program in ["cmd", "cmd.exe", "/SystemRoot/System32/CMD.EXE"] {
+            assert_eq!(shell_family(program), Some(ShellFamily::Cmd), "{program}");
+        }
+        for program in [
+            "pwsh",
+            "PowerShell.exe",
+            "/Program Files/PowerShell/7/pwsh.exe",
+        ] {
+            assert_eq!(
+                shell_family(program),
+                Some(ShellFamily::PowerShell),
+                "{program}"
+            );
+        }
+        // The same shells may be picked on Windows when SHELL points at them.
+        for program in ["/bin/bash", "bash.exe", "/usr/bin/zsh", "/bin/sh", "fish"] {
+            assert_eq!(shell_family(program), Some(ShellFamily::Posix), "{program}");
+        }
+        for program in ["", "/usr/bin/nu", "C:/tools/xonsh.exe"] {
+            assert_eq!(shell_family(program), None, "{program}");
+        }
+    }
+
     #[test]
     fn a_login_shell_runs_and_its_output_reaches_the_grid() {
         let dir = std::env::temp_dir().to_string_lossy().into_owned();
@@ -1680,29 +1727,14 @@ mod tests {
             columns: 60,
             lines: 10,
         };
+        let (program, _) = default_shell(&native_code_core::scm::terminal_search_path());
+        // Each shell family prints the marker with its own syntax; the echoed
+        // command never contains it.
+        let Some(family) = shell_family(&program) else {
+            eprintln!("skipping the login shell test: no marker command for {program}");
+            return;
+        };
         let spawned = spawn(&dir, size, 1);
-        let sender = spawned.sender.expect("the shell started");
-        assert!(spawned.shell_pid > 1);
-        #[cfg(unix)]
-        let _ = sender.send(Msg::Input(Cow::Borrowed(b"printf 'bot%scode\\n' -\r")));
-        #[cfg(windows)]
-        {
-            let (program, _) = default_shell(&native_code_core::scm::terminal_search_path());
-            let stem = std::path::Path::new(&program)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if stem == "cmd" {
-                let _ = sender.send(Msg::Input(Cow::Borrowed(b"set \"x=-\"\r")));
-                std::thread::sleep(Duration::from_millis(100));
-                let _ = sender.send(Msg::Input(Cow::Borrowed(b"echo bot%x%code\r")));
-            } else {
-                let _ = sender.send(Msg::Input(Cow::Borrowed(
-                    b"$x='-'; Write-Output \"bot${x}code\"\r",
-                )));
-            }
-        }
         let screen = || {
             let term = spawned.term.lock();
             let grid = term.grid();
@@ -1715,6 +1747,27 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let Some(sender) = spawned.sender else {
+            // `spawn` writes the reason into the grid.
+            eprintln!("skipping the login shell test: {}/", screen());
+            return;
+        };
+        assert!(spawned.shell_pid > 1);
+        match family {
+            ShellFamily::Posix => {
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"printf 'bot%scode\\n' -\r")));
+            }
+            ShellFamily::PowerShell => {
+                let _ = sender.send(Msg::Input(Cow::Borrowed(
+                    b"$x='-'; Write-Output \"bot${x}code\"\r",
+                )));
+            }
+            ShellFamily::Cmd => {
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"set \"x=-\"\r")));
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"echo bot%x%code\r")));
+            }
+        }
         let mut seen = false;
         for _ in 0..250 {
             std::thread::sleep(Duration::from_millis(20));

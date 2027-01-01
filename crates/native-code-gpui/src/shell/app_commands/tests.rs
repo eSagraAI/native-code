@@ -803,6 +803,13 @@ fn operator_budgets_api_lists_sets_gates_sends_and_resumes(cx: &mut TestAppConte
             .unwrap();
         })
         .unwrap();
+    // A settled turn records usage and bumps the epoch; the Bots tick then
+    // refreshes the overview that the send and launch gates read.
+    crate::runtime::note_usage_recorded();
+    window
+        .update(cx, |shell, _, cx| shell.budgets_changed(cx))
+        .unwrap();
+    cx.run_until_parked();
     let err = call(
         window,
         caller,
@@ -923,11 +930,24 @@ fn backup_operator_window(
 fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppContext) {
     let data_root = backup_operator_dir("backup-operator-data");
     let files = backup_operator_dir("backup-operator-files");
+    let vault_root = backup_operator_dir("backup-operator-vault");
+    let vault = native_code_core::vault::init_global(vault_root.clone()).unwrap();
+    if !vault.status().initialized {
+        let master = "operator-master-passphrase";
+        vault
+            .initialize(native_code_core::vault::KeyMode::Passphrase, Some(master))
+            .unwrap();
+        #[cfg(windows)]
+        if vault.status().migration_required {
+            vault.migrate_passphrase_to_dpapi(master).unwrap();
+        }
+    } else if vault.status().locked {
+        let _ = vault.unlock(None);
+    }
     std::fs::create_dir_all(data_root.join("bots/bot-1")).unwrap();
     std::fs::write(data_root.join("bots/bot-1/SOUL.md"), "# Soul").unwrap();
     let (window, caller, other) = backup_operator_window(cx, &data_root);
     let archive = files.join("operator.ncbak");
-    let passphrase = "operator-backup-passphrase";
 
     // A thread without /operator cannot run backup actions.
     let denied = call(
@@ -935,11 +955,25 @@ fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppCo
         other,
         "backup-denied",
         "backup.export",
-        json!({"path": archive, "passphrase": passphrase}),
+        json!({"path": archive}),
         cx,
     )
     .unwrap_err();
     assert!(denied.contains("Operator is not enabled"), "{denied}");
+    assert!(!archive.exists());
+
+    // A supplied passphrase is rejected, not logged and not used.
+    let error = call(
+        window,
+        caller,
+        "backup-export-supplied",
+        "backup.export",
+        json!({"path": archive, "passphrase": "supplied-export-secret"}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(error.contains("does not take a passphrase"), "{error}");
+    assert!(!error.contains("supplied-export-secret"));
     assert!(!archive.exists());
 
     // Relative or unreadable paths are rejected with actionable errors.
@@ -965,30 +999,54 @@ fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppCo
     .unwrap_err();
     assert!(error.contains("Cannot read backup"), "{error}");
 
-    // Export snapshots the live store and writes one encrypted file.
+    // Export snapshots the live store and writes one encrypted file. The
+    // app generates the passphrase and stores it in the Vault.
     let report = call(
         window,
         caller,
         "backup-export-1",
         "backup.export",
-        json!({"path": archive, "passphrase": passphrase}),
+        json!({"path": archive}),
         cx,
     )
     .unwrap();
-    assert_eq!(report["info"]["summary"]["threads"], 2);
-    assert_eq!(report["info"]["summary"]["bots"], 1);
+    let mut keys: Vec<&str> = report
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["bytes", "path", "vaultEntry"]);
+    assert_eq!(report["path"], archive.display().to_string());
     assert_eq!(
         report["bytes"],
         json!(std::fs::metadata(&archive).unwrap().len())
     );
-    assert_eq!(report["info"]["fileBytes"], report["bytes"]);
     assert!(archive.is_file());
+
+    let entry_name = report["vaultEntry"].as_str().unwrap();
+    let entries = vault
+        .list(
+            None,
+            Some(native_code_core::vault::EntryKind::Password),
+            None,
+        )
+        .unwrap();
+    let entry = entries
+        .into_iter()
+        .find(|entry| entry.name == entry_name)
+        .expect("export passphrase should be stored in the vault");
+    assert!(entry.notes.contains(&archive.display().to_string()));
+    let passphrase = vault.reveal(&entry.id).unwrap().to_string();
+    assert!(passphrase.chars().count() >= 8);
+    assert!(!report.to_string().contains(&passphrase));
     let bytes = std::fs::read(&archive).unwrap();
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("# Soul"));
-    assert!(!text.contains(passphrase));
+    assert!(!text.contains(&passphrase));
 
-    // Inspect returns the same preview without a passphrase.
+    // Inspect returns the preview without a passphrase.
     let info = call(
         window,
         caller,
@@ -998,7 +1056,8 @@ fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppCo
         cx,
     )
     .unwrap();
-    assert_eq!(info["summary"], report["info"]["summary"]);
+    assert_eq!(info["summary"]["threads"], 2);
+    assert_eq!(info["summary"]["bots"], 1);
     assert_eq!(info["fileBytes"], report["bytes"]);
     assert!(info["createdAtMs"].as_i64().unwrap() > 0);
 
@@ -1042,4 +1101,5 @@ fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppCo
     assert!(native_code_core::backup::discard_pending_restore(&data_root).unwrap());
     let _ = std::fs::remove_dir_all(&data_root);
     let _ = std::fs::remove_dir_all(&files);
+    let _ = std::fs::remove_dir_all(&vault_root);
 }

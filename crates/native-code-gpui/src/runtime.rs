@@ -411,11 +411,15 @@ pub(crate) fn note_usage_recorded() {
 }
 
 /// In-memory budget snapshots by store identity, so send/launch gates read
-/// budgets without waiting on the store lock.
+/// budgets without waiting on the store lock. The weak owner keeps a freed
+/// store's snapshot from matching a different store allocated at the same
+/// address, as tests with one store at a time do.
+struct BudgetSnapshot {
+    store: std::sync::Weak<std::sync::Mutex<Store>>,
+    overview: native_code_core::usage_ledger::BudgetOverview,
+}
 static BUDGET_OVERVIEWS: std::sync::LazyLock<
-    std::sync::RwLock<
-        std::collections::HashMap<usize, native_code_core::usage_ledger::BudgetOverview>,
-    >,
+    std::sync::RwLock<std::collections::HashMap<usize, BudgetSnapshot>>,
 > = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
 
 fn budget_store_key(store: &Database) -> usize {
@@ -427,7 +431,14 @@ pub(crate) fn publish_budget_overview(
     overview: &native_code_core::usage_ledger::BudgetOverview,
 ) {
     if let Ok(mut snapshots) = BUDGET_OVERVIEWS.write() {
-        snapshots.insert(budget_store_key(store), overview.clone());
+        snapshots.retain(|_, snapshot| snapshot.store.strong_count() > 0);
+        snapshots.insert(
+            budget_store_key(store),
+            BudgetSnapshot {
+                store: Arc::downgrade(store),
+                overview: overview.clone(),
+            },
+        );
     }
 }
 
@@ -438,8 +449,15 @@ pub(crate) fn budget_block_for(
     bot_id: Option<&str>,
 ) -> Option<native_code_core::usage_ledger::BudgetBlock> {
     let snapshots = BUDGET_OVERVIEWS.read().ok()?;
-    let overview = snapshots.get(&budget_store_key(store))?;
-    overview.block_for(bot_id)
+    let snapshot = snapshots.get(&budget_store_key(store))?;
+    if !snapshot
+        .store
+        .upgrade()
+        .is_some_and(|owner| Arc::ptr_eq(&owner, store))
+    {
+        return None;
+    }
+    snapshot.overview.block_for(bot_id)
 }
 
 /// Longer than this and whoever held the store was visibly holding others up.

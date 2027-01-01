@@ -880,6 +880,12 @@ impl Shell {
     pub(crate) fn new_thread_open(&self) -> bool {
         self.new_thread.is_some()
     }
+    /// What the open chooser would create: `(project, mode)`.
+    #[cfg(test)]
+    pub(super) fn new_thread_selection(&self, cx: &App) -> Option<(Option<String>, Mode)> {
+        let dialog = self.new_thread.as_ref()?.view.read(cx);
+        Some((dialog.selected_project.clone(), dialog.selected_mode))
+    }
 
     /// Called from a Bot's own top bar: preloads that Bot in the chooser.
     pub(crate) fn request_new_thread_for_bot(

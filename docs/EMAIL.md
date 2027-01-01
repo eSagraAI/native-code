@@ -333,12 +333,6 @@ las demás).
   bloqueado/idempotencia del arranque, alta de cuenta en caliente y las
   funciones puras de backoff, clasificación de errores de red, sonda de
   alcanzabilidad y detección de suspensión/reanudación.
-- Tests de UI (gpui): `classic_surface_tests` (apertura/cierre de la superficie
-  Email y orden de tabs), `sidebar_list` (fila y opción de sidebar),
-  `shell::email_live::tests` (badge de no leídos en rail y classic sin mover
-  geometría, y geometría de los tres paneles + hoja de compose) y
-  `email::model::tests` (badge 99+, queries de vistas inteligentes y
-  constantes de layout).
 - Verificación completa: `npm run check` (higiene del repo, tests Node,
   `cargo fmt --check`, `clippy --all-targets -D warnings` en core y gpui, tests
   de core y tests de gpui en serie).

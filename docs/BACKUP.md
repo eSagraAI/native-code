@@ -53,9 +53,16 @@ Cabecera en claro (`BackupHeader`, JSON con `camelCase` y campos estrictos):
   verifica `archiveSha256` del texto plano descifrado y el SHA-256 por archivo
   del manifiesto interior. El tamaño exacto del archivo debe coincidir con la
   cabecera: un archivo truncado o con bytes extra se rechaza limpiamente.
-- **Passphrase**: mínimo 8 caracteres al crear; nunca se guarda, no se escribe
-  en el archivo ni en logs, y no hay recuperación posible. Una passphrase
-  incorrecta falla con un mensaje accionable y no modifica ningún dato.
+- **Passphrase**: mínimo 8 caracteres al crear; no se escribe en el archivo ni
+  en logs y una passphrase incorrecta falla con un mensaje accionable sin
+  modificar ningún dato. En las copias manuales desde Settings → Backup la
+  elige el usuario y no se guarda en ningún sitio (perderla deja la copia
+  ilegible). En las copias de operador (`backup.export`) la app genera una
+  passphrase aleatoria fuerte (CSPRNG del sistema, 43 caracteres URL-safe) y la
+  guarda cifrada en el Vault como entrada `Password` llamada
+  `Native Code backup <yyyy-mm-dd HH:MM>` (con sufijo ` (2)`, ` (3)`… si se
+  repite el minuto), con la ruta del archivo en las notas; recuperarla depende
+  de que el Vault siga disponible.
 
 Interior cifrado: un tar comprimido con zstd que contiene:
 
@@ -129,6 +136,7 @@ no toca `vault/`, `provider-accounts/` ni las credenciales locales.
 use native_code_core::backup;
 
 let report = backup::export(data_dir, destination, passphrase)?;
+let report = backup::export_with_vault(data_dir, destination, &vault)?; // passphrase generada y guardada en el Vault
 let info = backup::inspect(&destination)?; // fecha, hilos, mensajes, Bots, artefactos, tamaño
 backup::restore(data_dir, &destination, passphrase)?; // swap inmediato (offline/tests)
 
@@ -141,6 +149,15 @@ backup::discard_pending_restore(data_dir)?; // descarta la pendiente sin tocar d
 - `export(data_dir, destination, passphrase)` — recolecta la carpeta de datos,
   empaqueta, cifra y escribe `destination` de forma atómica (temporal en la
   misma carpeta + `sync_all` + rename). Devuelve `ExportReport { info, bytes }`.
+- `export_with_vault(data_dir, destination, &vault)` — genera la passphrase con
+  el CSPRNG del sistema, la guarda en el Vault (entrada `Password`, nombre
+  `Native Code backup <yyyy-mm-dd HH:MM>`, ruta del archivo en notas) y exporta
+  con ella. Devuelve `VaultExportReport { path, bytes, vault_entry }`; la
+  passphrase nunca forma parte del resultado. Si el Vault no está listo
+  (sin inicializar, bloqueado o con migración legacy pendiente) falla cerrado
+  con `VAULT_UNAVAILABLE_MESSAGE`/`vault_not_ready_error()` sin escribir ni el
+  archivo ni la entrada. Si el export falla después de guardar la entrada, esa
+  entrada se borra.
 - `inspect(path)` — lee y valida la cabecera clara y devuelve `BackupInfo`
   (`path`, `fileBytes`, `version`, `createdAtMs`, `appVersion`, `summary`). No
   necesita passphrase ni descifra; por eso el resumen de la cabecera es una
@@ -228,16 +245,23 @@ Disponibles en el puente de la app (`native-code app ACTION --json ...` y MCP
 
 - `backup.inspect {path}` — devuelve `BackupInfo` sin passphrase; permitido
   también con política de solo lectura.
-- `backup.export {path, passphrase}` — exporta la carpeta de datos de la app a
-  `path` (absoluto) y devuelve `ExportReport`. La passphrase no se incluye en la
-  respuesta ni en los recibos.
+- `backup.export {path}` — exporta la carpeta de datos de la app a `path`
+  (absoluto) con la passphrase que genera la app y guarda en el Vault
+  (`Settings → Vault`). Devuelve solo `{path, bytes, vaultEntry}`; nunca la
+  passphrase. Exige un Vault inicializado, desbloqueado y sin migración legacy
+  pendiente: si no está listo falla con un error accionable que apunta a
+  `Settings → Vault` y `Settings → Backup` y no exporta nada. Pasar un campo
+  `passphrase` se rechaza sin repetir su valor (no se ignora en silencio).
 - `backup.restore {path, passphrase}` — verifica y **prepara** la restauración
   (`{staged:true, requiresRestart:true, info}`); se aplica en el siguiente
-  arranque, igual que en la UI.
+  arranque, igual que en la UI. Para copias creadas por `backup.export`, la
+  passphrase es la de la entrada del Vault indicada en `vaultEntry`; `restore`
+  no la lee del Vault automáticamente.
 
-Validación: rutas absolutas no vacías (≤4096 bytes), passphrase de 8–1024
-caracteres, campos desconocidos rechazados. Los Bots no pueden invocar estas
-acciones (su despacho no las implementa).
+Validación: rutas absolutas no vacías (≤4096 bytes), campos desconocidos
+rechazados; `backup.restore` exige una passphrase de 8–1024 caracteres y
+`backup.export` rechaza cualquier `passphrase`. Los Bots no pueden invocar
+estas acciones (su despacho no las implementa).
 
 ## Límites declarados
 
@@ -250,7 +274,11 @@ acciones (su despacho no las implementa).
   que los referencian (p. ej. `vault:<entrada>`) se restauran tal cual.
 - La restauración inmediata (`backup::restore`) falla limpiamente si la app
   tiene abiertas las bases; la UI y `backup.restore` usan staging + reinicio.
-- La passphrase no se puede recuperar; perderla deja la copia ilegible.
+- La passphrase manual no se puede recuperar; perderla deja la copia ilegible.
+  Las passphrases generadas por `backup.export` viven en el Vault: sin el Vault
+  (o sin su desbloqueo en otro equipo) tampoco se pueden recuperar. Restaurar
+  una copia de `backup.export` exige leer antes la entrada del Vault nombrada
+  por `vaultEntry`; `backup.restore` no la busca solo.
 - La cabecera clara de `inspect` no está autenticada hasta que se descifra en
   la restauración; no se debe confiar en el resumen de un archivo no verificado
   más allá de la previsualización.

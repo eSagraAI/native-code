@@ -184,10 +184,11 @@ impl Tools {
         let forward = |kind: &'static str, repeatable: bool| {
             let link = link.clone();
             Arc::new(move |tool: &str, arguments: &Value| {
-                let wait = if tool == "ask_user" {
-                    PERSON_WAIT
-                } else {
-                    SERVICE_WAIT
+                // People answer when they can: a connected-app write waits for
+                // the user's approval on the desktop before it runs.
+                let wait = match (kind, tool) {
+                    (_, "ask_user") | ("connectors", "connectors_execute") => PERSON_WAIT,
+                    _ => SERVICE_WAIT,
                 };
                 link.tool(kind, tool, arguments, repeatable, wait)
             })

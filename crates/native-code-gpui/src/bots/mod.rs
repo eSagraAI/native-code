@@ -6,6 +6,8 @@ pub(crate) mod cards;
 mod categories;
 mod changes;
 mod color_picker;
+pub(crate) use creator::CreatorTab;
+mod creator;
 mod dashboard;
 mod delegation;
 mod external;
@@ -20,6 +22,8 @@ mod memory_ui;
 mod mobile;
 mod needs_you;
 pub(crate) use needs_you::BotCards;
+#[cfg(test)]
+mod creator_tests;
 mod notifications;
 mod overview;
 mod panel_stack;
@@ -190,6 +194,8 @@ pub(crate) struct Bots {
     skill_library_error: Option<String>,
     /// Detailed preview of a Bot template import waiting for confirmation.
     template_import: Option<template::TemplateImport>,
+    /// Open "Describe your Bot" / "Team packs" creation flow.
+    creator: Option<creator::Creator>,
     documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
     html_documents: HashMap<String, Entity<html::Html>>,
     /// Native visuals the Bot published in its chat, opened as documents.
@@ -584,6 +590,7 @@ impl Bots {
             skill_library,
             skill_library_error,
             template_import: None,
+            creator: None,
             documents: HashMap::new(),
             html_documents: HashMap::new(),
             visual_documents: HashMap::new(),
@@ -2738,7 +2745,29 @@ impl Bots {
                 )
             })
             .when(has, |d| {
-                d.child(
+                d.when(!compact, |d| {
+                    d.child(
+                        icon_button("team-packs-button", "Team packs", "package")
+                            .debug_selector(|| "sidebar-team-packs".into())
+                            .size(px(20.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.open_creator(CreatorTab::Packs, w, cx);
+                            })),
+                    )
+                    .child(
+                        icon_button("describe-bot-button", "Describe your Bot", "sparkles")
+                            .debug_selector(|| "sidebar-describe-bot".into())
+                            .size(px(20.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.open_creator(CreatorTab::Describe, w, cx);
+                            })),
+                    )
+                })
+                .child(
                     icon_button("new-bot", "New bot", "plus")
                         .debug_selector(|| "sidebar-bot-button".into())
                         .size(px(20.))
@@ -2792,6 +2821,28 @@ impl Bots {
                             cx.listener(move |this, _, w, cx| this.create(w, cx)),
                         )
                         .debug_selector(|| "new-bot".into()),
+                    )
+                    .action(
+                        crate::primitives::action_button(
+                            "describe-bot-row",
+                            "Describe your Bot",
+                            false,
+                            cx.listener(|this, _, w, cx| {
+                                this.open_creator(CreatorTab::Describe, w, cx)
+                            }),
+                        )
+                        .debug_selector(|| "describe-bot".into()),
+                    )
+                    .action(
+                        crate::primitives::action_button(
+                            "team-packs-row",
+                            "Team packs",
+                            false,
+                            cx.listener(|this, _, w, cx| {
+                                this.open_creator(CreatorTab::Packs, w, cx)
+                            }),
+                        )
+                        .debug_selector(|| "team-packs".into()),
                     )
                     .build(),
                 )
@@ -3230,6 +3281,28 @@ impl Bots {
                             cx.listener(move |this, _, w, cx| this.create(w, cx)),
                         )
                         .debug_selector(|| "new-bot".into()),
+                    )
+                    .action(
+                        crate::primitives::action_button(
+                            "describe-bot-row",
+                            "Describe your Bot",
+                            false,
+                            cx.listener(|this, _, w, cx| {
+                                this.open_creator(CreatorTab::Describe, w, cx)
+                            }),
+                        )
+                        .debug_selector(|| "describe-bot".into()),
+                    )
+                    .action(
+                        crate::primitives::action_button(
+                            "team-packs-row",
+                            "Team packs",
+                            false,
+                            cx.listener(|this, _, w, cx| {
+                                this.open_creator(CreatorTab::Packs, w, cx)
+                            }),
+                        )
+                        .debug_selector(|| "team-packs".into()),
                     )
                     .build(),
                 );

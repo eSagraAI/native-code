@@ -128,20 +128,44 @@ fn composio_and_direct_backends_work_end_to_end_through_tools() {
     .unwrap();
     assert!(searched.contains("SLACK_SEND_MESSAGE"));
 
+    // A write never runs on the agent's word: outside a session turn it is
+    // refused, flag or not.
     let refused = super::execute_tool(
-        "connectors_execute",
-        &json!({"tool_slug": "SLACK_SEND_MESSAGE", "arguments": {"channel": "C1"}}),
-        &service,
-    )
-    .unwrap_err();
-    assert!(refused.contains("CONFIRMATION REQUIRED"));
-    let executed = super::execute_tool(
         "connectors_execute",
         &json!({"tool_slug": "SLACK_SEND_MESSAGE", "arguments": {"channel": "C1"}, "confirm": true}),
         &service,
     )
-    .unwrap();
+    .unwrap_err();
+    assert!(
+        refused.starts_with("NOT EXECUTED: SLACK_SEND_MESSAGE"),
+        "{refused}"
+    );
+    // Inside a session turn it waits for the user's Allow once, then runs once.
+    let broker = super::approval::testing::private_broker();
+    let worker = {
+        let service = Arc::clone(&service);
+        std::thread::spawn(move || {
+            super::tools::execute_in_turn(
+                "connectors_execute",
+                &json!({"tool_slug": "SLACK_SEND_MESSAGE", "arguments": {"channel": "C1"}, "confirm": true}),
+                &service,
+                61,
+                broker,
+            )
+        })
+    };
+    let card = super::approval::testing::pending_approval(broker, 61).expect("no approval card");
+    broker
+        .resolve_request(
+            &card.id,
+            crate::interact::AskDecision::Answer {
+                answers: vec![vec![super::approval::ALLOW.to_owned()]],
+            },
+        )
+        .unwrap();
+    let executed = worker.join().unwrap().unwrap();
     assert!(executed.contains("\"ok\":true"));
+    assert!(!executed.contains("comp-secret-fixture"));
 
     let tested =
         super::execute_tool("connectors_test", &json!({"app": "slack"}), &service).unwrap();

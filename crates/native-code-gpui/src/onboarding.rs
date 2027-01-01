@@ -79,6 +79,8 @@ pub(crate) enum Event {
     OpenMarketplace,
     NewThread,
     NewBot,
+    DescribeBot,
+    TeamPacks,
     ProviderChanged(String),
     ModelChanged(String, String),
     ProviderInstalled(Kind),
@@ -1731,6 +1733,42 @@ impl Onboarding {
                                     cx.listener(|_, _, _, cx| cx.emit(Event::NewBot)),
                                 )
                                 .debug_selector(|| "onboarding-new-bot".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(
+                                action_button(
+                                    "onboarding-describe-bot",
+                                    "Describe your Bot",
+                                    false,
+                                    cx.listener(|_, _, _, cx| cx.emit(Event::DescribeBot)),
+                                )
+                                .debug_selector(|| "onboarding-describe-bot".into()),
+                            )
+                            .child(
+                                action_button(
+                                    "onboarding-team-packs",
+                                    "Team packs",
+                                    false,
+                                    cx.listener(|_, _, _, cx| cx.emit(Event::TeamPacks)),
+                                )
+                                .debug_selector(|| "onboarding-team-packs".into()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.42))
+                                    .child(
+                                        "Describe it in your words, or start from a ready-made crew with its own room.",
+                                    ),
                             ),
                     ),
             )
