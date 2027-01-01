@@ -268,6 +268,12 @@ impl DirectDetection {
                 )
             }
         };
+        let cloudflare_hint = if let Some(source) = &self.cloudflare_source {
+            format!("Direct MCP via the official remote Cloudflare MCP server ({source}).")
+        } else {
+            "Not detected. Add a Cloudflare API token in Marketplace → Apps → Cloudflare, or set CLOUDFLARE_API_TOKEN / CF_API_TOKEN. Without it, Native Code falls back to Composio."
+                .into()
+        };
         DirectStatusView {
             github_ready: self.github_ready(),
             github_source: self.github_source.clone(),
@@ -803,6 +809,67 @@ mod tests {
             prefs.insert(app.id.into(), BackendPreference::Composio);
         }
         assert!(direct_servers(&detection, &prefs, CATALOG).is_empty());
+    }
+
+    #[test]
+    fn cloudflare_token_prefers_vault_then_env_and_is_injected_without_leaking() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut input = base_input(dir.path());
+        input
+            .env
+            .insert("CF_API_TOKEN".into(), "cf-env-token-1234567890".into());
+        let detection = detect(&input);
+        assert!(detection.cloudflare_ready());
+        assert_eq!(detection.cloudflare_source.as_deref(), Some("CF_API_TOKEN"));
+        assert_eq!(
+            detection.cloudflare_token.as_ref().unwrap().as_str(),
+            "cf-env-token-1234567890"
+        );
+        input.env.insert(
+            "CLOUDFLARE_API_TOKEN".into(),
+            "cf-primary-token-1234567890".into(),
+        );
+        let mut detection = detect(&input);
+        assert_eq!(
+            detection.cloudflare_source.as_deref(),
+            Some("CLOUDFLARE_API_TOKEN")
+        );
+        // Vault token has priority over the environment.
+        detection.set_cloudflare_token(Zeroizing::new("cf-vault-token-1234567890".into()), "Vault");
+        assert_eq!(detection.cloudflare_source.as_deref(), Some("Vault"));
+        let servers = direct_servers(&detection, &BTreeMap::new(), CATALOG);
+        let cloudflare = servers
+            .iter()
+            .find(|s| s.name() == CLOUDFLARE_SERVER_NAME)
+            .unwrap();
+        match cloudflare {
+            DirectServer::Http {
+                url, bearer_env, ..
+            } => {
+                assert_eq!(url, CLOUDFLARE_MCP_URL);
+                assert_eq!(bearer_env, CLOUDFLARE_TOKEN_ENV);
+            }
+            _ => panic!("cloudflare must be http"),
+        }
+        let encoded = serde_json::to_string(&servers).unwrap();
+        assert!(!encoded.contains("cf-vault-token"));
+        assert!(!format!("{detection:?}").contains("cf-vault-token"));
+        assert!(!format!("{:?}", detection.view()).contains("cf-vault-token"));
+        let env = detection.environment_for(&servers);
+        assert_eq!(
+            env.get(CLOUDFLARE_TOKEN_ENV).map(String::as_str),
+            Some("cf-vault-token-1234567890")
+        );
+        // Composio preference removes the Cloudflare server.
+        let mut prefs = BTreeMap::new();
+        prefs.insert("cloudflare".into(), BackendPreference::Composio);
+        assert!(direct_servers(&detection, &prefs, CATALOG)
+            .iter()
+            .all(|s| s.name() != CLOUDFLARE_SERVER_NAME));
+        // Invalid/too short tokens are ignored.
+        let mut short = base_input(dir.path());
+        short.env.insert("CF_API_TOKEN".into(), "short".into());
+        assert!(!detect(&short).cloudflare_ready());
     }
 
     #[test]

@@ -291,6 +291,9 @@ fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
             false,
         ),
         "connectors-composio-key" => ("Composio API key", "Paste Composio API key", true),
+        "connectors-cloudflare-token" => {
+            ("Cloudflare API token", "Paste a Cloudflare API token", true)
+        }
         _ => ("Value", "Value", false),
     }
 }
@@ -2233,6 +2236,152 @@ impl Marketplace {
             None,
             children,
         )
+    }
+
+    /// Cloudflare API token controls: masked field, Save/Test/Forget, status
+    /// badge, hint and a link to create a token. Shared by Connection settings
+    /// and the Cloudflare app detail page.
+    fn cloudflare_token_block(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(fallback_snapshot);
+        let direct = snapshot.direct.clone();
+        let saved = snapshot.cloudflare_token_saved;
+        let busy = self.connectors.busy.is_some();
+        let validation = self.connectors.cloudflare_validated.clone();
+        let badge_label = cloudflare_status_label(
+            direct.cloudflare_ready,
+            saved,
+            direct.cloudflare_source.as_deref(),
+        );
+        let badge_tint = if direct.cloudflare_ready {
+            ok_ink()
+        } else if saved {
+            status_warn()
+        } else {
+            content(0.66)
+        };
+        let badge = status_badge(badge_label, badge_tint, direct.cloudflare_ready);
+        let field = self.connectors_field("connectors-cloudflare-token", cx);
+        let save = primary_button("connectors-cloudflare-save", "Save token", busy)
+            .debug_selector(|| "marketplace-connectors-cloudflare-save".into())
+            .border_1()
+            .border_color(content(0.0));
+        let save = if busy {
+            save
+        } else {
+            activate_on_key(save, cx, |this, cx| this.save_cloudflare_token(cx))
+                .focus(|s| s.bg(content(0.8)).border_color(accent_color()))
+        };
+        let test = secondary_button("connectors-cloudflare-test", "Test", false, busy)
+            .debug_selector(|| "marketplace-connectors-cloudflare-test".into());
+        let test = if busy {
+            test.opacity(0.4)
+        } else {
+            activate_on_key(test, cx, |this, cx| this.test_cloudflare_token(cx))
+        };
+        let forget = secondary_button(
+            "connectors-cloudflare-forget",
+            "Forget token",
+            true,
+            busy || !saved,
+        )
+        .debug_selector(|| "marketplace-connectors-cloudflare-forget".into())
+        .tooltip(tooltip(
+            "Remove the saved Cloudflare API token from the Vault",
+        ));
+        let forget = if busy || !saved {
+            forget
+        } else {
+            activate_on_key(forget, cx, |this, cx| this.forget_cloudflare_token(cx))
+        };
+        let link = secondary_button_with_leading(
+            "connectors-cloudflare-link",
+            "Create API token",
+            icon("external-link", 13.),
+            false,
+            false,
+        )
+        .debug_selector(|| "marketplace-connectors-cloudflare-link".into());
+        let link = activate_on_key(link, cx, |_, cx| {
+            cx.open_url("https://dash.cloudflare.com/profile/api-tokens")
+        });
+        div()
+            .debug_selector(|| "marketplace-connectors-cloudflare".into())
+            .px_4()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(19.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(1.))
+                                    .child("Cloudflare"),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| {
+                                        "marketplace-connectors-cloudflare-status".into()
+                                    })
+                                    .child(badge),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(19.5))
+                            .text_color(content(0.66))
+                            .child(direct.cloudflare_hint.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(field)
+                    .child(save)
+                    .child(test)
+                    .child(forget)
+                    .child(link),
+            )
+            .when_some(validation, |d, message| {
+                d.child(
+                    div()
+                        .debug_selector(|| "marketplace-connectors-cloudflare-validated".into())
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(ok_ink())
+                        .child(message),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.62))
+                    .child(
+                        "Stored in the encrypted Vault as \"Cloudflare API token\" and never shown in clear. Create a token at dash.cloudflare.com/profile/api-tokens (account tokens also need Account Resources: Read); Client IP Address Filtering is not supported by the MCP server.",
+                    ),
+            )
+            .into_any_element()
     }
 
     fn connectors_direct_group(&mut self, cx: &mut Context<Self>) -> AnyElement {

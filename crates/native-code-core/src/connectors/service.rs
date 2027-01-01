@@ -228,6 +228,87 @@ impl ConnectorsService {
         Ok(vault)
     }
 
+    /// Finds an existing Vault entry by saved id or, as a fallback, by its
+    /// stable display name.
+    fn secret_entry_id(
+        entries: &[crate::vault::EntryView],
+        previous_id: Option<&str>,
+        name: &str,
+    ) -> Option<String> {
+        previous_id
+            .and_then(|id| entries.iter().find(|entry| entry.id == id))
+            .or_else(|| entries.iter().find(|entry| entry.name == name))
+            .map(|entry| entry.id.clone())
+    }
+
+    fn upsert_secret(
+        &self,
+        previous_id: Option<&str>,
+        name: &str,
+        value: &str,
+        notes: &str,
+        tags: Vec<String>,
+    ) -> Result<String, String> {
+        let vault = self.vault()?;
+        let entries = vault
+            .list(None, None, None)
+            .map_err(|error| format!("Vault: {error}"))?;
+        let existing = Self::secret_entry_id(&entries, previous_id, name);
+        let input = EntryInput {
+            name: name.into(),
+            kind: EntryKind::ApiKey,
+            value: Some(value.to_owned()),
+            notes: notes.into(),
+            tags,
+            scope: Scope::Global,
+        };
+        let view = match existing {
+            Some(id) => vault
+                .update_entry(&id, input)
+                .map_err(|error| format!("Vault: {error}"))?,
+            None => vault
+                .add_entry(input)
+                .map_err(|error| format!("Vault: {error}"))?,
+        };
+        Ok(view.id)
+    }
+
+    fn delete_secret(&self, previous_id: Option<&str>, name: &str) -> Result<(), String> {
+        let vault = self.vault()?;
+        let entries = vault
+            .list(None, None, None)
+            .map_err(|error| format!("Vault: {error}"))?;
+        if let Some(id) = Self::secret_entry_id(&entries, previous_id, name) {
+            vault
+                .delete_entry(&id)
+                .map_err(|error| format!("Vault: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn read_secret(
+        &self,
+        previous_id: Option<&str>,
+        name: &str,
+        missing_error: &str,
+        empty_error: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        let vault = self.vault()?;
+        let entries = vault
+            .list(None, None, None)
+            .map_err(|error| format!("Vault: {error}"))?;
+        let id = Self::secret_entry_id(&entries, previous_id, name)
+            .ok_or_else(|| missing_error.to_owned())?;
+        let value = vault
+            .reveal(&id)
+            .map_err(|error| format!("Vault: {error}"))?;
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(empty_error.to_owned());
+        }
+        Ok(Zeroizing::new(trimmed.to_owned()))
+    }
+
     fn client(&self, key: Zeroizing<String>) -> ComposioClient {
         ComposioClient::new(key, self.transport.clone(), self.base_url.clone())
     }
@@ -1404,6 +1485,7 @@ fn catalog_views(
                 direct_ready,
                 key_saved,
                 composio_connected,
+                app.direct == DirectSupport::Cloudflare,
             );
             let connected = match effective_backend {
                 Some(Backend::Direct) => direct_ready,
@@ -2575,5 +2657,362 @@ mod tests {
         assert!(accounts[0].active);
         let apps = service.catalog_apps();
         assert!(apps.iter().any(|app| app.id == "github" && app.featured));
+    }
+
+    #[test]
+    fn cloudflare_token_lives_in_the_vault_and_validates_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, _transport, vault) = make_service(dir.path(), vec![], detection(&[], false));
+        assert!(!service.cloudflare_token_saved());
+        assert!(service
+            .cloudflare_token()
+            .unwrap_err()
+            .contains("No Cloudflare API token"));
+        // Empty, short, spaced and multiline tokens are rejected before Vault.
+        assert!(service
+            .save_cloudflare_token("  ")
+            .unwrap_err()
+            .contains("Paste a Cloudflare API token"));
+        assert!(service
+            .save_cloudflare_token("short")
+            .unwrap_err()
+            .contains("single line"));
+        assert!(service
+            .save_cloudflare_token("cf-token-with space-1234567890")
+            .unwrap_err()
+            .contains("without spaces"));
+        assert!(service
+            .save_cloudflare_token("cf-token\nsecond-line-1234567890")
+            .unwrap_err()
+            .contains("without spaces"));
+
+        service
+            .save_cloudflare_token("  cf-vault-token-1234567890  ")
+            .unwrap();
+        assert!(service.cloudflare_token_saved());
+        assert_eq!(
+            service.cloudflare_token().unwrap().as_str(),
+            "cf-vault-token-1234567890"
+        );
+        let entries: Vec<_> = vault
+            .list(None, None, None)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.name == CLOUDFLARE_API_TOKEN_ENTRY)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].tags.contains(&"connectors".to_owned()));
+        assert!(entries[0].tags.contains(&"cloudflare".to_owned()));
+        let config = std::fs::read_to_string(service.root().join("connectors.json")).unwrap();
+        assert!(!config.contains("cf-vault-token-1234567890"));
+        assert!(!serde_json::to_string(&service.snapshot())
+            .unwrap()
+            .contains("cf-vault-token"));
+
+        // Replacing updates the same entry instead of duplicating it.
+        service
+            .save_cloudflare_token("cf-vault-token-0987654321")
+            .unwrap();
+        let entries: Vec<_> = vault
+            .list(None, None, None)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.name == CLOUDFLARE_API_TOKEN_ENTRY)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            service.cloudflare_token().unwrap().as_str(),
+            "cf-vault-token-0987654321"
+        );
+
+        // Forget removes the Vault entry and is idempotent.
+        service.forget_cloudflare_token().unwrap();
+        assert!(!service.cloudflare_token_saved());
+        assert!(vault
+            .list(None, None, None)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.name != CLOUDFLARE_API_TOKEN_ENTRY));
+        service.forget_cloudflare_token().unwrap();
+    }
+
+    #[test]
+    fn cloudflare_token_requires_a_ready_vault_with_actionable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::start(dir.path().join("vault")).unwrap());
+        let service = ConnectorsService::start_with(
+            dir.path().join("connectors"),
+            Arc::new(MockTransport::new(vec![])),
+            Some(vault),
+            detection(&[], false),
+            None,
+        )
+        .unwrap();
+        let error = service
+            .save_cloudflare_token("cf-vault-token-1234567890")
+            .unwrap_err();
+        assert!(error.contains("Vault is not ready"), "{error}");
+        let error = service.cloudflare_token().unwrap_err();
+        assert!(error.contains("Vault is not ready"), "{error}");
+    }
+
+    #[test]
+    fn cloudflare_detection_priority_direct_servers_and_snapshot_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Vault token wins over both environment variables.
+        let (service, _transport, _vault) = make_service(
+            dir.path(),
+            vec![],
+            detection(
+                &[
+                    ("CF_API_TOKEN", "cf-env-secondary-1234567890"),
+                    ("CLOUDFLARE_API_TOKEN", "cf-env-primary-1234567890"),
+                ],
+                false,
+            ),
+        );
+        let view = service.snapshot().direct;
+        assert!(view.cloudflare_ready);
+        assert_eq!(
+            view.cloudflare_source.as_deref(),
+            Some("CLOUDFLARE_API_TOKEN")
+        );
+        assert!(view.cloudflare_hint.contains("CLOUDFLARE_API_TOKEN"));
+        assert!(!serde_json::to_string(&view)
+            .unwrap()
+            .contains("cf-env-primary"));
+        service
+            .save_cloudflare_token("cf-vault-token-1234567890")
+            .unwrap();
+        let snapshot = service.snapshot();
+        assert!(snapshot.cloudflare_token_saved);
+        assert_eq!(snapshot.direct.cloudflare_source.as_deref(), Some("Vault"));
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("cf-vault-token"));
+        let cloudflare = snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == "cloudflare")
+            .unwrap();
+        assert!(cloudflare.direct_supported);
+        assert!(cloudflare.direct_ready);
+        // Direct works without any Composio API key.
+        assert!(!snapshot.composio_key_saved);
+        assert_eq!(cloudflare.effective_backend, Some(Backend::Direct));
+        assert!(cloudflare.connected);
+        assert_eq!(cloudflare.status_label(), "Connected (MCP direct)");
+        let servers = service.direct_servers();
+        let cf = servers
+            .iter()
+            .find(|server| server.name() == direct::CLOUDFLARE_SERVER_NAME)
+            .unwrap();
+        match cf {
+            DirectServer::Http {
+                url, bearer_env, ..
+            } => {
+                assert_eq!(url, direct::CLOUDFLARE_MCP_URL);
+                assert_eq!(bearer_env, direct::CLOUDFLARE_TOKEN_ENV);
+            }
+            other => panic!("expected http, got {other:?}"),
+        }
+        assert_eq!(
+            service
+                .direct_detection()
+                .environment_for(&servers)
+                .get(direct::CLOUDFLARE_TOKEN_ENV)
+                .map(String::as_str),
+            Some("cf-vault-token-1234567890")
+        );
+        // Composio preference removes the direct server.
+        service
+            .set_preference("cloudflare", BackendPreference::Composio)
+            .unwrap();
+        assert!(service
+            .direct_servers()
+            .iter()
+            .all(|server| server.name() != direct::CLOUDFLARE_SERVER_NAME));
+        service
+            .set_preference("cloudflare", BackendPreference::Direct)
+            .unwrap();
+        assert!(service
+            .direct_servers()
+            .iter()
+            .any(|server| server.name() == direct::CLOUDFLARE_SERVER_NAME));
+        // connect/test report direct without a browser.
+        assert!(matches!(
+            service.connect("cloudflare").unwrap(),
+            ConnectOutcome::Direct { .. }
+        ));
+        assert!(service.test("cloudflare").unwrap().contains("Cloudflare"));
+
+        // 2. Environment fallback order and Direct-without-token error/hint.
+        let env_dir = dir.path().join("env");
+        let (env_service, env_transport, _vault) = make_service(
+            &env_dir,
+            vec![ok(json!({"items": []}))],
+            detection(&[("CF_API_TOKEN", "cf-env-secondary-1234567890")], false),
+        );
+        let snapshot = env_service.snapshot();
+        assert_eq!(
+            snapshot.direct.cloudflare_source.as_deref(),
+            Some("CF_API_TOKEN")
+        );
+        env_service
+            .set_preference("cloudflare", BackendPreference::Direct)
+            .unwrap();
+        assert!(env_service
+            .direct_servers()
+            .iter()
+            .any(|server| server.name() == direct::CLOUDFLARE_SERVER_NAME));
+        // Forget the env token: Direct stays Direct (no silent Composio) and
+        // the hint tells the user how to add one.
+        let no_token_dir = dir.path().join("no-token");
+        let (no_token, no_token_transport, _vault) =
+            make_service(&no_token_dir, vec![], detection(&[], false));
+        no_token
+            .set_preference("cloudflare", BackendPreference::Direct)
+            .unwrap();
+        let snapshot = no_token.snapshot();
+        let cloudflare = snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == "cloudflare")
+            .unwrap();
+        assert!(!snapshot.direct.cloudflare_ready);
+        assert!(snapshot
+            .direct
+            .cloudflare_hint
+            .contains("Marketplace → Apps"));
+        assert_eq!(cloudflare.effective_backend, Some(Backend::Direct));
+        assert!(!cloudflare.fallback);
+        assert!(!cloudflare.connected);
+        assert!(no_token.direct_servers().is_empty());
+        let error = no_token.connect("cloudflare").unwrap_err();
+        assert!(error.contains("Cloudflare"), "{error}");
+        let error = no_token.test("cloudflare").unwrap_err();
+        assert!(error.contains("Direct MCP is not ready"), "{error}");
+        assert!(error.contains("Cloudflare API token"), "{error}");
+        let error = no_token
+            .search_actions("zones", Some("cloudflare"), 5)
+            .unwrap_err();
+        assert!(error.contains("Direct MCP is not ready"), "{error}");
+        let error = no_token
+            .execute_action("CLOUDFLARE_LIST_ZONES", &json!({}), None)
+            .unwrap_err();
+        assert!(error.contains("Direct MCP is not ready"), "{error}");
+        assert!(no_token_transport.requests().is_empty());
+
+        // 3. Auto without a token falls back to Composio only when Composio
+        // has a key or a connected account.
+        let fallback_dir = dir.path().join("fallback");
+        let (fallback, _transport, _vault) = make_service(
+            &fallback_dir,
+            vec![ok(json!({"items": []})), ok(json!({"items": []}))],
+            detection(&[], false),
+        );
+        fallback.save_composio_key("comp-key").unwrap();
+        let snapshot = fallback.snapshot();
+        let cloudflare = snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare.effective_backend, Some(Backend::Composio));
+        assert!(cloudflare.fallback);
+        // With the Composio key removed and no token, nothing is connected.
+        fallback.forget_composio_key().unwrap();
+        let snapshot = fallback.snapshot();
+        let cloudflare = snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare.effective_backend, None);
+        assert!(!cloudflare.connected);
+        // Env-only service also needs no Composio key.
+        let env_snapshot = env_service.snapshot();
+        let cloudflare = env_snapshot
+            .apps
+            .iter()
+            .find(|app| app.id == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare.effective_backend, Some(Backend::Direct));
+        assert!(!env_snapshot.composio_key_saved);
+        assert!(env_transport.requests().is_empty());
+    }
+
+    #[test]
+    fn cloudflare_test_probes_the_mcp_server_through_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = |status: u16, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string(),
+                headers: vec![("content-type".into(), "application/json".into())],
+            })
+        };
+        let (service, transport, _vault) = make_service(
+            dir.path(),
+            vec![
+                reply(
+                    200,
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "cloudflare-mcp"}}}),
+                ),
+                Ok(HttpResponse {
+                    status: 202,
+                    body: String::new(),
+                    headers: vec![],
+                }),
+                reply(
+                    200,
+                    json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "zones_list"}]}}),
+                ),
+                reply(401, json!({})),
+            ],
+            detection(
+                &[("CLOUDFLARE_API_TOKEN", "cf-env-token-1234567890")],
+                false,
+            ),
+        );
+        let message = service.cloudflare_test().unwrap();
+        assert!(message.contains("cloudflare-mcp"));
+        assert!(message.contains("1 tools"));
+        assert!(!message.contains("cf-env-token"));
+        let requests = transport.requests();
+        assert_eq!(requests[0].url, direct::CLOUDFLARE_MCP_URL);
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(key, _)| key == "Authorization")
+                .unwrap()
+                .1,
+            "Bearer cf-env-token-1234567890"
+        );
+        let error = service.cloudflare_test().unwrap_err();
+        assert!(error.contains("401"), "{error}");
+        assert!(!error.contains("cf-env-token"), "{error}");
+        // Connected Cloudflare blocks Composio execute and points to its MCP tools.
+        let blocked = service
+            .execute_action("CLOUDFLARE_LIST_ZONES", &json!({}), None)
+            .unwrap_err();
+        assert!(blocked.contains("direct MCP"), "{blocked}");
+        let hint = service
+            .search_actions("zones", Some("cloudflare"), 5)
+            .unwrap();
+        assert_eq!(hint.backend, Backend::Direct);
+        assert!(hint.tools.contains(&"zones_list".to_owned()));
+
+        // Without a token no request is sent and the hint is actionable.
+        let empty_dir = dir.path().join("empty");
+        let (empty, empty_transport, _vault) =
+            make_service(&empty_dir, vec![], detection(&[], false));
+        let error = empty.cloudflare_test().unwrap_err();
+        assert!(
+            error.contains("No Cloudflare API token detected"),
+            "{error}"
+        );
+        assert!(empty_transport.requests().is_empty());
     }
 }
