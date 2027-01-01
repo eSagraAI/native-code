@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 pub const DEFAULT_ISSUER: &str = "https://auth.nativecode.zeryn.pro";
-/// Placeholder until the hosted Zitadel client is provisioned; override with
-/// `NATIVE_CODE_AUTH_CLIENT_ID`.
-pub const DEFAULT_CLIENT_ID: &str = "";
+/// Hosted Zitadel desktop public client (PKCE, no secret); override with
+/// `NATIVE_CODE_AUTH_CLIENT_ID` for another deployment.
+pub const DEFAULT_CLIENT_ID: &str = "406546000908388355";
 pub const DEFAULT_API_BASE: &str = "https://relay.nativecode.zeryn.pro";
 pub const REDIRECT_HOST: &str = "127.0.0.1";
 pub const REDIRECT_PORT: u16 = 17843;
