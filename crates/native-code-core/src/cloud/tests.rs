@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -1147,6 +1147,31 @@ fn cancel_sign_in_returns_to_signed_out_without_exchanging_tokens() {
     assert!(vault.list(None, None, None).unwrap().is_empty());
 }
 
+#[test]
+fn second_begin_sign_in_while_signing_in_is_ignored() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    let opens = Arc::new(AtomicUsize::new(0));
+    let mut config = mock.config(free_loopback_port());
+    config.sign_in_timeout = Duration::from_secs(5);
+    let accounts = CloudAccounts::with_opener(vault, config, never_browser(opens.clone()));
+    accounts.begin_sign_in();
+    assert!(
+        wait_until(Duration::from_secs(2), || opens.load(Ordering::SeqCst) == 1),
+        "the first sign-in should open the browser once"
+    );
+    assert_eq!(accounts.status(), CloudStatus::SigningIn);
+    accounts.begin_sign_in();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "a second begin_sign_in while signing in must not start another flow"
+    );
+    assert_eq!(accounts.status(), CloudStatus::SigningIn);
+    accounts.cancel_sign_in();
+    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+}
 #[test]
 fn cancel_during_token_exchange_does_not_store_or_override_state() {
     let (_dir, vault) = test_vault();

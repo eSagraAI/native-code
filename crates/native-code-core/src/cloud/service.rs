@@ -193,6 +193,13 @@ impl CloudAccounts {
     /// immediately; progress and the outcome arrive through `status()` and the
     /// subscription channel. Never blocks the caller on network or browser I/O.
     pub fn begin_sign_in(&self) {
+        // A second request while a flow is already running is a no-op: the
+        // first worker owns the loopback listener and the state generation.
+        // Restarting from the UI goes through Cancel (or Close/Retry after an
+        // error) first, which resets the state to SignedOut/Error.
+        if matches!(self.status(), CloudStatus::SigningIn) {
+            return;
+        }
         if let Err(message) = self.precheck() {
             self.inner.set_status(CloudStatus::Error(message));
             return;
