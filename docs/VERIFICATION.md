@@ -16,6 +16,44 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2027-01-01**.
 
+## Cloudflare MCP directo (2027-01-01)
+
+Rama `nc/native-4001279440603242-1798833597216` sobre `dev` (`6e84c22`).
+Windows 10.0.26300 x64. No se tocó `web/`, la app abierta del usuario ni `main`; sin release ni merge.
+
+### Cambios
+
+- `connectors/catalog.rs`: `DirectSupport::Cloudflare` y app curada `cloudflare` (Developer, `composio_slug: cloudflare`, monograma CF, accent `0xf38020`).
+- `connectors/direct.rs`: detección Vault > `CLOUDFLARE_API_TOKEN` > `CF_API_TOKEN`, `CLOUDFLARE_MCP_URL` (`https://mcp.cloudflare.com/mcp`), `CLOUDFLARE_TOKEN_ENV` (`NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN`), `cloudflare_ready/source/hint` y `DirectServer::Http` `cloudflare` solo si la preferencia no es Composio.
+- `connectors/cloudflare.rs`: sonda real `initialize` + `notifications/initialized` + `tools/list` (JSON/SSE, `Mcp-Session-Id`, 8 s por petición, máximo 4 páginas, errores redactados).
+- `connectors/service.rs`: `Cloudflare API token` en el Vault (tags `connectors`/`cloudflare`), `save_cloudflare_token`/`forget_cloudflare_token`/`cloudflare_token`/`cloudflare_test`; snapshot con `cloudflare_token_saved`; Cloudflare nunca necesita API key de Composio y con preferencia `Direct` sin token no cae en silencio a Composio.
+- `connectors/http.rs`: `HttpResponse.headers` para reenviar `mcp-session-id`.
+- `connectors_bridge.rs`: Cloudflare se inyecta por el camino `DirectServer::Http` existente en Claude (`Bearer ${VAR}`), Codex (`bearer_token_env_var`), ACP y control; el token nunca va en argv ni en `NATIVE_CODE_CONNECTORS_MCP`.
+- UI (`marketplace/mod.rs`, `detail.rs`): bloque Cloudflare con campo enmascarado, Save/Forget/Test, estado (conectado directo con token en Vault / entorno, token guardado, sin conectar), enlace a API tokens y selector Auto/Direct/Composio; assets `cloudflare.svg` y marca en `tool/connectors.rs`.
+- Docs: `docs/CONNECTORS.md`, `CHANGELOG.md` [Unreleased], `docs/ATTRIBUTION.md`.
+
+### Checks ejecutados (Windows, tras el último cambio)
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK**; solo aviso preexistente `HistoryRevision::matches` y `imap-proto`. |
+| `cargo test --locked -p native-code-core --profile native-dev connectors:: -- --test-threads=1` | **OK — 65 passed, 0 failed** (incluye Vault save/forget/validación, prioridad Vault > env, `direct_servers` respetando preferencias, `environment_for`, snapshot/fallback, sonda MCP con mocks JSON/SSE/401/redacción, bridge Claude/Codex/ACP/control sin secretos en argv). |
+| `cargo test --locked -p native-code-gpui --bin native-code --profile native-dev marketplace:: -- --test-threads=1` | **OK — 29 passed, 0 failed** (incluye `marketplace_cloudflare_card_detail_and_token_states`, `every_catalog_app_has_a_brand_mark...` y conteos Developer=6). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (94 archivos obligatorios, 255 includes, 566 enlaces, 1030 archivos sin secretos). |
+| `npm run check:fast` | **OK — 29 passed, 3 skipped** (scripts macOS). |
+| Sonda real sin token: `POST https://mcp.cloudflare.com/mcp` `initialize` sin `Authorization` | **HTTP 401**, `WWW-Authenticate: Bearer realm="OAuth", resource_metadata="https://mcp.cloudflare.com/.well-known/oauth-protected-resource/mcp", scope="user:read account:read"`, cuerpo vacío. El cliente lo mapea a un error accionable (test con `MockTransport` 401). |
+| Metadata OAuth real | `GET /.well-known/oauth-authorization-server` **200**: `issuer`/`authorization_endpoint`/`token_endpoint`/`registration_endpoint` en `https://mcp.cloudflare.com`, `protected_resources: ["https://mcp.cloudflare.com/mcp"]`, `code_challenge_methods_supported: ["S256"]`. `GET /.well-known/oauth-protected-resource/mcp` **200** con `resource`, `authorization_servers`, `scopes_supported: ["user:read","account:read"]`. |
+| Sonda real con token (`initialize` + `tools/list`) | **No ejecutada**: no había `CLOUDFLARE_API_TOKEN`/`CF_API_TOKEN` ni token en el Vault en este entorno. El handshake queda cubierto con `MockTransport` (JSON y SSE, sesión, paginación, 401) y el 401 real sin token. |
+| Linux x64 / macOS | **No compilado ni probado** en este hilo; sin APIs de SO nuevas. |
+| App real / capturas | **No ejecutada** (no se lanzó otra instancia para no interferir con la app abierta); la superficie se cubrió con el test GPUI de bounds/click. |
+
+### Límites y pendientes
+
+- OAuth 2.1 + DCR: metadata verificada, flujo navegador + callback loopback + refresh en Vault **no implementado**; no hay botón «Sign in with Cloudflare».
+- La sonda `Test` no ejecuta tools; `tools/list` se corta a 4 páginas.
+- En Pi/Omp/OpenCode y ACP reanudado los servidores directos no se inyectan (comportamiento previo); el agente usa el bridge/CLI.
+
 ## Perfil de cuenta premium y privado (2027-01-01)
 
 Rama `nc/native-1551787546946979-1798832574780` sobre `dev` (`6e84c22`),

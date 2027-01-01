@@ -23,6 +23,18 @@ pub struct HttpRequest {
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+    /// Lowercased response header names with their values. Kept for protocol
+    /// headers such as `mcp-session-id`; never logged.
+    pub headers: Vec<(String, String)>,
+}
+
+impl HttpResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 pub trait HttpTransport: Send + Sync {
@@ -74,18 +86,21 @@ impl HttpTransport for UreqTransport {
         match result {
             Ok(response) => {
                 let status = response.status();
+                let headers = response_headers(&response);
                 let mut bytes = Vec::new();
                 response
                     .into_reader()
                     .take(MAX_REPLY as u64)
                     .read_to_end(&mut bytes)
-                    .map_err(|error| format!("cannot read Composio reply: {error}"))?;
+                    .map_err(|error| format!("cannot read the server reply: {error}"))?;
                 Ok(HttpResponse {
                     status,
                     body: String::from_utf8_lossy(&bytes).into_owned(),
+                    headers,
                 })
             }
             Err(ureq::Error::Status(status, response)) => {
+                let headers = response_headers(&response);
                 let mut bytes = Vec::new();
                 let _ = response
                     .into_reader()
@@ -94,6 +109,7 @@ impl HttpTransport for UreqTransport {
                 Ok(HttpResponse {
                     status,
                     body: String::from_utf8_lossy(&bytes).into_owned(),
+                    headers,
                 })
             }
             Err(ureq::Error::Transport(error)) => {
@@ -102,6 +118,18 @@ impl HttpTransport for UreqTransport {
             }
         }
     }
+}
+
+fn response_headers(response: &ureq::Response) -> Vec<(String, String)> {
+    response
+        .headers_names()
+        .into_iter()
+        .filter_map(|name| {
+            response
+                .header(&name)
+                .map(|value| (name.to_ascii_lowercase(), value.to_owned()))
+        })
+        .collect()
 }
 
 fn host_of(url: &str) -> String {

@@ -246,6 +246,18 @@ impl Marketplace {
                 .children(info_rows)
                 .into_any_element(),
         ];
+        if app.id == "cloudflare" {
+            connection_children.push(
+                div()
+                    .overflow_hidden()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.09))
+                    .bg(content(0.02))
+                    .child(self.cloudflare_token_block(cx))
+                    .into_any_element(),
+            );
+        }
 
         if !app.composio_accounts.is_empty() {
             let mut account_rows: Vec<AnyElement> = Vec::new();
@@ -492,7 +504,9 @@ impl Marketplace {
             ("Toolkit slug", app.composio_slug.clone()),
             (
                 "Direct MCP",
-                if app.direct_supported {
+                if app.id == "cloudflare" {
+                    "Supported · API token (https://mcp.cloudflare.com/mcp)".to_owned()
+                } else if app.direct_supported {
                     "Supported · local credentials".to_owned()
                 } else {
                     "Not available for this app".to_owned()
@@ -567,7 +581,11 @@ impl Marketplace {
             "Available to every thread and Bot with the Connected apps capability enabled.",
             "Connection tokens stay on this computer and are never shown in the chat.",
         ];
-        if app.direct_supported {
+        if app.id == "cloudflare" {
+            usage_lines.push(
+                "Direct MCP uses your Cloudflare API token with the official remote Cloudflare MCP server; no Composio API key is needed.",
+            );
+        } else if app.direct_supported {
             usage_lines.push(
                 "Direct MCP uses local credentials such as gh or workspace-mcp; when they are missing, Auto falls back to Composio.",
             );

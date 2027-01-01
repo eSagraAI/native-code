@@ -14,6 +14,7 @@ fn ok(body: Value) -> Result<HttpResponse, String> {
     Ok(HttpResponse {
         status: 200,
         body: body.to_string(),
+        headers: Vec::new(),
     })
 }
 

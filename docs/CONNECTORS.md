@@ -13,6 +13,11 @@ través de dos backends:
     (`https://api.githubcopilot.com/mcp/`) con `Authorization: Bearer <token>`,
     detectando el token en `GITHUB_PERSONAL_ACCESS_TOKEN`, `GITHUB_TOKEN`,
     `GH_TOKEN` o `gh auth token`.
+  - **Cloudflare**: servidor MCP oficial remoto de Cloudflare
+    (`https://mcp.cloudflare.com/mcp`, Streamable HTTP) con
+    `Authorization: Bearer <api token>`; el token se guarda en el Vault
+    (`Cloudflare API token`) y también se detecta en `CLOUDFLARE_API_TOKEN` >
+    `CF_API_TOKEN`. No necesita API key de Composio.
   - **Google Workspace**: `workspace-mcp` (`uvx workspace-mcp`) con un cliente
     OAuth de escritorio de Google Cloud
     (`GOOGLE_OAUTH_CLIENT_ID` + `GOOGLE_OAUTH_CLIENT_SECRET`,
@@ -32,19 +37,20 @@ cuando la app admite ambos.
 
 | Ruta | Responsabilidad |
 | --- | --- |
-| `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, `RemoteApp` normalizado, categorías mapeadas, slug de Composio y soporte directo), `catalog_cache.rs` (caché versionada `catalog-cache.json` con TTL 24 h), `types.rs` (vistas `AppView`/`AccountView`, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado, catálogo paginado y `alias` en Connect Link), `service.rs` (`ConnectorsService` global, Vault, catálogo combinado, snapshot, connect/disconnect/test/search/execute, selección de cuenta activa y apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
+| `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, `RemoteApp` normalizado, categorías mapeadas, slug de Composio y soporte directo), `catalog_cache.rs` (caché versionada `catalog-cache.json` con TTL 24 h), `types.rs` (vistas `AppView`/`AccountView`, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `cloudflare.rs` (sonda MCP real `initialize` + `tools/list` del servidor remoto de Cloudflare), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado, catálogo paginado y `alias` en Connect Link), `service.rs` (`ConnectorsService` global, Vault, catálogo combinado, snapshot, connect/disconnect/test/search/execute, selección de cuenta activa y apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
 | `crates/native-code-core/src/connectors_bridge.rs` | Capability efímera por turno: MCP stdio `native-code connectors-mcp` (servidor `native_code_connectors`), CLI `native-code connectors ...`, entorno de servidores MCP directos y helpers de inyección para Claude, Codex y ACP. |
 | `crates/native-code-gpui/src/marketplace/{mod,detail,skills,templates}.rs` | Marketplace (`AppView::Marketplace`, `Marketplace`): pestañas Apps / Skills / Templates; en Apps, catálogo combinado (curados destacados + búsqueda en todo el catálogo remoto cacheado, curados primero), orden Curated / A–Z / Connected first, tarjetas con estado y acceso a detalle, popover por app con cuentas conectadas/activa, **Connect another** con etiqueta, Test/Disconnect/backend, disclosure **Connection settings** con la API key de Composio y detección MCP directa, y página de detalle con conexión, metadatos, uso y apps relacionadas. Skills y Templates viven en [`SKILLS.md`](SKILLS.md) y [`AUTOMATIONS.md`](AUTOMATIONS.md). |
 | `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connected apps**), enlace **Browse apps** y overrides por hilo/Bot (`Capability::Connectors`). |
 | `crates/native-code-core/src/capabilities.rs` | Capacidad `Connectors` (opt-in global, override por hilo y por Bot, igual que Browser/Computer/Sandbox/Vault/Email). |
 | `crates/native-code-gpui/src/runtime.rs` | Arranca el bridge solo si la capacidad efectiva está activa; inyecta el entorno de la capability (y los secretos directos detectados) y el `cli_hint` en transportes sin MCP por turno. |
-| `crates/native-code-core/src/provider.rs`, `provider/acp.rs` | Inyectan `native_code_connectors` y los servidores MCP directos disponibles (`github`, `google_workspace`) más las instrucciones del sistema. |
+| `crates/native-code-core/src/provider.rs`, `provider/acp.rs` | Inyectan `native_code_connectors` y los servidores MCP directos disponibles (`github`, `cloudflare`, `google_workspace`) más las instrucciones del sistema. |
 
 Datos en disco:
 
 - `<data dir>/connectors/connectors.json`: solo preferencias de backend,
   `active_accounts` (id de la cuenta activa por app, no secreto) y el id de la
-  entrada del Vault. **Nunca** contiene la API key.
+  entrada del Vault (`composio_entry_id`, `cloudflare_token_entry_id`).
+  **Nunca** contiene la API key ni el token de Cloudflare.
 - `<data dir>/connectors/catalog-cache.json`: catálogo remoto de Composio
   normalizado (`slug`, nombre, descripción, categoría mapeada, `logoUrl` https y
   `toolsCount`), `fetchedAtMs` y versión de esquema; TTL 24 h. Solo metadatos,
@@ -54,9 +60,10 @@ Datos en disco:
   `config` requeridos y flag `requiresWebhookEndpointSetup`), `fetchedAtMs` y
   versión 1; TTL 24 h por toolkit. Solo metadatos, nunca credenciales.
 - Vault: entrada `Composio API key` (`kind: api_key`, etiquetas `connectors` y
-  `composio`, ámbito global). Si el Vault está bloqueado o sin inicializar, las
-  operaciones devuelven un error accionable que pide desbloquearlo/inicializarlo
-  en Settings → Vault.
+  `composio`, ámbito global) y entrada `Cloudflare API token` (`kind: api_key`,
+  etiquetas `connectors` y `cloudflare`, ámbito global). Si el Vault está
+  bloqueado o sin inicializar, las operaciones devuelven un error accionable que
+  pide desbloquearlo/inicializarlo en Settings → Vault.
 
 ## APIs investigadas y fuentes
 
@@ -123,6 +130,28 @@ en la referencia REST v3.1 de Composio (última consulta: 2026-12-20):
     una tarjeta nativa (Allow once / Deny) para acciones de
     escritura/envío/borrado, redacta la API key, y no expone cientos
     de tools al contexto del modelo.
+- Cloudflare MCP oficial: servidor remoto `https://mcp.cloudflare.com/mcp`
+  (Streamable HTTP, JSON-RPC). Autenticación por **API token** en
+  `Authorization: Bearer <token>` (crear en
+  <https://dash.cloudflare.com/profile/api-tokens>; los account tokens necesitan
+  «Account Resources: Read» y los tokens con «Client IP Address Filtering» no
+  están soportados por el servidor MCP). Prioridad de detección: token del Vault
+  > `CLOUDFLARE_API_TOKEN` > `CF_API_TOKEN`. La sonda «Test» envía
+  `initialize` → `notifications/initialized` → `tools/list` con
+  `Accept: application/json, text/event-stream`, timeout de 8 s por petición,
+  reenvía `Mcp-Session-Id` cuando el servidor lo devuelve, acepta respuestas
+  JSON o SSE y nunca incluye el token en errores.
+  OAuth 2.1 + DCR: el metadata público responde en
+  `https://mcp.cloudflare.com/.well-known/oauth-authorization-server`
+  (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`,
+  `code_challenge_methods_supported: ["S256"]`) y el
+  `oauth-protected-resource/mcp` confirma el resource; el flujo con navegador +
+  callback loopback + refresh queda **pendiente** (ver límites). Sin
+  `Authorization`, `initialize` responde `401` con
+  `WWW-Authenticate: Bearer realm="OAuth"` y esa respuesta se mapea a un error
+  accionable.
+  <https://docs.mcp.cloudflare.com/mcp> ·
+  <https://developers.cloudflare.com/agents/model-context-protocol/>
 - GitHub MCP oficial: servidor remoto `https://api.githubcopilot.com/mcp/` con
   OAuth o PAT (`Authorization: Bearer ...`); servidor local
   `github/github-mcp-server` (Docker `ghcr.io/github/github-mcp-server` o
@@ -154,18 +183,28 @@ con binarios, entornos y directorios falsos:
 - **GitHub**: `GITHUB_PERSONAL_ACCESS_TOKEN` > `GITHUB_TOKEN` > `GH_TOKEN` >
   `gh auth token` (timeout 5 s, salida de una línea). Si hay token, el servidor
   directo `github` se inyecta salvo que la preferencia de la app sea `Composio`.
+- **Cloudflare**: token del Vault (`Cloudflare API token`, guardado con
+  `save_cloudflare_token`, validado como una sola línea de 20–4096 caracteres
+  sin espacios) > `CLOUDFLARE_API_TOKEN` > `CF_API_TOKEN`. Con token listo se
+  inyecta `DirectServer::Http` `cloudflare` → `https://mcp.cloudflare.com/mcp`
+  con `bearer_env = NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN`. La detección
+  expone `cloudflare_ready`, `cloudflare_source` (`Vault`,
+  `CLOUDFLARE_API_TOKEN` o `CF_API_TOKEN`) y `cloudflare_hint`, nunca el token.
 - **Google Workspace**: cliente OAuth por entorno, `GOOGLE_CLIENT_SECRET_PATH` o
   `~/.config/workspace-mcp/client_secret.json`; además debe existir `uvx`
   (`NATIVE_CODE_UVX_BIN` o PATH). Si está listo, se inyecta un único servidor
   `google_workspace` con los servicios de las apps Google que no estén en
   `Composio`.
 - Resolución de backend por app (`Auto` por defecto):
-  - `Direct`/`Auto` + directo listo → **Direct MCP**.
+  - `Direct`/`Auto` + directo listo → **Direct MCP** (sin necesitar API key de
+    Composio; en particular Cloudflare con su token va directo).
   - `Composio` → **Composio**.
-  - `Direct` sin credenciales directas pero con API key de Composio (o cuenta
-    conectada) → **Composio** con `fallback = true`.
-  - `Auto` sin directo → **Composio** si hay API key/cuenta; si no, sin
-    backend efectivo (tarjeta Sin conectar).
+  - `Direct` sin credenciales directas: GitHub/Google con API key de Composio (o
+    cuenta conectada) → **Composio** con `fallback = true`; **Cloudflare nunca
+    cae en silencio a Composio con preferencia `Direct`**: queda en Direct sin
+    conectar y `connect`/`test`/`search` devuelven el hint accionable.
+  - `Auto` sin directo → **Composio** con `fallback = true` si hay API
+    key/cuenta; si no, sin backend efectivo (tarjeta Sin conectar).
 - Las apps sin backend directo solo usan Composio.
 
 ## Catálogo remoto cacheado y catálogo combinado
@@ -380,18 +419,24 @@ Toda la capa HTTP sigue aislada en `connectors/composio.rs` detrás de
 - El entorno del provider recibe `NATIVE_CODE_CONNECTORS_ENDPOINT/TOKEN/SESSION/EXECUTABLE`,
   más `NATIVE_CODE_CONNECTORS_MCP` (JSON con los descriptores `DirectServer`
   **sin secretos**) y las variables referenciadas por esos descriptores
-  (`NATIVE_CODE_CONNECTORS_GITHUB_TOKEN`, `GOOGLE_OAUTH_CLIENT_ID`,
+  (`NATIVE_CODE_CONNECTORS_GITHUB_TOKEN`,
+  `NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN`, `GOOGLE_OAUTH_CLIENT_ID`,
   `GOOGLE_OAUTH_CLIENT_SECRET` o `GOOGLE_CLIENT_SECRET_PATH`). Todo vive solo en
   el entorno efímero del proceso hijo del turno; `agent::Settings.environment`
   es `#[serde(skip)]`.
 - **Claude**: `claude_servers()` añade el bridge (`connectors-mcp`) y los
   servidores directos. Los secretos se referencian como `${VAR}` en
   `--mcp-config` (nunca en argv); `claude_allowed_tools()` añade
-  `mcp__native_code_connectors`, `mcp__github`, `mcp__google_workspace`.
+  `mcp__native_code_connectors`, `mcp__github`, `mcp__cloudflare` y
+  `mcp__google_workspace`.
 - **Codex**: `configure_codex()` registra `mcp_servers.native_code_connectors`
-  con `env_vars`; para GitHub usa `url` +
-  `bearer_token_env_var=NATIVE_CODE_CONNECTORS_GITHUB_TOKEN`; para Google usa
+  con `env_vars`; para GitHub y Cloudflare usa `url` +
+  `bearer_token_env_var` (`NATIVE_CODE_CONNECTORS_GITHUB_TOKEN` /
+  `NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN`); para Google usa
   `command`/`args`/`env_vars` (sin valores de secreto en argv).
+- **Control/gateway** (`direct_control_servers`): resuelve la cabecera
+  `Authorization: Bearer` desde el entorno efímero para cualquier
+  `DirectServer::Http` (GitHub, Cloudflare).
 - **ACP** (Cursor, Grok, OpenCode, Antigravity, fx, Hermes, Devin, Mistral
   Vibe): `acp_servers()` añade el bridge y los servidores directos con la forma
   ACP (`type: "http"` + `headers` o stdio con `env`), enviados por JSON-RPC.
@@ -452,11 +497,20 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
     Validated · N toolkits tras Probar / Saved in Vault / Not configured) y aviso
     accionable con acceso a Settings → Vault si el Vault está bloqueado o sin
     inicializar.
-  - **Direct MCP detection**: estado de GitHub y Google Cloud/Workspace con
-    detalle de fuente (sin secretos), ADC/gcloud detectados, botón Re-detect y
-    explicación breve de los modos **Auto** (prefiere Direct MCP si hay
-    credenciales locales y cae a Composio), **Direct MCP** (solo credenciales
-    locales) y **Composio** (siempre cuenta/API key de Composio).
+  - **Direct MCP detection**: estado de GitHub, Google Cloud/Workspace y
+  Cloudflare con detalle de fuente (sin secretos), ADC/gcloud detectados, botón
+  Re-detect y explicación breve de los modos **Auto** (prefiere Direct MCP si
+  hay credenciales directas y cae a Composio), **Direct MCP** (solo
+  credenciales directas) y **Composio** (siempre cuenta/API key de Composio).
+  Incluye la tarjeta **Cloudflare** con estado (conectado directo / token en
+  Vault / sin conectar), campo de API token enmascarado (`set_secret(true)`) y
+  botones **Save token** (escribe/actualiza `Cloudflare API token` en el Vault y
+  limpia el campo), **Test** (sonda MCP real `initialize` + `tools/list` con
+  timeout corto) y **Forget token** (borra la entrada del Vault sin red), más
+  el enlace a <https://dash.cloudflare.com/profile/api-tokens> y la ayuda sobre
+  account tokens/Client IP Address Filtering. Se repite en el detalle de la app
+  Cloudflare; el selector de backend Auto / Direct MCP / Composio es el mismo
+  que el de las demás apps con MCP directo.
 - **Catálogo de apps**:
   - Barra de búsqueda ancha y redondeada con icono de lupa que filtra en vivo
     por nombre, id, descripción, categoría y slug; la vista por defecto y las
@@ -515,9 +569,11 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
   que ni el JSON de configuración, ni la caché del catálogo, ni las vistas, ni
   las tools, ni los descriptores MCP directos contienen el secreto o tokens de
   cuentas conectadas.
-- TLS obligatorio (`https://`) para la API de Composio y para el Connect Link;
-  timeouts de 30 s (API/búsqueda) y 120 s (ejecución); respuestas acotadas a
-  8 MiB y errores a 4 KiB.
+- TLS obligatorio (`https://`) para la API de Composio, el Connect Link y el MCP
+  de Cloudflare; timeouts de 30 s (API/búsqueda), 120 s (ejecución) y 8 s por
+  petición de la sonda MCP de Cloudflare; respuestas acotadas a 8 MiB y errores
+  a 4 KiB. El token de Cloudflare solo se envía a `mcp.cloudflare.com` en la
+  cabecera `Authorization` (nunca en argv, configuración, logs ni respuestas).
 - El contenido devuelto por apps externas es no confiable; las instrucciones
   anti prompt-injection están en la guía, el prompt del sistema y el CLI hint.
 - `connectors_execute` pausa en una tarjeta nativa de aprobación (Allow once /
@@ -550,6 +606,17 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
   - El flujo OAuth abre el Connect Link en el navegador del sistema; la app no
     intercepta el callback (se confirma con Probar/recargar, que consulta las
     cuentas conectadas).
+  - Cloudflare directo usa solo **API token** (Vault o entorno). El metadata
+    OAuth 2.1 + DCR del servidor (`authorization_endpoint`, `token_endpoint`,
+    `registration_endpoint`, PKCE S256) está publicado y verificado, pero el
+    flujo con navegador + callback loopback + refresh en el Vault no está
+    implementado todavía; no hay botón «Sign in with Cloudflare».
+  - La sonda de Cloudflare (`Test`) recorre como máximo 4 páginas de
+    `tools/list` y no ejecuta tools; el servidor decide qué tools expone según
+    los scopes del token.
+  - En los transportes sin MCP por turno (Pi, Omp, OpenCode y contextos ACP
+    reanudados) los servidores directos (GitHub, Cloudflare, Google Workspace)
+    no se inyectan: el agente usa el bridge `native_code_connectors` y el CLI.
   - Composio Connect MCP (`https://connect.composio.dev/mcp`) y el MCP por
     sesión están documentados como alternativas investigadas, pero la
     integración usa REST v3.1 a través del bridge para controlar contexto y
@@ -558,4 +625,6 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
 ## Verificación
 
 Ver [`VERIFICATION.md`](VERIFICATION.md#conectores-catálogo-completo-y-multi-cuenta-2026-12-23)
-para los comandos ejecutados, resultados y lo que no se ejecutó.
+para los comandos ejecutados, resultados y lo que no se ejecutó. El conector
+Cloudflare y su sonda MCP real se documentan en
+[`VERIFICATION.md`](VERIFICATION.md#cloudflare-mcp-directo-2027-01-01).

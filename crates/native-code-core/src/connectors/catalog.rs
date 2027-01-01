@@ -21,6 +21,7 @@ pub enum DirectSupport {
     None,
     GitHub,
     GoogleWorkspace,
+    Cloudflare,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -612,6 +613,16 @@ pub const CATALOG: &[AppDef] = &[
         monogram: "CA",
         accent: 0x7fb6d8,
     },
+    AppDef {
+        id: "cloudflare",
+        name: "Cloudflare",
+        category: "developer",
+        description: "DNS, Workers, R2, D1, Pages, WAF and account resources.",
+        composio_slug: "cloudflare",
+        direct: DirectSupport::Cloudflare,
+        monogram: "CF",
+        accent: 0xf38020,
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static AppDef> {
@@ -672,6 +683,12 @@ mod tests {
             assert!(!app.monogram.is_empty() && app.monogram.len() <= 3);
         }
         assert_eq!(find("github").unwrap().direct, DirectSupport::GitHub);
+        assert_eq!(
+            find("cloudflare").unwrap().direct,
+            DirectSupport::Cloudflare
+        );
+        assert_eq!(find("cloudflare").unwrap().composio_slug, "cloudflare");
+        assert!(workspace_service("cloudflare").is_none());
         for app in [
             "gmail",
             "googlecalendar",

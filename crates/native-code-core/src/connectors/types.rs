@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 /// and keeps connections across restarts.
 pub const USER_ID: &str = "native-code-desktop";
 pub const COMPOSIO_API_KEY_ENTRY: &str = "Composio API key";
+pub const CLOUDFLARE_API_TOKEN_ENTRY: &str = "Cloudflare API token";
+pub const CLOUDFLARE_VAULT_TAG: &str = "cloudflare";
 pub const COMPOSIO_VAULT_TAG: &str = "connectors";
 pub const COMPOSIO_DEFAULT_BASE: &str = "https://backend.composio.dev/api/v3.1";
 pub const COMPOSIO_BASE_ENV: &str = "NATIVE_CODE_COMPOSIO_BASE_URL";
@@ -151,6 +153,9 @@ pub struct DirectStatusView {
     pub google_adc: Option<String>,
     pub google_gcloud: bool,
     pub google_hint: String,
+    pub cloudflare_ready: bool,
+    pub cloudflare_source: Option<String>,
+    pub cloudflare_hint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,6 +164,8 @@ pub struct Snapshot {
     pub apps: Vec<AppView>,
     pub direct: DirectStatusView,
     pub composio_key_saved: bool,
+    #[serde(default)]
+    pub cloudflare_token_saved: bool,
     pub composio_ready: bool,
     pub composio_error: Option<String>,
     pub user_id: String,
