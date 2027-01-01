@@ -9,6 +9,45 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **Direct Cloudflare MCP connector (API token, no Composio key).** The curated
+  catalog adds **Cloudflare** (`cloudflare`, Developer) with
+  `DirectSupport::Cloudflare`, backed by the official remote MCP server
+  `https://mcp.cloudflare.com/mcp`. The API token is stored in the encrypted
+  Vault as `Cloudflare API token` (tags `connectors` and `cloudflare`) through
+  `save_cloudflare_token` / `forget_cloudflare_token` / `cloudflare_token`, with
+  single-line 20–4096-character validation and actionable Vault errors.
+  Detection prefers the Vault token over `CLOUDFLARE_API_TOKEN` and
+  `CF_API_TOKEN`, exposes `cloudflare_ready` / `cloudflare_source` /
+  `cloudflare_hint` (never the token), and injects
+  `DirectServer::Http` `cloudflare` with
+  `NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN` into the per-turn MCP config for
+  Claude, Codex, ACP/control without putting the secret in argv. Cloudflare
+  never needs a Composio API key: with a token and Auto/Direct it runs direct;
+  Auto without a token falls back to Composio only when a key/account exists;
+  Direct without a token stays Direct and returns an actionable hint. The new
+  **Test** action performs a real MCP `initialize` → `notifications/initialized`
+  → `tools/list` probe (JSON or SSE, 8 s timeout, max 4 pages, redacted
+  errors). Marketplace → Apps adds a Cloudflare token card (masked field,
+  Save/Forget/Test, status badge, link to Cloudflare API tokens) in Connection
+  settings and the app detail, plus the shared Auto/Direct/Composio selector.
+  OAuth 2.1 + DCR metadata was verified but browser sign-in is not
+  implemented yet. See `docs/CONNECTORS.md` and `docs/VERIFICATION.md`.
+- **Private, editable account profile.** Account surfaces mask the email by
+  default (`a•••@g•••.com`; first letter of local part and domain + TLD,
+  `•••` for invalid addresses) across the sidebar/rail, Settings → Account and
+  the signed-in onboarding card. Settings → Account adds a **Show email**
+  switch (eye icon, persisted in `<data dir>/profile.json`, off by default) and
+  the sidebar account row adds a reveal/hide eye button; accessible labels and
+  tooltips never carry the full address while it is hidden. Signed-in Settings
+  → Account is now a premium hero card (large ringed avatar, resolved name,
+  masked email, session badge) with **Edit profile**: display name (trimmed,
+  1–60 characters, empty = IdP name) and photo (**Change photo** through the
+  native dialog, PNG/JPG/JPEG/WebP ≤ 10 MB, validated as a real image;
+  **Remove photo** back to the IdP picture or initials), Save/Cancel and inline
+  feedback. Overrides live in `<data dir>/profile.json` and
+  `<data dir>/avatars/` (unique filename per change for cache-busting), apply
+  immediately to sidebar/rail, Settings and onboarding, and never mutate the
+  IdP `CloudProfile` or request new scopes. See `docs/ACCOUNTS.md`.
 - **Optional Native Code account (local-first).** First-run onboarding now
   starts with an Account step offering **Sign in** (OIDC Authorization Code +
   PKCE S256 against the self-hosted Zitadel at `auth.nativecode.zeryn.pro`,

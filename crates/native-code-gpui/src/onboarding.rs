@@ -783,7 +783,7 @@ impl Onboarding {
         }
     }
 
-    fn account_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn account_step(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let status = self
             .cloud
             .as_ref()
@@ -977,12 +977,17 @@ impl Onboarding {
                 ]));
             }
             CloudStatus::SignedIn(profile, _expires_at) => {
-                let avatar = cloud_ui::profile_avatar_ringed(&profile, 44., window, cx);
-                let email = profile.email.trim();
+                let visible = self
+                    .cloud
+                    .as_ref()
+                    .map(|cloud| cloud_ui::VisibleProfile::resolve(&profile, cloud.read(cx)))
+                    .unwrap_or_else(|| cloud_ui::VisibleProfile::without_overrides(&profile));
+                let avatar = cloud_ui::profile_avatar_ringed(&visible, 44.);
+                let email = visible.email_text();
                 let subtitle = if email.is_empty() {
                     format!("Subject {}", profile.sub)
                 } else {
-                    email.to_owned()
+                    email
                 };
                 let mut actions = vec![
                     cloud_ui::account_button(
@@ -1029,7 +1034,7 @@ impl Onboarding {
                         .gap(px(5.))
                         .child(cloud_ui::account_header(
                             avatar,
-                            profile.display_name(),
+                            visible.name.clone(),
                             subtitle,
                             Some(crate::settings::widgets::status_badge(
                                 "Signed in",
@@ -1049,6 +1054,14 @@ impl Onboarding {
                             .into_any_element(),
                     );
                 }
+                body.push(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(content(0.38))
+                        .child("You can change your name and photo later in Settings → Account.")
+                        .into_any_element(),
+                );
                 body.push(
                     div()
                         .text_size(px(12.5))

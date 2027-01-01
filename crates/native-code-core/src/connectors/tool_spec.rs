@@ -23,12 +23,16 @@ Two backends exist:
   runs them through Composio REST v3.1. The API key lives in the encrypted
   Vault (entry "Composio API key"), never in chat.
 - **Direct MCP**: GitHub uses the official remote GitHub MCP server with the
-  user's `gh auth token` / `GITHUB_PERSONAL_ACCESS_TOKEN`; Google Workspace
-  apps use `workspace-mcp` (`uvx`) with a Google Cloud OAuth desktop client.
-  When available, these servers are injected into providers that support
-  per-turn MCP as `github` and `google_workspace`; use those MCP tools
+  user's `gh auth token` / `GITHUB_PERSONAL_ACCESS_TOKEN`; Cloudflare uses the
+  official remote Cloudflare MCP server (`https://mcp.cloudflare.com/mcp`) with
+  a Cloudflare API token saved in the Vault (entry "Cloudflare API token") or
+  in `CLOUDFLARE_API_TOKEN` / `CF_API_TOKEN`; Google Workspace apps use
+  `workspace-mcp` (`uvx`) with a Google Cloud OAuth desktop client. When
+  available, these servers are injected into providers that support per-turn
+  MCP as `github`, `cloudflare` and `google_workspace`; use those MCP tools
   directly for direct apps. Providers without per-turn MCP still get this
-  bridge and CLI, and Composio remains the fallback.
+  bridge and CLI, and Composio remains the fallback (Cloudflare never needs a
+  Composio API key for its direct backend).
 
 Marketplace -> Apps (the connectors page) shows each app's backend (Direct MCP
 / Composio), lets the user choose Auto, Direct MCP or Composio where
@@ -108,7 +112,8 @@ curated apps.
 - connectors_connect {app, alias?} - starts OAuth in the browser (Composio)
   and labels the new account, or returns direct MCP setup instructions.
 - connectors_test {app?} - tests an app connection, or the Composio key and
-  direct detection when no app is given.
+  direct detection (including a real Cloudflare MCP initialize/tools/list
+  probe) when no app is given.
 - connectors_set_backend {app, backend: "auto" | "direct" | "composio"} -
   changes the preferred backend for an app.
 
@@ -213,7 +218,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "connectors_test",
-            "Test an app's connection (direct detection or Composio connection status), or with no app test the Composio API key and report direct-MCP detection. Never returns secrets.",
+            "Test an app's connection (direct detection or Composio connection status), or with no app test the Composio API key, probe Cloudflare MCP (initialize/tools/list) and report direct-MCP detection. Never returns secrets.",
             json!({
                 "type": "object",
                 "properties": {

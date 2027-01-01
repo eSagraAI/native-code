@@ -10,7 +10,9 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, Role, SharedString, Stateful,
     Task, Window, div, prelude::*, px,
 };
-use native_code_core::cloud::{CloudAccounts, CloudProfile, CloudStatus};
+use native_code_core::cloud::{
+    CloudAccounts, CloudProfile, CloudStatus, LocalProfile, LocalProfileStore, mask_email,
+};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -210,6 +212,12 @@ pub(crate) struct CloudState {
     client: Arc<dyn CloudClient>,
     status: CloudStatus,
     _task: Option<Task<()>>,
+    /// App data folder that holds the local profile overrides (`profile.json`
+    /// and `avatars/`); `None` in tests without a data folder.
+    profile_root: Option<std::path::PathBuf>,
+    profile: LocalProfile,
+    /// Whether the full email may be shown; hidden by default.
+    show_email: bool,
 }
 
 impl CloudState {
@@ -220,6 +228,9 @@ impl CloudState {
             client,
             status,
             _task: None,
+            profile_root: None,
+            profile: LocalProfile::default(),
+            show_email: false,
         };
         let task = cx.spawn(async move |weak, cx| {
             while let Ok(next) = receiver.recv().await {
@@ -242,6 +253,120 @@ impl CloudState {
 
     pub(crate) fn status(&self) -> &CloudStatus {
         &self.status
+    }
+
+    /// Points the shared state at the app data folder holding the local
+    /// profile overrides and loads them.
+    pub(crate) fn set_profile_root(
+        &mut self,
+        root: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile_root = root;
+        self.profile = self.profile_store().map(|s| s.load()).unwrap_or_default();
+        self.show_email = self.profile.show_email;
+        cx.notify();
+    }
+
+    fn profile_store(&self) -> Option<LocalProfileStore> {
+        self.profile_root
+            .as_ref()
+            .map(|root| LocalProfileStore::new(root.clone()))
+    }
+
+    /// Local overrides (display name, avatar) applied on top of the IdP profile.
+    pub(crate) fn profile(&self) -> &LocalProfile {
+        &self.profile
+    }
+
+    /// The visible name: local override when set, otherwise the IdP name.
+    pub(crate) fn visible_name(&self, profile: &CloudProfile) -> String {
+        self.profile.visible_name(profile)
+    }
+
+    /// The visible picture: local avatar file, then IdP URL, then `None`.
+    pub(crate) fn visible_picture(&self, profile: &CloudProfile) -> Option<String> {
+        self.profile.visible_picture(profile)
+    }
+
+    /// Initials for the visible name (local override wins).
+    pub(crate) fn visible_initials(&self, profile: &CloudProfile) -> String {
+        self.profile.visible_initials(profile)
+    }
+
+    /// Whether the full email is currently allowed on every account surface.
+    pub(crate) fn show_email(&self) -> bool {
+        self.show_email
+    }
+
+    /// Toggles the persisted "Show email" preference (default hidden).
+    pub(crate) fn set_show_email(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_email == show {
+            return;
+        }
+        if let Some(store) = self.profile_store()
+            && let Ok(profile) = store.set_show_email(show)
+        {
+            self.profile = profile;
+        }
+        self.show_email = show;
+        cx.notify();
+    }
+
+    pub(crate) fn profile_root(&self) -> Option<std::path::PathBuf> {
+        self.profile_root.clone()
+    }
+
+    /// The signed-in profile as every surface draws it (local overrides
+    /// applied, email masked unless "Show email" is on).
+    pub(crate) fn visible(&self) -> Option<VisibleProfile> {
+        self.status
+            .profile()
+            .map(|profile| VisibleProfile::resolve(profile, self))
+    }
+
+    /// Saves a display-name override (empty clears it, so the IdP name shows).
+    pub(crate) fn set_display_name(
+        &mut self,
+        raw: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(store) = self.profile_store() else {
+            let normalized = native_code_core::cloud::normalize_display_name(raw)?;
+            self.profile.display_name = normalized;
+            cx.notify();
+            return Ok(());
+        };
+        let (profile, _) = store.set_display_name(raw)?;
+        self.profile = profile;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Copies a chosen image into `avatars/` and activates it.
+    pub(crate) fn set_avatar(
+        &mut self,
+        source: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(store) = self.profile_store() else {
+            return Err("The app data folder is unavailable on this machine.".into());
+        };
+        self.profile = store.install_avatar(source)?;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Clears the local avatar so the IdP picture or initials show again.
+    pub(crate) fn remove_avatar(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(store) = self.profile_store() else {
+            self.profile.avatar_path = None;
+            cx.notify();
+            return Ok(());
+        };
+        self.profile = store.remove_avatar()?;
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn begin_sign_in(&mut self, cx: &mut Context<Self>) {
@@ -516,13 +641,80 @@ fn status_dot(tint: Hsla, size: f32, ring: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// Resolved visible identity for the signed-in profile: the local overrides
+/// applied on top of the IdP profile. Every account surface renders from this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VisibleProfile {
+    pub name: String,
+    pub initials: String,
+    /// Local avatar file, the IdP picture URL, or `None` for initials.
+    pub picture: Option<String>,
+    /// True when `picture` points at a local file (not an IdP URL).
+    pub local_avatar: bool,
+    pub email: String,
+    pub masked_email: String,
+    pub show_email: bool,
+}
+
+impl VisibleProfile {
+    /// Identity without any local overrides (used when the shared state is
+    /// absent, e.g. an onboarding view without a cloud entity).
+    pub(crate) fn without_overrides(profile: &CloudProfile) -> Self {
+        let email = profile.email.trim().to_owned();
+        Self {
+            name: profile.display_name(),
+            initials: profile.initials(),
+            picture: profile
+                .picture
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned),
+            local_avatar: false,
+            masked_email: mask_email(&email),
+            email,
+            show_email: false,
+        }
+    }
+
+    pub(crate) fn resolve(profile: &CloudProfile, state: &CloudState) -> Self {
+        let email = profile.email.trim().to_owned();
+        let show_email = state.show_email();
+        let masked_email = mask_email(&email);
+        let picture = state.visible_picture(profile);
+        let local_avatar = state.profile().has_local_avatar();
+        Self {
+            name: state.visible_name(profile),
+            initials: state.visible_initials(profile),
+            picture,
+            local_avatar,
+            email: email.clone(),
+            masked_email,
+            show_email,
+        }
+    }
+
+    /// The email as shown on account surfaces: masked unless the user turned
+    /// "Show email" on. Empty when the IdP gave no email.
+    pub(crate) fn email_text(&self) -> String {
+        if self.email.is_empty() {
+            return String::new();
+        }
+        if self.show_email {
+            self.email.clone()
+        } else {
+            self.masked_email.clone()
+        }
+    }
+
+    /// Accessible/tooltip copy: never carries the full email unless shown.
+    pub(crate) fn accessible_email(&self) -> String {
+        self.email_text()
+    }
+}
+
 /// Ringed profile avatar with a signed-in status dot, for hero headers.
-pub(crate) fn profile_avatar_ringed(
-    profile: &CloudProfile,
-    side: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub(crate) fn profile_avatar_ringed(visible: &VisibleProfile, side: f32) -> AnyElement {
     let ring = background_base();
     div()
         .relative()
@@ -532,31 +724,34 @@ pub(crate) fn profile_avatar_ringed(
         .border_1()
         .border_color(content(0.12))
         .bg(content(0.04))
-        .child(profile_avatar(profile, side, window, cx))
+        .child(profile_avatar(visible, side))
         .child(status_dot(status_ok(), (side * 0.22).max(9.), ring))
         .into_any_element()
 }
 
-/// Small round avatar for Settings and onboarding (loads the IdP picture when
-/// present with an initials fallback).
-pub(crate) fn profile_avatar(
-    profile: &CloudProfile,
-    side: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    crate::inbox::avatar_image(
-        "native-code",
-        &profile.display_name(),
-        profile.picture.as_deref().unwrap_or(""),
-        side,
-        window,
-        cx,
-    )
+/// Small round avatar for Settings and onboarding: the local photo, the IdP
+/// picture when present, or initials of the visible name.
+pub(crate) fn profile_avatar(visible: &VisibleProfile, side: f32) -> AnyElement {
+    let Some(picture) = visible.picture.as_deref() else {
+        return initial_avatar(visible, side);
+    };
+    let source: gpui::ImageSource = if visible.local_avatar {
+        std::path::PathBuf::from(picture).into()
+    } else {
+        picture.into()
+    };
+    let fallback = visible.clone();
+    gpui::img(source)
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .object_fit(gpui::ObjectFit::Cover)
+        .with_fallback(move || initial_avatar(&fallback, side))
+        .into_any_element()
 }
 
-/// Lightweight initials circle for the sidebar (no image I/O).
-pub(crate) fn initial_avatar(profile: &CloudProfile, side: f32) -> AnyElement {
+/// Lightweight initials circle for the sidebar and avatar fallback (no I/O).
+pub(crate) fn initial_avatar(visible: &VisibleProfile, side: f32) -> AnyElement {
     div()
         .size(px(side))
         .flex_shrink_0()
@@ -574,7 +769,7 @@ pub(crate) fn initial_avatar(profile: &CloudProfile, side: f32) -> AnyElement {
         .text_size(px((side * 0.42).max(9.)))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(content(0.92))
-        .child(profile.initials())
+        .child(visible.initials.clone())
         .into_any_element()
 }
 
@@ -583,25 +778,26 @@ fn signing_in_dots(id: &'static str) -> crate::pulse::Looping {
 }
 
 /// Clickable account row for the sidebar/rail footers. `expanded` draws the
-/// avatar + name/email label; the compact form is a single round button.
+/// avatar + name/email label plus the reveal/hide button; the compact form is
+/// a single round button. `visible` is `Some` only when signed in.
 pub(crate) fn account_row(
     id: &'static str,
     status: &CloudStatus,
+    visible: Option<&VisibleProfile>,
     expanded: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_toggle_email: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 ) -> Stateful<Div> {
-    let (profile, signing, signed_in, failed) = match status {
-        CloudStatus::SignedIn(profile, _) => (Some(profile), false, true, false),
-        CloudStatus::SigningIn => (None, true, false, false),
-        CloudStatus::Error(_) => (None, false, false, true),
-        CloudStatus::SignedOut => (None, false, false, false),
-    };
+    let signing = matches!(status, CloudStatus::SigningIn);
+    let failed = matches!(status, CloudStatus::Error(_));
+    let signed_in = visible.is_some();
     let ring = sidebar_surface();
+    let label = sidebar_account_label(status, visible);
     if !expanded {
-        let face: AnyElement = if let Some(profile) = profile {
+        let face: AnyElement = if let Some(visible) = visible {
             div()
                 .relative()
-                .child(initial_avatar(profile, 24.))
+                .child(profile_avatar(visible, 24.))
                 .child(status_dot(status_ok(), 8., ring))
                 .into_any_element()
         } else if signing {
@@ -619,7 +815,7 @@ pub(crate) fn account_row(
             .id(id)
             .debug_selector(move || id.into())
             .role(Role::Button)
-            .aria_label(sidebar_account_label(status))
+            .aria_label(label)
             .tab_index(0)
             .focus_visible(focus_ring)
             .cursor_pointer()
@@ -636,11 +832,11 @@ pub(crate) fn account_row(
             .child(face)
             .on_click(on_click);
     }
-    let leading: AnyElement = if let Some(profile) = profile {
+    let leading: AnyElement = if let Some(visible) = visible {
         div()
             .relative()
             .flex_shrink_0()
-            .child(initial_avatar(profile, 26.))
+            .child(profile_avatar(visible, 26.))
             .child(status_dot(status_ok(), 8., ring))
             .into_any_element()
     } else if signing {
@@ -672,25 +868,55 @@ pub(crate) fn account_row(
             .child(icon(glyph, 14.).text_color(tint))
             .into_any_element()
     };
-    let (title, subtitle): (String, Option<String>) = match status {
-        CloudStatus::SignedIn(profile, _) => (
-            profile.display_name(),
-            Some(profile.email.trim().to_owned()).filter(|email| !email.is_empty()),
-        ),
-        CloudStatus::SigningIn => (
+    let (title, subtitle): (String, Option<String>) = match (visible, status) {
+        (Some(visible), _) => {
+            let email = visible.email_text();
+            (visible.name.clone(), (!email.is_empty()).then_some(email))
+        }
+        (None, CloudStatus::SigningIn) => (
             "Signing in…".into(),
             Some("Waiting for your browser".into()),
         ),
-        CloudStatus::Error(_) => ("Sign in".into(), Some("Retry sign-in".into())),
-        CloudStatus::SignedOut => ("Sign in".into(), Some("Optional · local-first".into())),
+        (None, CloudStatus::Error(_)) => ("Sign in".into(), Some("Retry sign-in".into())),
+        (None, _) => ("Sign in".into(), Some("Optional · local-first".into())),
     };
-    let aria = sidebar_account_label(status);
     let title_color = if signed_in { 0.92 } else { 0.72 };
+    let reveal = on_toggle_email.filter(|_| visible.is_some()).map(|toggle| {
+        let shown = visible.is_some_and(|visible| visible.show_email);
+        let icon_path = if shown { "eye-off" } else { "eye" };
+        let tooltip = if shown { "Hide email" } else { "Show email" };
+        div()
+            .id("sidebar-account-email-toggle")
+            .debug_selector(|| "sidebar-account-email-toggle".into())
+            .role(Role::Button)
+            .aria_label(tooltip)
+            .aria_toggled(if shown {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .tab_index(0)
+            .focus_visible(focus_ring)
+            .size(px(24.))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(content(0.1)))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icon(icon_path, 13.).text_color(content(0.42)))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                toggle(event, window, cx);
+            })
+    });
     div()
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Button)
-        .aria_label(aria)
+        .aria_label(label)
         .tab_index(0)
         .focus_visible(focus_ring)
         .cursor_pointer()
@@ -725,6 +951,7 @@ pub(crate) fn account_row(
                 .when_some(subtitle, |d, subtitle| {
                     d.child(
                         div()
+                            .debug_selector(|| "sidebar-account-email".into())
                             .truncate()
                             .text_size(px(11.))
                             .line_height(px(14.))
@@ -733,6 +960,7 @@ pub(crate) fn account_row(
                     )
                 }),
         )
+        .children(reveal)
         .child(
             icon("chevron-right", 13.)
                 .text_color(content(0.28))
@@ -741,15 +969,23 @@ pub(crate) fn account_row(
         .on_click(on_click)
 }
 
-pub(crate) fn sidebar_account_label(status: &CloudStatus) -> String {
-    match status {
-        CloudStatus::SignedIn(profile, _) => format!(
-            "Native Code account: {} ({})",
-            profile.display_name(),
-            profile.email
-        ),
-        CloudStatus::SigningIn => "Signing in to Native Code".into(),
-        CloudStatus::Error(_) => "Sign in to Native Code account (retry)".into(),
-        CloudStatus::SignedOut => "Sign in to Native Code account".into(),
+/// Accessible label for the account row/rail button. The email is masked
+/// unless the user turned "Show email" on, so the label never leaks it.
+pub(crate) fn sidebar_account_label(
+    status: &CloudStatus,
+    visible: Option<&VisibleProfile>,
+) -> String {
+    match (status, visible) {
+        (CloudStatus::SignedIn(_, _), Some(visible)) => {
+            let email = visible.accessible_email();
+            if email.is_empty() {
+                format!("Native Code account: {}", visible.name)
+            } else {
+                format!("Native Code account: {} ({email})", visible.name)
+            }
+        }
+        (CloudStatus::SigningIn, _) => "Sign in to Native Code".into(),
+        (CloudStatus::Error(_), _) => "Sign in to Native Code account (retry)".into(),
+        _ => "Sign in to Native Code account".into(),
     }
 }

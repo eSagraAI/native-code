@@ -1169,6 +1169,7 @@ mod tests {
         Ok(HttpResponse {
             status: 200,
             body: body.to_string(),
+            headers: Vec::new(),
         })
     }
 
@@ -1196,6 +1197,7 @@ mod tests {
             body:
                 json!({"error": {"message": "bad key test-api-key", "suggested_fix": "rotate it"}})
                     .to_string(),
+            headers: Vec::new(),
         })]);
         let error = client.test_key().unwrap_err();
         assert!(error.contains("Settings → Connectors"));
@@ -1541,11 +1543,13 @@ mod tests {
             Ok(HttpResponse {
                 status: 409,
                 body: "{}".into(),
+                headers: Vec::new(),
             }),
             ok(json!({"status": "success"})),
             Ok(HttpResponse {
                 status: 410,
                 body: "{}".into(),
+                headers: Vec::new(),
             }),
         ]);
         let info = client

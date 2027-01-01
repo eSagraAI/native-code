@@ -1143,6 +1143,9 @@ impl Shell {
                 .unwrap_or_else(|| Arc::new(crate::cloud_ui::NullCloud::new()))
         };
         let cloud = cx.new(|cx| crate::cloud_ui::CloudState::new(cloud_client, cx));
+        cloud.update(cx, |cloud, cx| {
+            cloud.set_profile_root(Some(remote_dir.clone()), cx)
+        });
         startup_step!("account");
         // Sandbox provider connections live beside the app data; their API keys
         // live in the Vault above. Shared by Settings and every turn's bridge.

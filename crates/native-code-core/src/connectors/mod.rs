@@ -19,6 +19,7 @@
 pub(crate) mod approval;
 mod catalog;
 mod catalog_cache;
+mod cloudflare;
 mod composio;
 pub(crate) mod direct;
 pub(crate) mod http;
@@ -36,8 +37,10 @@ pub use catalog::{
     accent_for_remote, category_label, find, find_by_composio_slug, monogram_for_remote,
     normalize_remote_toolkit, DirectSupport, RemoteApp, CATALOG, CATEGORIES,
 };
+pub use cloudflare::{probe as probe_cloudflare_mcp, ProbeResult as CloudflareProbeResult};
 pub use direct::{
-    DetectInput, DirectDetection, GITHUB_MCP_URL, GITHUB_SERVER_NAME, GITHUB_TOKEN_ENV,
+    DetectInput, DirectDetection, CLOUDFLARE_ENV_KEYS, CLOUDFLARE_MCP_URL, CLOUDFLARE_SERVER_NAME,
+    CLOUDFLARE_TOKEN_ENV, GITHUB_MCP_URL, GITHUB_SERVER_NAME, GITHUB_TOKEN_ENV,
     GOOGLE_CLIENT_ID_ENV, GOOGLE_CLIENT_SECRET_ENV, GOOGLE_CLIENT_SECRET_PATH_ENV,
     GOOGLE_SERVER_NAME,
 };
@@ -51,7 +54,8 @@ pub use types::{
     AccountView, ActionParameter, ActionSearch, ActionSummary, AppView, Backend, BackendPreference,
     CatalogAppView, ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot,
     TriggerConfigField, TriggerTypeView, TriggerTypesResult, CATALOG_CACHE_FILE, CATALOG_TTL_MS,
-    COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_DEFAULT_BASE, COMPOSIO_VAULT_TAG, USER_ID,
+    CLOUDFLARE_API_TOKEN_ENTRY, CLOUDFLARE_VAULT_TAG, COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV,
+    COMPOSIO_DEFAULT_BASE, COMPOSIO_VAULT_TAG, USER_ID,
 };
 
 /// Ends every connector approval still waiting in the turn of `session`: the

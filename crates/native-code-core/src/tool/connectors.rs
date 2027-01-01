@@ -269,6 +269,13 @@ const BRANDS: &[Brand] = &[
         prefixes: &["VERCEL"],
     },
     Brand {
+        id: "cloudflare",
+        name: "Cloudflare",
+        monogram: "CF",
+        accent: 0xf38020,
+        prefixes: &["CLOUDFLARE"],
+    },
+    Brand {
         id: "sentry",
         name: "Sentry",
         monogram: "SE",
@@ -560,6 +567,14 @@ fn from_direct_mcp(call: &ToolCall, server: &str, tool: &str) -> Option<Connecto
             0x9aa4b2,
             Some("github"),
         )
+    } else if server == "cloudflare" {
+        (
+            "cloudflare".into(),
+            "Cloudflare".into(),
+            "CF".into(),
+            0xf38020,
+            Some("cloudflare"),
+        )
     } else {
         let brand = BRANDS.iter().find(|brand| brand.id == server)?;
         (
@@ -633,6 +648,9 @@ fn direct_mcp_tool(name: &str) -> Option<(String, String)> {
         ("github__", "github"),
         ("github_", "github"),
         ("github.", "github"),
+        ("cloudflare__", "cloudflare"),
+        ("cloudflare_", "cloudflare"),
+        ("cloudflare.", "cloudflare"),
         ("slack_", "slack"),
         ("slack.", "slack"),
         ("notion_", "notion"),
@@ -1388,6 +1406,22 @@ mod tests {
         .connector
         .unwrap();
         assert_eq!(github_short.title, "Created issue");
+        let cloudflare = call(
+            "mcp__cloudflare__zones_list",
+            json!({}),
+            ToolState::Completed,
+        )
+        .presentation()
+        .connector
+        .unwrap();
+        assert_eq!(
+            (
+                cloudflare.app_id.as_str(),
+                cloudflare.app_name.as_str(),
+                cloudflare.title.as_str()
+            ),
+            ("cloudflare", "Cloudflare", "Listed zones")
+        );
         let gmail = call(
             "mcp__google_workspace__gmail_search_messages",
             json!({"query": "invoice"}),

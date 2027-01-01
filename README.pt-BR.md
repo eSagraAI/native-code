@@ -15,6 +15,8 @@
 
 [Español](README.md) · [English](README.en.md) · **Português (Brasil)** · [简体中文](README.zh-CN.md)
 
+**Site:** [nativecode.zeryn.pro](https://nativecode.zeryn.pro) · **Projetos irmãos:** [MemoriuM](https://memorium.zeryn.pro) (memória para agentes CLI) · [AgentVault](https://agentvault.zeryn.pro) (cofre de segredos para agentes)
+
 # Native Code
 
 **Um ADE focado em bots, totalmente nativo.** Agentes residentes com
