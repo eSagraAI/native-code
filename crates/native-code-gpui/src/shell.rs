@@ -1230,6 +1230,12 @@ impl Shell {
         let remote = Arc::new(native_code_core::remote::Connections::new(
             remote_dir.clone(),
         ));
+        // Relay transport authenticates with the shared account service (user
+        // JWT from the Vault). Without an account, relay machines stay offline
+        // and SSH/URL connections keep working as before.
+        if let Some(accounts) = native_code_core::cloud::global() {
+            remote.set_relay_auth(accounts);
+        }
         // Tests own their transports (machine fixtures install their own live
         // connection); a test Shell must not replace the process-wide default.
         if !cx.is_test() {

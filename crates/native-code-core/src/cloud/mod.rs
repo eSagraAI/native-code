@@ -9,6 +9,7 @@
 mod config;
 mod oidc;
 mod pkce;
+pub mod relay;
 mod service;
 mod session;
 mod types;
@@ -21,6 +22,7 @@ pub use config::{
     DEFAULT_UI_LOCALES, ENV_API_BASE, ENV_CLIENT_ID, ENV_ISSUER, ENV_REDIRECT_PORT, ENV_UI_LOCALES,
     REDIRECT_HOST, REDIRECT_PATH, REDIRECT_PORT, SCOPES,
 };
+pub use relay::{EnrolledRelayMachine, RegisterRelayMachine, RelayMachine};
 pub use service::{global, init_global, BrowserOpener, CloudAccounts, SESSION_EXPIRED};
 pub use session::{VAULT_ENTRY_NAME, VAULT_ENTRY_TAG};
 pub use types::{CloudProfile, CloudStatus};

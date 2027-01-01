@@ -65,6 +65,39 @@ HTTPS propio, ejecuta allí `~/.native-code-host/bin/native-code-host pair --nam
 "Mi PC"` y usa **Connect by URL** con la URL y el código. El código vale una vez
 y caduca a los 10 minutos. Solo se aceptan `https://` o `http://127.0.0.1`.
 
+**Por el relay (sin abrir puertos ni VPN).** Si el host ya está instalado en la
+máquina remota y quieres llegar a ella desde cualquier red:
+
+1. En la máquina remota ejecuta `~/.native-code-host/bin/native-code-host relay
+   key` (o `native-code-host relay key` si está en el `PATH`). Imprime la clave
+   pública del host; no muestra ninguna clave privada.
+2. En este PC, con sesión iniciada en **Settings → Account**, ve a
+   **Settings → Connections → Add machine → Connect through the relay**. Pon un
+   nombre (opcional) y la clave pública que acabas de ver; pulsa **Register**.
+3. La app registra la máquina en el relay y muestra **una sola vez** el comando
+   `native-code-host relay enroll --id <uuid> --token <token>`. Cópialo con
+   **Copy command** y ejecútalo en la máquina remota. El token no se vuelve a
+   mostrar.
+4. Arranca o reinicia el host allí (`native-code-host serve`, o reinicia su
+   servicio: `native-code-host service restart`). Si hay `relay.json`, `serve`
+   se conecta al relay automáticamente; `serve --relay` lo fuerza y
+   `serve --no-relay` lo desactiva.
+5. La máquina aparece en **Relay machines** con su estado online/offline y, en
+   **Connections**, como máquina emparejada. La primera llamada
+   (`environment.describe`) fija el `environmentId` del host; a partir de ahí
+   todo el RPC viaja cifrado de extremo a extremo con la clave pública fijada.
+6. Para quitarla: en **Relay machines → Remove** (revoca el token en el relay y
+   borra la copia local) o en la máquina, **Remove → Remove from relay**. Para
+   desvincular solo esa máquina sin tocar el relay: `native-code-host relay
+   unlink` en el host.
+
+El host mantiene el servidor local (`127.0.0.1`) y el relay a la vez; SSH,
+Tailscale y **Connect by URL** siguen funcionando igual. `native-code-host relay
+status` muestra el estado sin secretos. Si revocas el dispositivo del relay en
+el host (`devices revoke`), el host deja de conectar hasta que vuelvas a
+emparejar la máquina. El relay por defecto es `https://relay.nativecode.zeryn.pro`;
+se puede cambiar con `NATIVE_CODE_RELAY_URL` o `relay enroll --url`.
+
 ### 3. Da permiso a los Bots
 
 En los detalles de la máquina hay dos permisos, ambos apagados al principio:

@@ -153,6 +153,11 @@ impl CloudAccounts {
         &self.inner.config
     }
 
+    /// Relay API base URL from the account configuration.
+    pub fn api_base(&self) -> &str {
+        &self.inner.config.api_base
+    }
+
     pub fn account_url(&self) -> String {
         self.inner.config.account_url()
     }
@@ -519,6 +524,26 @@ impl CloudAccounts {
                 Err(error)
             }
         }
+    }
+
+    /// The current access token from the Vault, refreshing it first when it is
+    /// close to expiry. `Ok(None)` means signed out; errors are user-facing.
+    /// Call from a worker thread: a refresh may touch the network.
+    pub fn access_token(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let stored = match session::load_session(&self.inner.vault)? {
+            Some(stored) => stored,
+            None => return Ok(None),
+        };
+        let now = crate::time::now_ms() as i64;
+        if stored.needs_refresh(now) {
+            // A transient refresh failure keeps the existing token usable
+            // until the relay rejects it.
+            let _ = self.refresh_if_needed();
+            if let Some(refreshed) = session::load_session(&self.inner.vault)? {
+                return Ok(Some(refreshed.access));
+            }
+        }
+        Ok(Some(stored.access))
     }
 
     /// Optional validation call against the relay `/v1/me` endpoint. Needs a
