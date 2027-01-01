@@ -149,13 +149,33 @@ fn escape_html(text: &str) -> String {
     out
 }
 
+const CALLBACK_CSS: &str = r#"*{box-sizing:border-box}html,body{min-height:100%;margin:0}body{background:#0a0a0c;background-image:radial-gradient(720px 380px at 50% -12%,#202027 0%,rgba(10,10,12,0) 68%);color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;-webkit-font-smoothing:antialiased}.card{width:100%;max-width:400px;text-align:center;padding:30px 28px 26px;border-radius:20px;border:1px solid rgba(255,255,255,.09);background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.018));box-shadow:0 28px 70px -28px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.06);animation:rise .32s cubic-bezier(.2,.7,.2,1) both}@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}@media (prefers-reduced-motion:reduce){.card{animation:none}}.brand{display:inline-flex;align-items:center;gap:8px;margin-bottom:22px;font-size:12px;font-weight:600;letter-spacing:.01em;color:#a1a1aa}.brand-mark{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.12);color:#f4f4f5;font-size:11px;font-weight:700}.mark{width:56px;height:56px;margin:0 auto 18px;border-radius:17px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,rgba(255,255,255,.13),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.13);box-shadow:0 14px 30px -18px rgba(0,0,0,.9)}.mark.ok{color:#34d399;background:linear-gradient(145deg,rgba(52,211,153,.18),rgba(52,211,153,.04));border-color:rgba(52,211,153,.28)}.mark.bad{color:#f87171;background:linear-gradient(145deg,rgba(248,113,113,.16),rgba(248,113,113,.04));border-color:rgba(248,113,113,.28)}.eyebrow{margin:0 0 6px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.09em;color:#8b8b95}h1{margin:0 0 10px;font-size:21px;line-height:1.28;font-weight:600;letter-spacing:-.01em;color:#fafafa}.message{margin:0;font-size:14px;line-height:1.55;color:#a1a1aa}.hint{margin-top:20px;padding-top:16px;border-top:1px solid rgba(255,255,255,.07);font-size:12px;line-height:1.5;color:#71717a}"#;
+
 fn callback_page(success: bool, title: &str, message: &str) -> String {
-    let accent = if success { "#e8e8e8" } else { "#f87171" };
-    let icon = if success { "&#10003;" } else { "!" };
+    let (tone, icon, role, hint) = if success {
+        (
+            "ok",
+            r#"<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>"#,
+            "status",
+            "You can close this tab now — Native Code updates on its own.",
+        )
+    } else {
+        (
+            "bad",
+            r#"<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".9" fill="currentColor" stroke="none"/></svg>"#,
+            "alert",
+            "Return to Native Code and try again.",
+        )
+    };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Native Code</title><style>html,body{{height:100%;margin:0}}body{{background:#0b0b0c;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}}main{{max-width:420px;text-align:center}}.mark{{width:44px;height:44px;margin:0 auto 20px;border-radius:12px;background:#17171a;border:1px solid #2a2a2f;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:600;color:{accent}}}h1{{font-size:22px;line-height:1.25;margin:0 0 10px;font-weight:600}}p{{font-size:14px;line-height:1.5;margin:0;color:#a1a1aa}}</style></head><body><main><div class=\"mark\">{icon}</div><h1>{title}</h1><p>{message}</p></main></body></html>",
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>{title} · Native Code</title><style>{css}</style></head><body><main class="card" role="{role}" aria-live="polite"><div class="brand"><span class="brand-mark">N</span><span>Native Code</span></div><div class="mark {tone}">{icon}</div><p class="eyebrow">Native Code account</p><h1>{title}</h1><p class="message">{message}</p><div class="hint">{hint}</div></main></body></html>"#,
+        css = CALLBACK_CSS,
+        role = role,
+        tone = tone,
+        icon = icon,
         title = escape_html(title),
         message = escape_html(message),
+        hint = escape_html(hint),
     )
 }
 
@@ -246,15 +266,23 @@ pub fn authorization_url(
 ) -> Result<String, String> {
     let mut url = Url::parse(&discovery.authorization_endpoint)
         .map_err(|_| "The sign-in service returned an invalid authorization endpoint.")?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", &config.client_id)
-        .append_pair("redirect_uri", &config.redirect_uri())
-        .append_pair("scope", &config.scopes)
-        .append_pair("state", state)
-        .append_pair("nonce", nonce)
-        .append_pair("code_challenge", challenge)
-        .append_pair("code_challenge_method", "S256");
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &config.client_id)
+            .append_pair("redirect_uri", &config.redirect_uri())
+            .append_pair("scope", &config.scopes);
+        let locale = config.ui_locales.trim();
+        if !locale.is_empty() {
+            query.append_pair("ui_locales", locale);
+        }
+        query
+            .append_pair("state", state)
+            .append_pair("nonce", nonce)
+            .append_pair("code_challenge", challenge)
+            .append_pair("code_challenge_method", "S256");
+    }
     Ok(url.to_string())
 }
 

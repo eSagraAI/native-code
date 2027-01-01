@@ -2,19 +2,36 @@
 //! and the local-first privacy copy. All network/Vault work lives in the core
 //! service; this page only reads the shared [`CloudState`] entity and sends
 //! intents to it, so onboarding and the sidebar stay in sync.
-use super::super::widgets::{
-    Tone, note, notice, primary_button, secondary_button, secondary_button_with_leading,
-    status_badge, titled,
-};
+use super::super::widgets::{note, secondary_button, status_badge, titled};
 use super::super::{Section, SettingsView};
-use crate::cloud_ui::{ACCOUNTS_DOCS_URL, PRIVACY_DOCS_URL, profile_avatar};
+use crate::cloud_ui::{
+    ACCOUNTS_DOCS_URL, CloudState, PRIVACY_DOCS_URL, account_button, account_emblem,
+    account_feature, account_header, error_emblem, inline_error, profile_avatar_ringed,
+    signing_tile,
+};
 use crate::theme::*;
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use native_code_core::cloud::CloudStatus;
-use std::time::Duration;
+
+/// A soft gradient wash at the top of an account card, matching the onboarding
+/// card and keeping the settings card's hairline surface intact.
+fn card_wash() -> gpui::Div {
+    div()
+        .px_4()
+        .pt(px(16.))
+        .pb(px(16.))
+        .bg(gpui::linear_gradient(
+            135.,
+            gpui::linear_color_stop(content(0.075), 0.),
+            gpui::linear_color_stop(content(0.018), 1.),
+        ))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+}
 
 impl SettingsView {
-    fn account_cloud(&self) -> Option<gpui::Entity<crate::cloud_ui::CloudState>> {
+    fn account_cloud(&self) -> Option<gpui::Entity<CloudState>> {
         self.cloud.clone()
     }
 
@@ -71,6 +88,19 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn account_local_row(&self) -> AnyElement {
+        self.row(
+            Some("account-local-row"),
+            false,
+            titled(
+                "Local by default",
+                "No account is required to use Native Code. You can sign in or out at any time from Settings → Account; the sidebar and first-run screen offer the same choice.",
+            ),
+            None,
+            vec![],
+        )
+    }
+
     fn account_signed_in_page(
         &mut self,
         profile: &native_code_core::cloud::CloudProfile,
@@ -78,35 +108,65 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let avatar = profile_avatar(profile, 48., window, cx);
+        let avatar = profile_avatar_ringed(profile, 48., window, cx);
         let email = profile.email.trim();
-        let details = if email.is_empty() {
+        let subtitle = if email.is_empty() {
             format!("Subject {}", profile.sub)
         } else {
-            format!("{email} · Subject {}", profile.short_sub())
+            email.to_owned()
         };
-        let mut controls = vec![status_badge("Signed in", status_ok(), true)];
+        let mut controls = Vec::new();
         if !account_url.trim().is_empty() {
+            let url = account_url.trim().to_owned();
             controls.push(
-                secondary_button_with_leading(
+                account_button(
                     "account-manage",
                     "Manage account",
-                    icon("external-link", 12.),
                     false,
-                    false,
+                    Some("external-link"),
+                    move |_, _, cx| cx.open_url(&url),
                 )
                 .debug_selector(|| "account-manage".into())
-                .on_click(move |_, _, cx| cx.open_url(&account_url))
                 .into_any_element(),
             );
         }
-        let profile_row = self.row_with(
-            Some("account-profile"),
-            true,
-            Some(avatar),
-            profile.display_name(),
-            Some(SharedString::from(details)),
-            controls,
+        controls.push(
+            account_button(
+                "account-signout",
+                "Sign out",
+                false,
+                Some("logout-01"),
+                cx.listener(|this, _, _, cx| this.account_sign_out(cx)),
+            )
+            .debug_selector(|| "account-signout".into())
+            .into_any_element(),
+        );
+        let mut header = card_wash()
+            .debug_selector(|| "settings-row-account-profile".into())
+            .gap(px(10.))
+            .pb(px(14.))
+            .child(account_header(
+                avatar,
+                profile.display_name(),
+                subtitle,
+                Some(status_badge("Signed in", status_ok(), true)),
+            ));
+        if !profile.sub.trim().is_empty() {
+            header = header.child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.38))
+                    .child(format!("Subject {}", profile.short_sub())),
+            );
+        }
+        let profile_block = header.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .children(controls),
         );
         let relay_row = self.row(
             Some("account-relay"),
@@ -121,9 +181,6 @@ impl SettingsView {
             ),
             vec![],
         );
-        let sign_out = secondary_button("account-signout", "Sign out", false, false)
-            .debug_selector(|| "account-signout".into())
-            .on_click(cx.listener(|this, _, _, cx| this.account_sign_out(cx)));
         let session_row = self.row(
             Some("account-session"),
             false,
@@ -132,7 +189,7 @@ impl SettingsView {
                 "Removes the account tokens stored in the encrypted Vault on this PC. Local features keep working without an account.",
             ),
             None,
-            vec![sign_out.into_any_element()],
+            vec![status_badge("Local-first", content(0.55), true)],
         );
         let mut page = vec![self.group(
             Some("account-signed-in"),
@@ -140,7 +197,7 @@ impl SettingsView {
             titled("Your account", "Local-first, optional."),
             None,
             None,
-            vec![profile_row, relay_row, session_row],
+            vec![profile_block.into_any_element(), relay_row, session_row],
         )];
         page.push(
             self.lead(vec![
@@ -170,32 +227,30 @@ impl SettingsView {
                 self.account_signed_in_page(&profile, account_url, window, cx)
             }
             CloudStatus::SigningIn => {
-                let spinner = crate::pulse::looping(
-                    "account-signin-spinner",
-                    Duration::from_secs(1),
-                    crate::pulse::Rate::Smooth,
-                    move |phase| {
-                        icon("refresh-cw", 18.)
-                            .text_color(content(0.75))
-                            .with_transformation(gpui::Transformation::rotate(gpui::percentage(
-                                phase,
-                            )))
-                    },
+                let cancel = account_button(
+                    "account-cancel",
+                    "Cancel",
+                    false,
+                    None,
+                    cx.listener(|this, _, _, cx| this.account_cancel(cx)),
                 )
-                .into_any_element();
-                let cancel = secondary_button("account-cancel", "Cancel", false, false)
-                    .debug_selector(|| "account-cancel".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.account_cancel(cx)));
+                .debug_selector(|| "account-cancel".into());
                 let waiting = self.row_with(
                     Some("account-waiting"),
                     true,
-                    Some(spinner),
+                    Some(signing_tile("account-signin-spinner", 46.)),
                     titled(
                         "Waiting for your browser…",
                         "Finish signing in on the page that opened in your browser. This window updates on its own; close the tab when you are done.",
                     ),
-                    Some("The sign-in page offers Google and GitHub through the Native Code identity provider.".into()),
-                    vec![cancel.into_any_element()],
+                    Some(
+                        "The hosted login page offers Google and GitHub through the Native Code identity provider. If no tab opened, cancel and try again."
+                            .into(),
+                    ),
+                    vec![
+                        status_badge("Signing in", content(0.7), true),
+                        cancel.into_any_element(),
+                    ],
                 );
                 vec![self.group(
                     Some("account-signin-progress"),
@@ -211,63 +266,99 @@ impl SettingsView {
             }
             CloudStatus::SignedOut | CloudStatus::Error(_) => {
                 let error = status.error().map(str::to_owned);
-                let mut page = Vec::new();
-                if let Some(error) = &error {
-                    page.push(notice("account-error", Tone::Bad, error.clone(), None));
-                }
                 let label = if error.is_some() {
                     "Try again"
                 } else {
                     "Sign in"
                 };
-                let sign_in = primary_button("account-signin", label, false)
-                    .debug_selector(|| "account-signin".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.account_begin_sign_in(cx)));
-                let rows = vec![
-                    self.row(
-                        Some("account-signin-row"),
-                        true,
-                        titled(
-                            "Your account, optional",
-                            "Sign in to connect your machines and use the Native Code relay. Continue with Google or GitHub on the Native Code login page. Or keep everything local — every local feature works without an account.",
-                        ),
-                        Some(
-                            "Signing in never sends your chats, files, providers or usage."
-                                .into(),
-                        ),
-                        vec![sign_in.into_any_element()],
-                    ),
-                    self.row(
-                        Some("account-local-row"),
-                        false,
-                        titled(
-                            "Local by default",
-                            "No account is required to use Native Code. You can sign in or out at any time from Settings → Account; the sidebar and first-run screen offer the same choice.",
-                        ),
-                        None,
-                        vec![],
-                    ),
-                ];
-                page.push(self.group(
-                    Some("account-signin"),
+                let sign_in = account_button(
+                    "account-signin",
+                    label,
                     true,
-                    titled(
-                        "Native Code account",
-                        "Local-first. Nothing here is required.",
+                    Some("login-01"),
+                    cx.listener(|this, _, _, cx| this.account_begin_sign_in(cx)),
+                )
+                .debug_selector(|| "account-signin".into());
+                let mut hero = card_wash();
+                if let Some(error) = &error {
+                    hero = hero
+                        .child(account_header(
+                            error_emblem(46.),
+                            "Sign-in didn't finish",
+                            "Nothing changed on this PC. Retry, or keep using Native Code locally.",
+                            Some(status_badge("Action needed", status_fail(), true)),
+                        ))
+                        .child(inline_error("account-error", error))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(content(0.5))
+                                .child(
+                                    "Every local feature keeps working without an account. Retrying opens a fresh tab in your browser.",
+                                ),
+                        );
+                } else {
+                    hero = hero
+                        .child(account_header(
+                            account_emblem(48.),
+                            "Native Code account",
+                            "Local-first and optional. Sign in to connect your machines.",
+                            Some(status_badge("Local mode", content(0.65), true)),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .text_color(content(0.6))
+                                .child(
+                                    "Continue with Google or GitHub on the hosted Native Code login page. Signing in identifies you to the self-hosted identity provider and lets you connect your machines through the relay.",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(account_feature(
+                                    "login-01",
+                                    "Google or GitHub through the hosted login page",
+                                ))
+                                .child(account_feature(
+                                    "check-circle",
+                                    "Connect your machines and use the Native Code relay",
+                                ))
+                                .child(account_feature(
+                                    "shield",
+                                    "Nothing about your chats, files, usage or providers is sent",
+                                )),
+                        );
+                }
+                hero = hero.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(2.))
+                        .child(sign_in),
+                );
+                vec![
+                    self.group(
+                        Some("account-signin"),
+                        true,
+                        titled("Your account", "Local-first. Nothing here is required."),
+                        None,
+                        None,
+                        vec![hero.into_any_element(), self.account_local_row()],
                     ),
-                    None,
-                    None,
-                    rows,
-                ));
-                page.push(
                     self.lead(vec![
                         note(
                             "Tokens are stored only in the encrypted Vault, never in plaintext files or logs. Your identity comes from the self-hosted identity provider.",
                         ),
                         self.account_privacy_links(),
                     ]),
-                );
-                page
+                ]
             }
         }
     }

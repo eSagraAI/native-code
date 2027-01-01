@@ -7129,3 +7129,63 @@ completados en la misma rama.
   vez en paralelo: 1616 passed, 2 failed (solo los dos tests del navegador real
   por el Edge roto de este host; con Chrome pasan) y 8 ignored. `clippy` no
   falla pero deja avisos preexistentes que no se tocaron.
+
+## Account UI premium y pulido OIDC (2027-01-01)
+
+Worktree `NativeCode-worktrees/nc-native-6682659538191174-1798830503031`
+(rama `nc/native-6682659538191174-1798830503031`, base `dev` `84ddc8a`,
+Native Code v0.9.5). Windows 10.0.26300 x64.
+
+### Qué cambió
+
+- **UI premium de Account** (`cloud_ui.rs`, `onboarding.rs`,
+  `settings/pages/account.rs`, `shell/account.rs`): helpers compartidos
+  (`account_emblem`, `error_emblem`, `signing_tile` con spinner `pulse`
+  sutil, `account_button` primario/secundario con `focus_visible` y hover,
+  `account_header`, `account_feature`, `inline_error`, `profile_avatar_ringed`),
+  tarjetas con degradado y jerarquía clara en onboarding (signed out /
+  signing in / error + Retry + Continue in local / signed in con avatar,
+  email, Manage account y Sign out) y en Settings → Account (mismos estados,
+  perfil, relay, Sign out y enlaces de privacidad). La fila de cuenta del
+  sidebar/rail muestra avatar con punto de sesión, subtítulo por estado,
+  chevron animado con hover, foco visible y `aria_label`; compacto con
+  spinner/dot según estado. `Continue in local` sigue disponible en todos
+  los estados de onboarding y el modo local no hace red.
+- **OIDC** (`crates/native-code-core/src/cloud/`): `CloudConfig.ui_locales`
+  (default `en`, override `NATIVE_CODE_AUTH_UI_LOCALES`, vacío lo omite) se
+  añade como `ui_locales` a la URL de autorización; la página de callback del
+  listener loopback es ahora una tarjeta oscura con marca, icono OK/error,
+  `role="status"`/`"alert"`, animación que respeta `prefers-reduced-motion` y
+  copy "You can close this tab" / retorno a Native Code. Revisado el flujo
+  completo (listener antes del navegador, timeout de 300 s, cancelación,
+  error OIDC/red, reintento con discovery+PKCE+state+nonce nuevos).
+- **Tests**: core `cloud::tests` (+ `ui_locales` default/override/vacío,
+  captura del param en el flujo real simulado, página de callback premium,
+  reintento tras error y proveedor inalcanzable); GPUI `shell::account::tests`
+  (+ spinner en onboarding/Settings, Manage account, cancelar y sign-out
+  volviendo a signed-out con local disponible).
+- **Docs**: `docs/ACCOUNTS.md` (flujo OIDC, `ui_locales`, tabla de
+  configuración, code map) y `CHANGELOG.md` `[Unreleased]`.
+
+### Comandos y resultados reales (después del último cambio)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diffs) |
+| `cargo check --locked --all-targets --profile native-dev --manifest-path crates/native-code-gpui/Cargo.toml` | **OK** (exit 0; solo warning preexistente `store/shared.rs:127`) |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- cloud::tests -- --test-threads=1` | **33 passed, 0 failed** (incluye los 5 tests nuevos/actualizados de `ui_locales`, callback, retry y offline) |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev -- shell::account::tests -- --test-threads=1` | **7 passed, 0 failed** |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev -- shell::onboarding::tests -- --test-threads=1` | **7 passed, 0 failed** |
+| `npm run check:fast` | **OK** — 32 tests: 29 pass, 3 skipped (macOS), 0 fail |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**, 565 enlaces en 67 archivos |
+
+### No ejecutado o límites
+
+- No se abrió la app ni se hizo verificación visual con captura (se cubre con
+  tests GPUI deterministas por `debug_bounds`/estado; la instancia abierta del
+  usuario no se tocó).
+- No se compiló ni probó en macOS/Linux en este hilo (solo Windows x64). El
+  código nuevo no añade APIs de SO nuevas.
+- El login real contra Zitadel (botones Google/GitHub y branding) no se
+  ejercitó; los tests usan el proveedor OIDC mock en loopback. La app solo
+  envía `ui_locales=en` y no hardcodea proveedores sociales.

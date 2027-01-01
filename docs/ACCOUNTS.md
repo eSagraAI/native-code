@@ -53,12 +53,15 @@ The app is a **public desktop client** using **Authorization Code + PKCE
    the system browser, so the callback cannot race the bind.
 3. Open `{authorization_endpoint}` in the user's browser with `response_type=code`,
    `client_id`, `redirect_uri=http://127.0.0.1:17843/callback`, `scope=openid
-   profile email offline_access`, `state`, `nonce`, `code_challenge` and
-   `code_challenge_method=S256`.
-4. The browser returns to the loopback listener. The app replies with a small
-   styled page ("You can close this tab" / return to Native Code), validates
-   the `state`, handles `error` / `error_description`, and times out after
-   about five minutes. Sign-in can be cancelled at any time.
+   profile email offline_access`, `ui_locales` (default `en`, so the hosted
+   Zitadel login page renders in English), `state`, `nonce`, `code_challenge`
+   and `code_challenge_method=S256`.
+4. The browser returns to the loopback listener. The app replies with a styled
+   card page ("You can close this tab" / return to Native Code, with a distinct
+   error card for failed callbacks), validates the `state`, handles `error` /
+   `error_description`, and times out after about five minutes. Sign-in can be
+   cancelled at any time; retrying starts a fresh discovery, listener and
+   PKCE/state/nonce pair.
 5. Exchange the code at the token endpoint with `grant_type=authorization_code`,
    `client_id`, `code`, `code_verifier` and `redirect_uri`.
 6. Validate the ID token (`iss`, `aud`, `exp`, `nonce`) and build the profile;
@@ -89,6 +92,7 @@ Defaults and environment overrides (`CloudConfig::from_env`):
 | Relay API base | `https://relay.nativecode.zeryn.pro` | `NATIVE_CODE_RELAY_URL` |
 | Loopback redirect | `http://127.0.0.1:17843/callback` | `NATIVE_CODE_AUTH_REDIRECT_PORT` (test/staging override) |
 | Scopes | `openid profile email offline_access` | — (constant) |
+| Login UI locales (`ui_locales`) | `en` | `NATIVE_CODE_AUTH_UI_LOCALES` (BCP 47 tags, space separated) |
 | Post-logout redirect | `http://127.0.0.1:17843/` | — (derived) |
 
 If the client ID is empty, **Sign in** fails inline with a clear configuration
@@ -126,13 +130,16 @@ See [`PRIVACY.md`](PRIVACY.md) for the full privacy model and
   cancel, reload, `refresh_if_needed`, sign-out) and `tests.rs` (mock OIDC
   provider on ephemeral loopback ports; no internet).
 - `crates/native-code-gpui/src/cloud_ui.rs` — `CloudClient` abstraction,
-  shared `CloudState` entity, avatar helpers and sidebar account row; the
-  `FakeCloud` test double drives UI tests deterministically.
+  shared `CloudState` entity, premium account helpers (brand emblem, tiled
+  spinner, hero buttons, header/feature rows, inline error, ringed avatar),
+  sidebar account row and `sidebar_account_label`; the `FakeCloud` test double
+  drives UI tests deterministically.
 - `crates/native-code-gpui/src/onboarding.rs` — first-run **Account** step
-  (Sign in / Continue in local / progress / error + retry / signed-in profile).
+  (premium card with Sign in / Continue in local / spinning progress / error +
+  Retry / signed-in profile with Manage account and Sign out).
 - `crates/native-code-gpui/src/settings/pages/account.rs` — Settings → Account
-  page (signed out copy and privacy links, progress/error, profile, Manage
-  account, Sign out).
+  page (premium signed-out, progress, error, and signed-in cards with privacy
+  links, profile, Manage account and Sign out).
 - `crates/native-code-gpui/src/shell/account.rs` — sidebar/rail account row
   and the shell wiring of the shared state.
 
