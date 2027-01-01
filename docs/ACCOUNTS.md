@@ -85,7 +85,7 @@ Defaults and environment overrides (`CloudConfig::from_env`):
 | Setting | Default | Environment variable |
 | --- | --- | --- |
 | Issuer | `https://auth.nativecode.zeryn.pro` | `NATIVE_CODE_AUTH_ISSUER` |
-| OIDC client ID | `DEFAULT_CLIENT_ID` compile-time constant (placeholder empty until DevOps provisions the hosted client) | `NATIVE_CODE_AUTH_CLIENT_ID` |
+| OIDC client ID | `DEFAULT_CLIENT_ID` compile-time constant (hosted desktop public client `406546000908388355`) | `NATIVE_CODE_AUTH_CLIENT_ID` |
 | Relay API base | `https://relay.nativecode.zeryn.pro` | `NATIVE_CODE_RELAY_URL` |
 | Loopback redirect | `http://127.0.0.1:17843/callback` | `NATIVE_CODE_AUTH_REDIRECT_PORT` (test/staging override) |
 | Scopes | `openid profile email offline_access` | — (constant) |
@@ -138,9 +138,9 @@ See [`PRIVACY.md`](PRIVACY.md) for the full privacy model and
 
 ## Limits
 
-- The hosted Zitadel client ID is still a compile-time placeholder until
-  DevOps provisions it and reports the real value; use
-  `NATIVE_CODE_AUTH_CLIENT_ID` meanwhile.
+- The hosted Zitadel desktop client ID (`406546000908388355`) is compiled into
+  `DEFAULT_CLIENT_ID`; a different deployment overrides it with
+  `NATIVE_CODE_AUTH_CLIENT_ID`.
 - Real browser sign-in against the production Zitadel is not exercised by the
   automated tests; they use an in-process mock OIDC provider that validates
   PKCE, state, nonce and the token exchange.
