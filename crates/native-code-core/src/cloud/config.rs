@@ -15,6 +15,9 @@ pub const REDIRECT_HOST: &str = "127.0.0.1";
 pub const REDIRECT_PORT: u16 = 17843;
 pub const REDIRECT_PATH: &str = "/callback";
 pub const SCOPES: &str = "openid profile email offline_access";
+/// Language preferences sent as the OIDC `ui_locales` parameter so the hosted
+/// login page renders in English by default.
+pub const DEFAULT_UI_LOCALES: &str = "en";
 /// How long the loopback listener waits for the browser callback.
 pub const DEFAULT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -23,6 +26,8 @@ pub const ENV_CLIENT_ID: &str = "NATIVE_CODE_AUTH_CLIENT_ID";
 pub const ENV_API_BASE: &str = "NATIVE_CODE_RELAY_URL";
 /// Test/staging override for the loopback callback port.
 pub const ENV_REDIRECT_PORT: &str = "NATIVE_CODE_AUTH_REDIRECT_PORT";
+/// Override for the OIDC `ui_locales` hint (BCP 47 tags, space separated).
+pub const ENV_UI_LOCALES: &str = "NATIVE_CODE_AUTH_UI_LOCALES";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloudConfig {
@@ -33,6 +38,8 @@ pub struct CloudConfig {
     pub redirect_port: u16,
     pub redirect_path: String,
     pub scopes: String,
+    /// Sent as `ui_locales` on the authorization URL; empty omits it.
+    pub ui_locales: String,
     pub sign_in_timeout: Duration,
 }
 
@@ -68,6 +75,7 @@ impl CloudConfig {
         let redirect_port = pick(ENV_REDIRECT_PORT)
             .and_then(|value| value.parse::<u16>().ok())
             .unwrap_or(REDIRECT_PORT);
+        let ui_locales = pick(ENV_UI_LOCALES).unwrap_or_else(|| DEFAULT_UI_LOCALES.to_owned());
         Self {
             issuer,
             client_id,
@@ -76,6 +84,7 @@ impl CloudConfig {
             redirect_port,
             redirect_path: REDIRECT_PATH.to_owned(),
             scopes: SCOPES.to_owned(),
+            ui_locales,
             sign_in_timeout: DEFAULT_SIGN_IN_TIMEOUT,
         }
     }

@@ -1,8 +1,9 @@
 //! Deterministic cloud-account tests against an in-process mock OIDC server on
 //! ephemeral loopback ports. No test reaches the internet or launches a browser.
 use super::config::{
-    CloudConfig, DEFAULT_API_BASE, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, ENV_API_BASE, ENV_CLIENT_ID,
-    ENV_ISSUER, ENV_REDIRECT_PORT, REDIRECT_PORT, SCOPES,
+    CloudConfig, DEFAULT_API_BASE, DEFAULT_CLIENT_ID, DEFAULT_ISSUER, DEFAULT_UI_LOCALES,
+    ENV_API_BASE, ENV_CLIENT_ID, ENV_ISSUER, ENV_REDIRECT_PORT, ENV_UI_LOCALES, REDIRECT_PORT,
+    SCOPES,
 };
 use super::oidc::{self, FlowError, GrantError};
 use super::pkce;
@@ -106,6 +107,7 @@ struct AuthParams {
     redirect_uri: String,
     scope: String,
     client_id: String,
+    ui_locales: Option<String>,
 }
 
 #[derive(Clone)]
@@ -257,6 +259,7 @@ impl MockIdp {
             redirect_port: port,
             redirect_path: "/callback".into(),
             scopes: SCOPES.into(),
+            ui_locales: DEFAULT_UI_LOCALES.into(),
             sign_in_timeout: Duration::from_secs(5),
         }
     }
@@ -588,6 +591,7 @@ fn simulate_browser(flow: Arc<FlowState>, callback: Callback) -> BrowserOpener {
                 .get("client_id")
                 .cloned()
                 .ok_or("authorization URL has no client_id")?,
+            ui_locales: params.get("ui_locales").cloned(),
         };
         *flow.auth.lock().unwrap() = Some(auth.clone());
         let callback = callback.clone();
@@ -650,6 +654,8 @@ fn config_defaults_and_env_overrides() {
     assert_eq!(defaults.api_base, DEFAULT_API_BASE);
     assert_eq!(defaults.redirect_port, REDIRECT_PORT);
     assert_eq!(defaults.scopes, SCOPES);
+    assert_eq!(defaults.ui_locales, DEFAULT_UI_LOCALES);
+    assert_eq!(defaults.ui_locales, "en");
     assert_eq!(defaults.redirect_uri(), "http://127.0.0.1:17843/callback");
     assert_eq!(
         defaults.post_logout_redirect_uri(),
@@ -666,12 +672,14 @@ fn config_defaults_and_env_overrides() {
         ENV_CLIENT_ID => Some("client-from-env".into()),
         ENV_API_BASE => Some("https://relay.example.test/".into()),
         ENV_REDIRECT_PORT => Some("19001".into()),
+        ENV_UI_LOCALES => Some("es-ES".into()),
         _ => None,
     });
     assert_eq!(overridden.issuer, "https://id.example.test");
     assert_eq!(overridden.client_id, "client-from-env");
     assert_eq!(overridden.api_base, "https://relay.example.test");
     assert_eq!(overridden.redirect_port, 19001);
+    assert_eq!(overridden.ui_locales, "es-ES");
     assert_eq!(
         overridden.discovery_url(),
         "https://id.example.test/.well-known/openid-configuration"
@@ -779,6 +787,33 @@ fn authorization_url_carries_pkce_state_nonce_redirect_and_scope() {
     assert_eq!(params["nonce"], "nonce-1");
     assert_eq!(params["code_challenge"], challenge);
     assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(params["ui_locales"], "en");
+}
+
+#[test]
+fn authorization_url_omits_empty_ui_locales_and_honors_an_override() {
+    let mock = MockIdp::start(CLIENT_ID);
+    let mut config = mock.config(19001);
+    let discovery = oidc::discover(&config).unwrap();
+    config.ui_locales.clear();
+    let url =
+        oidc::authorization_url(&config, &discovery, "state-1", "nonce-1", "challenge-1").unwrap();
+    let params: HashMap<String, String> = url::Url::parse(&url)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert!(!params.contains_key("ui_locales"));
+
+    config.ui_locales = "es-ES en".into();
+    let url =
+        oidc::authorization_url(&config, &discovery, "state-1", "nonce-1", "challenge-1").unwrap();
+    let params: HashMap<String, String> = url::Url::parse(&url)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert_eq!(params["ui_locales"], "es-ES en");
 }
 
 // ----- Full sign-in flow ---------------------------------------------------
@@ -829,6 +864,7 @@ fn sign_in_uses_pkce_state_and_stores_the_session_only_in_the_vault() {
         format!("http://127.0.0.1:{port}/callback")
     );
     assert_eq!(auth.scope, "openid profile email offline_access");
+    assert_eq!(auth.ui_locales.as_deref(), Some("en"));
     assert!(!auth.state.is_empty());
     assert!(!auth.nonce.is_empty());
     assert!(!auth.challenge.is_empty());
@@ -865,6 +901,10 @@ fn sign_in_uses_pkce_state_and_stores_the_session_only_in_the_vault() {
     assert!(page.starts_with("HTTP/1.1 200 OK"));
     assert!(page.contains("You can close this tab"));
     assert!(page.contains("Return to Native Code"));
+    assert!(page.contains("role=\"status\""));
+    assert!(page.contains("class=\"mark ok\""));
+    assert!(page.contains("Native Code account"));
+    assert!(page.contains("You can close this tab now"));
 
     let entries = vault.list(None, None, None).unwrap();
     assert_eq!(entries.len(), 1);
@@ -1117,6 +1157,76 @@ fn sign_in_times_out_when_no_callback_arrives() {
     };
     assert!(message.contains("timed out"), "message: {message}");
     assert!(mock.token_requests().is_empty());
+    assert!(vault.list(None, None, None).unwrap().is_empty());
+}
+
+#[test]
+fn retry_after_an_error_starts_a_fresh_flow_and_signs_in() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    let flow = mock.flow.clone();
+    let deny = simulate_browser(
+        flow.clone(),
+        Callback::Deny {
+            error: "access_denied",
+            description: None,
+        },
+    );
+    let approve = simulate_browser(flow, Callback::Approve);
+    let opens = Arc::new(AtomicUsize::new(0));
+    let counter = opens.clone();
+    let opener: BrowserOpener = Arc::new(move |url: &str| {
+        let attempt = counter.fetch_add(1, Ordering::SeqCst);
+        if attempt == 0 {
+            deny(url)
+        } else {
+            approve(url)
+        }
+    });
+    let accounts =
+        CloudAccounts::with_opener(vault.clone(), mock.config(free_loopback_port()), opener);
+    accounts.begin_sign_in();
+    let first = wait_settled(&accounts, Duration::from_secs(5));
+    assert!(
+        matches!(first, CloudStatus::Error(_)),
+        "first attempt must report the denial, got {first:?}"
+    );
+    assert!(vault.list(None, None, None).unwrap().is_empty());
+
+    accounts.begin_sign_in();
+    let second = wait_settled(&accounts, Duration::from_secs(5));
+    let CloudStatus::SignedIn(profile, _) = second else {
+        panic!("retry should sign in, got {second:?}");
+    };
+    assert_eq!(profile, fixture_profile());
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    assert_eq!(vault.list(None, None, None).unwrap().len(), 1);
+    assert_eq!(mock.token_requests().len(), 1);
+}
+
+#[test]
+fn unreachable_identity_provider_reports_an_actionable_offline_error() {
+    let (_dir, vault) = test_vault();
+    let mock = MockIdp::start(CLIENT_ID);
+    let closed_port = free_loopback_port();
+    let mut config = mock.config(free_loopback_port());
+    config.issuer = format!("http://127.0.0.1:{closed_port}");
+    let opens = Arc::new(AtomicUsize::new(0));
+    let accounts = CloudAccounts::with_opener(vault.clone(), config, never_browser(opens.clone()));
+    accounts.begin_sign_in();
+    let status = wait_settled(&accounts, Duration::from_secs(5));
+    let CloudStatus::Error(message) = status else {
+        panic!("expected an offline error, got {status:?}");
+    };
+    assert!(
+        message.contains("Cannot reach the sign-in service"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("Check your connection and try again"),
+        "message: {message}"
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
     assert!(vault.list(None, None, None).unwrap().is_empty());
 }
 

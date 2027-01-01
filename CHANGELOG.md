@@ -73,6 +73,16 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Premium Native Code account surfaces and OIDC polish.** Onboarding's
+  Account step, Settings → Account and the sidebar/rail account row now share
+  premium cards and controls (brand emblem, subtle signing spinner, clear
+  signed-out / signing-in / error / signed-in hierarchy, Manage account and
+  Sign out, focus rings and accessible labels) while keeping **Continue in
+  local** always available and doing no network when signed out. The
+  authorization URL now sends `ui_locales=en` by default (override
+  `NATIVE_CODE_AUTH_UI_LOCALES`), and the loopback callback page is a styled
+  "You can close this tab" card with a matching error state. See
+  `docs/ACCOUNTS.md`.
 - **Roadmap and docs rewritten against the real state.** `docs/ROADMAP.md`
   records F0–F6 status and the path to v1.0 with Hitos 0–3; `LIMITATIONS.md`,
   `ARCHITECTURE.md`, `MCP.md`, `BOTS.md`, `PROACTIVITY.md`, `INBOX.md`,
