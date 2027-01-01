@@ -9,6 +9,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **Optional Native Code account (local-first).** First-run onboarding now
+  starts with an Account step offering **Sign in** (OIDC Authorization Code +
+  PKCE S256 against the self-hosted Zitadel at `auth.nativecode.zeryn.pro`,
+  with Google/GitHub on its hosted login) or **Continue in local**; existing
+  users who completed `onboarding-v1` are not interrupted. Settings → Account
+  shows sign-in progress/errors, the signed-in profile, **Manage account** and
+  **Sign out**; the sidebar/rail footer shows the same shared state and opens
+  Settings → Account. Tokens, expiry and profile live only in the encrypted
+  Vault entry `Native Code account`; startup does no network when signed out
+  and only refreshes in the background when a signed-in token is near expiry.
+  Configuration comes from `NATIVE_CODE_AUTH_ISSUER`,
+  `NATIVE_CODE_AUTH_CLIENT_ID` (compile-time placeholder empty until the
+  hosted client is provisioned), `NATIVE_CODE_RELAY_URL` and the test-only
+  `NATIVE_CODE_AUTH_REDIRECT_PORT`. Nothing about chats or usage is sent;
+  relay calls beyond optional `/v1/me` validation belong to the relay thread.
+  See `docs/ACCOUNTS.md` and `docs/PRIVACY.md`.
 - **Self-hosted cloud API and E2E relay (`nativecode-relay`).** New shared
   `native-code-cloud-protocol` crate (X25519 + HKDF + AES-256-GCM tunnel with a
   pinned host key, `welcome` proof, encrypted request/response frames and

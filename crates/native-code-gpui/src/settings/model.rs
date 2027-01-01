@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Section {
     #[default]
     General,
+    Account,
     Connections,
     Appearance,
     Usage,
@@ -41,7 +42,12 @@ pub(crate) enum Section {
 pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
     (
         "",
-        &[Section::General, Section::Appearance, Section::Keybindings],
+        &[
+            Section::General,
+            Section::Account,
+            Section::Appearance,
+            Section::Keybindings,
+        ],
     ),
     (
         "Agents",
@@ -98,8 +104,9 @@ pub(crate) fn group_of(section: Section) -> usize {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 28] = [
+    pub(crate) const ALL: [Section; 29] = [
         Section::General,
+        Section::Account,
         Section::Appearance,
         Section::Keybindings,
         Section::Providers,
@@ -131,6 +138,7 @@ impl Section {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Section::General => "general",
+            Section::Account => "account",
             Section::Connections => "connections",
             Section::Appearance => "appearance",
             Section::Usage => "usage",
@@ -163,6 +171,7 @@ impl Section {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Section::General => "General",
+            Section::Account => "Account",
             Section::Connections => "Connections",
             Section::Appearance => "Appearance",
             Section::Usage => "Usage",
@@ -196,6 +205,7 @@ impl Section {
     /// does not say what they hold.
     pub(crate) fn caption(self) -> Option<&'static str> {
         match self {
+            Section::Account => Some("Optional sign-in for the Native Code relay."),
             Section::Instructions => Some("Added to every agent, on every turn."),
             Section::Skills => Some("Reusable instructions agents can load."),
             Section::Mcp => Some("Tool servers your agents can use."),
@@ -218,6 +228,7 @@ impl Section {
     fn description(self) -> &'static str {
         match self {
             Section::General => "App, workspace and updates.",
+            Section::Account => "Native Code account, sign-in and local-first privacy.",
             Section::Connections => "Remote machines and phones.",
             Section::Appearance => "Theme, tint, layout and backgrounds.",
             Section::Usage => "Spending budgets, warnings and automatic pause.",
@@ -256,6 +267,9 @@ impl Section {
     fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications notes todos to-dos tasks rail",
+            Section::Account => {
+                "account sign in login signin sign out signout logout log out cloud zitadel relay google github profile email identity local-first optional"
+            }
             Section::Connections => "ssh remote host machine server environment always on",
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -331,6 +345,7 @@ impl Section {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
+            Section::Account => "account-user",
             Section::Connections => "internet",
             Section::Appearance => "palette",
             Section::Usage => "chart-square",
@@ -364,6 +379,12 @@ impl Section {
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "account-signin",
+        Section::Account,
+        "Native Code account and sign-in",
+        "account sign in login signin sign out signout logout log out cloud zitadel google github relay profile email identity local privacy",
+    ),
     (
         "usage-budgets",
         Section::Usage,
@@ -1061,6 +1082,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn account_section_is_searchable_by_signin_and_local_first_terms() {
+        for query in [
+            "account", "sign in", "login", "sign out", "relay", "zitadel",
+        ] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Account),
+                "{query} should reach the Account page"
+            );
+        }
+        assert_eq!(Section::Account.id(), "account");
+        assert_eq!(Section::Account.label(), "Account");
+        assert!(Section::ALL.contains(&Section::Account));
+        assert!(
+            Section::Account
+                .caption()
+                .is_some_and(|caption| caption.contains("Optional"))
+        );
     }
 
     #[test]

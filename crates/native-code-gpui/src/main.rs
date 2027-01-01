@@ -21,6 +21,7 @@ mod browser_pip;
 mod budget_ui;
 mod changes;
 mod cli;
+mod cloud_ui;
 mod composer_completion;
 mod composer_motion;
 mod composer_runner;

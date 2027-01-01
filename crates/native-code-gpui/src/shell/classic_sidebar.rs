@@ -383,6 +383,9 @@ impl Shell {
             )
             .children(live_agents)
             .when(!self.workspace.project_rail_open, |d| {
+                d.child(self.account_footer_row(cx))
+            })
+            .when(!self.workspace.project_rail_open, |d| {
                 d.child(
                     div()
                         .id("classic-send-feedback")

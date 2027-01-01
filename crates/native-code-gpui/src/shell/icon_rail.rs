@@ -586,6 +586,14 @@ impl Shell {
             .child(div().flex_1())
             .child(
                 div()
+                    .w_full()
+                    .py(px(3.))
+                    .flex()
+                    .justify_center()
+                    .child(self.account_compact_button("icon-rail-account", cx)),
+            )
+            .child(
+                div()
                     .id("icon-rail-feedback")
                     .debug_selector(|| "icon-rail-feedback".into())
                     .role(Role::Button)

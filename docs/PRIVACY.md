@@ -13,6 +13,35 @@ automáticos. Lo único que puede salir de la app son el **feedback** y los
 | Feedback | Solo al pulsar **Send** | Mensaje, contacto opcional, versión, SO/arquitectura, install id, marca de tiempo | Manual |
 | Informe de crash | Solo con *Voluntary reports* activado **y** al pulsar **Send report** | Nota opcional, campos de crash editables (mensaje, ubicación, backtrace, cola de log), versión, SO/arquitectura, install id, marca de tiempo | Desactivado |
 | Analítica web (`*.zeryn.pro`) | Al visitar la web | Umami autoalojado, sin cookies, solo agregados | Web |
+| Cuenta opcional (OIDC) | Solo al pulsar **Sign in** | Intercambio OIDC con el IdP configurado (código, PKCE, client id); identidad del IdP | Desactivado: local por defecto |
+
+## Cuenta opcional de Native Code (OIDC)
+
+- **Local por defecto.** Native Code no requiere ninguna cuenta. El primer
+  arranque ofrece **Sign in** o **Continue in local**; las funciones locales
+  nunca dependen de una cuenta.
+- **Solo al pulsar Sign in** se abre tu navegador con la página del proveedor
+  de identidad autoalojado (Zitadel; ofrece Google y GitHub). La app recibe el
+  código por `127.0.0.1:17843` con PKCE S256 y `state`/`nonce`, y lo canjea en
+  el endpoint de tokens del IdP. Si el perfil del ID token está incompleto,
+  consulta el endpoint `userinfo` con el nuevo token de acceso. La identidad
+  (sub, email, nombre, foto) viene del IdP.
+- **Qué se guarda y dónde.** Los tokens de acceso y refresco, su caducidad y
+  el perfil se guardan **solo** en la entrada cifrada `Native Code account`
+  del Vault (DPAPI, keyring del sistema o passphrase maestra del Vault). Nunca
+  hay un archivo en texto plano, ni tokens en logs, transcripciones o informes
+  de crash.
+- **Qué no se envía.** Chats, archivos, proyectos, proveedores, uso/coste,
+  ajustes, secretos del Vault ni logs. Iniciar sesión no sube nada de eso y no
+  hay telemetría automática. La validación opcional contra el relay
+  (`/v1/me`) solo ocurre si se invoca explícitamente, nunca en el arranque.
+- **Refresco y cierre.** Sin sesión, el arranque no hace red. Con sesión solo
+  se refresca el token en segundo plano cuando está cerca de caducar; si el
+  IdP responde `invalid_grant` se borra la entrada del Vault y se pide iniciar
+  sesión de nuevo. **Sign out** elimina la entrada del Vault en local y no
+  afecta a ninguna función local.
+- Detalle técnico, variables de entorno y autohospedaje:
+  [`ACCOUNTS.md`](ACCOUNTS.md).
 
 ## Analítica de la web
 
