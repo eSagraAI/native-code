@@ -54,6 +54,63 @@ Windows 10.0.26300 x64. No se tocó `web/`, la app abierta del usuario ni `main`
 - La sonda `Test` no ejecuta tools; `tools/list` se corta a 4 páginas.
 - En Pi/Omp/OpenCode y ACP reanudado los servidores directos no se inyectan (comportamiento previo); el agente usa el bridge/CLI.
 
+## Perfil de cuenta premium y privado (2027-01-01)
+
+Rama `nc/native-1551787546946979-1798832574780` sobre `dev` (`6e84c22`),
+Windows 10.0.26300 x64. Sin tocar `web/`, sin release.
+
+### Qué cambió
+
+- **Core (`crates/native-code-core/src/cloud/profile.rs`, `types.rs`, `mod.rs`)**:
+  `mask_email` (`a•••@g•••.com`; conserva primera letra del local y del host +
+  TLD; inválidos → `•••`), `normalize_display_name` (trim, 1–60 caracteres,
+  vacío = sin override), `validate_avatar` (extensión PNG/JPG/JPEG/WebP, ≤ 10 MB,
+  formato real y dimensiones ≤ 8192), `LocalProfile` (resolución compartida de
+  nombre/iniciales/avatar: override local → foto del IdP → iniciales) y
+  `LocalProfileStore` (`<data dir>/profile.json` atómico + `avatars/` con
+  nombre único por cambio; borra solo copias propias; `show_email` oculto por
+  defecto). `CloudProfile` del IdP no se muta.
+- **GPUI (`cloud_ui.rs`)**: `CloudState` guarda el perfil local y `show_email`;
+  `VisibleProfile` resuelve identidad + email enmascarado/revelado; avatar
+  local vía `ImageSource` de archivo con fallback a iniciales; `account_row`
+  muestra nombre/email resueltos y botón ojo (revelar/ocultar) sin abrir
+  Settings; `sidebar_account_label` nunca lleva el email completo si está
+  oculto. `onboarding.rs` usa el perfil resuelto.
+- **Settings → Account (`settings/pages/account.rs`, `settings/mod.rs`)**:
+  hero card con avatar grande anillado, nombre resuelto, email + switch
+  **Show email** (`aria_label`, persistido), badge de sesión, **Edit profile**
+  (nombre + **Change photo** con diálogo nativo `prompt_for_paths` validado en
+  background + **Remove photo** + preview, Guardar/Cancelar, feedback inline),
+  Manage account, Sign out, relay/estado y privacidad. Mantiene
+  `settings-row-account-profile` / `settings-row-account-waiting`.
+- **Shell (`shell.rs`, `shell/account.rs`)**: el `CloudState` se inicializa con
+  el data dir; fila sidebar/rail y onboarding reflejan los overrides al
+  instante. `set_profile_root` solo en tests.
+- **Docs**: `docs/ACCOUNTS.md` (privacidad por defecto, overrides locales,
+  code map, límites incluido que Zitadel no se actualiza por API sin scopes
+  nuevos), `CHANGELOG.md` `[Unreleased]`.
+
+### Comandos y resultados reales (después del último cambio)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diffs) |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- cloud::profile::tests -- --test-threads=1` | **7 passed, 0 failed** (máscara en varios formatos + inválidos, nombre, resolución de overrides, round-trip del store, avatar inválido/fuera de `avatars/`, `profile.json` corrupto) |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev -- shell::account::tests shell::onboarding::tests -- --test-threads=1` | **18 passed, 0 failed** (incluye email enmascarado por defecto + toggle desde Settings y desde el ojo del sidebar sin abrir Settings, editar nombre/avatar con PNG temporal y propagación al sidebar, quitar foto, Cancelar y nombre inválido inline) |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** (ver fila siguiente) |
+| `npm run check:fast` | **OK** — 32 tests: 29 pass, 3 skipped (macOS), 0 fail |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones**, 565 enlaces en 67 archivos |
+
+### No ejecutado o límites
+
+- No se abrió la app ni se capturó pantalla (se cubre con tests GPUI
+  deterministas por `debug_bounds`/estado; la instancia abierta del usuario no
+  se tocó).
+- Solo Windows x64 compilado/probado; sin APIs de SO nuevas fuera de `cfg(...)`.
+- La actualización de nombre/avatar en Zitadel no se implementó (requiere
+  scopes/management API no solicitados por el cliente público); los overrides
+  son locales y el `CloudProfile` del IdP queda intacto.
+- El avatar se guarda tal cual (sin recorte/reescalado; EXIF conservado).
 
 ## Cuentas propias y relay E2E (2027-01-01)
 
