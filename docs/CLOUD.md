@@ -20,12 +20,12 @@ servicio (variables, Docker, compose con Traefik y copias de seguridad) está en
 onboarding dentro de la app son otro hilo; este documento describe el contrato
 del servidor y del protocolo.
 
-**Estado.** El crate de protocolo y el servicio de relay están implementados,
-probados sin red y verificados contra Postgres real; el despliegue lo hace
-DevOps. El host remoto y el escritorio todavía no hablan por el relay: eso es la
-fase 3 (`native-code-host` + transporte del escritorio). El acceso remoto por
-SSH descrito en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) sigue siendo el único
-camino activo.
+**Estado.** El crate de protocolo, el servicio de relay (desplegado por DevOps)
+y la **fase 3** están implementados: `native-code-host` se conecta a
+`/v1/relay/machine` y el escritorio a `/v1/relay/client?machine=<uuid>` con el
+túnel E2E, y el acceso por SSH/Tailscale sigue como fallback. Ver
+[Fase 3: transporte por el relay](#fase-3-transporte-por-el-relay) y
+[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 
 ## Identidad con Zitadel
 
@@ -269,14 +269,135 @@ y el usuario de Postgres, fijar `DATABASE_URL`, `OIDC_CLIENT_ID` y (si aplica)
 comprobar `/v1/health` y la tabla `machines`. Los pasos y el compose de ejemplo
 están en [`services/relay/README.md`](../services/relay/README.md).
 
-## Pendiente (fase 3 y otros hilos)
+## Fase 3: transporte por el relay
 
-- Identity/onboarding en la app: login OIDC PKCE, almacenamiento de tokens en
-  el Vault y registro de la máquina en `POST /v1/machines` (otro hilo).
-- Transporte del host (`native-code-host`) y del escritorio (`remote.rs`) sobre
-  el relay: conectar a `/v1/relay/machine` y `/v1/relay/client`, negociar el
-  `HostSession`/`ClientSession` y reenviar las llamadas HTTP JSON RPC del host a
-  través del túnel E2E. No se ha tocado `remote.rs`, `native-code-host` ni
-  `native-code-core/src/cloud/*` en este cambio.
-- Verificación en vivo del despliegue (health, registro, conexión real
-  escritorio↔host) cuando DevOps publique el servicio.
+El escritorio y el host hablan por el relay cuando la máquina está emparejada
+por esa vía; SSH, Tailscale y «Connect by URL» siguen disponibles como antes.
+
+### Flujo
+
+```text
+Escritorio (Settings → Connections)          Relay (relay.nativecode.zeryn.pro)          Host remoto
+──────────────────────────────────          ──────────────────────────────────          ──────────────────────────────
+1. native-code-host relay key (en el host) ──────────────────────────────────────────► relay-key.json (X25519, 0600)
+2. Add machine → Connect through the relay
+   POST /v1/machines {name,platform,arch,
+     host_version,public_key}  ──────────────► 201 {id,machine_token,public_key}
+   (machine_token se muestra UNA vez)
+3. Copia el comando y ejecútalo en el host:
+   native-code-host relay enroll --id ID --token TOKEN
+                                              relay.json (0600): id, token, clave secreta
+4. Host: serve (o serve --relay) ────────────► GET /v1/relay/machine  (Bearer machine_token)
+   HostSession::accept(hello) → welcome ◄────  WS emparejado (frames opacos)
+5. Escritorio: request() por la máquina
+   ClientSession::start(pinned_key, id)
+   hello ────────────────────────────────────►  reenvía al host
+   welcome (proof con la clave fijada) ◄──────  HostSession::accept
+   req E2E (AES-256-GCM) ────────────────────►  reenvía al host ──► handle_rpc (/rpc)
+   res E2E ◄──────────────────────────────────  HostSession::seal_response
+6. GET /v1/machines muestra online/last_seen; DELETE /v1/machines/{id}
+   revoca el token y cierra ambos sockets con 4003.
+```
+
+### Host (`native-code-host`)
+
+- `relay key [--rotate] [--json]`: genera (una vez) el par X25519 estático y
+  lo guarda en `~/.native-code-host/relay-key.json` con permisos privados
+  (`0600` en Unix; ACL del perfil en Windows). Imprime solo la pública
+  (`publicKey`, base64url sin relleno).
+- `relay enroll --id <uuid> --token <token> [--url <relay>] [--json]`: valida
+  UUID y token (43 caracteres base64url), guarda `relay.json` (id, token y
+  clave secreta, `0600`). El token y la clave nunca se imprimen ni se loguean.
+- `relay status [--json]` / `relay unlink [--json]`: estado sin secretos y
+  borrado del emparejamiento local. El relay conserva la máquina hasta que se
+  elimina desde el escritorio.
+- `serve [--port PORT] [--relay|--no-relay]`: sirve en `127.0.0.1` como
+  siempre (SSH/Tailscale) y, si hay `relay.json` o se pasa `--relay`, también
+  abre el WebSocket del host. `--no-relay` fuerza solo local.
+- El loop del relay: `Authorization: Bearer <machine_token>`, ping WebSocket
+  cada 25 s, reconexión con backoff exponencial (1 s → 30 s), `HostSession`
+  nuevo con cada `hello`, `req` → `handle_rpc` (mismo `Rpc::call` y mismas
+  validaciones que `POST /rpc`) en un hilo de trabajo → `seal_response`.
+  `bye` y cierres: `4002`/`4003` son terminales (otro host o máquina borrada),
+  `4004` no aplica al host, `1001`/`1013` reconectan.
+- Dispositivo del relay: el host crea una identidad `devices` propia
+  (`relayDevice` en `metadata`); si se revoca (`devices revoke ID` o
+  `devices.revokeSelf` desde el escritorio), el loop se detiene con un error
+  claro y hay que volver a emparejar. No se recrea sola.
+- Alcance del túnel: solo `POST /rpc` (los adjuntos y trozos grandes viajan
+  como métodos RPC del mismo cuerpo; `/pair` no se expone por el relay). Los
+  cuerpos descifrados y los tokens no se loguean.
+
+### Escritorio
+
+- `native-code-core/src/cloud/relay.rs`: cliente HTTP del registro
+  (`POST/GET/DELETE /v1/machines`) con el JWT de usuario del Vault (refresco si
+  está cerca de caducar) y mapeo de errores (`401/403`, `404`, `503
+  machine_offline`, `429`).
+- `native-code-core/src/remote/relay.rs`: transporte `RelayLink` por máquina
+  (hilo trabajador con Tokio + `tokio-tungstenite` y TLS nativo del sistema).
+  Un solo WebSocket multiplexa peticiones por id; `ClientSession::start` con
+  la clave pública fijada; `welcome` obligatorio antes de enviar; ping de
+  protocolo cada 25 s; timeouts por método; reconexión perezosa con backoff.
+  Clasificación de errores: `machine_offline`/red → «Machine is unreachable.»
+  (reintentable, compatible con `remote::unreachable`); `401` → «Sign in
+  again»; `403/404` → terminal; cierre `4004` → offline; `4001` → otra ventana
+  conectada; `4003` → máquina eliminada; `1009` → terminal; `1013`/`1001` →
+  reintentable; clave fijada incorrecta → «pinned key does not match»
+  (terminal).
+- `Connections` (`remote.rs`) guarda `relay: {machineId, publicKey}` en
+  `remote-machines.json` junto a la máquina y elige relay cuando está presente
+  (SSH/URL si no). `relay_save`, `relay_register`, `relay_machines`,
+  `relay_sync_presence`, `relay_delete` y `relay_reset` son la API que usa la
+  UI. Tras el primer `environment.describe` se persiste el `environmentId` real
+  del host para que `remote://` y las comprobaciones de identidad sigan igual.
+- UI (Settings → Connections): «Add machine → Connect through the relay»
+  registra la clave pública con el nombre indicado, guarda la máquina local,
+  muestra **una vez** el comando `native-code-host relay enroll --id … --token
+  …` con botón Copiar y el id/clave fijada. La sección «Relay machines» lista
+  `GET /v1/machines` con online/offline/last seen y permite eliminar con
+  confirmación (`DELETE`, revoca el token y quita la copia local). Requiere
+  sesión iniciada en Settings → Account.
+- Límites heredados del protocolo: 20 MiB por frame WS, 16 MiB de cuerpo
+  descifrado (≈11 MiB efectivos tras base64), 1024 peticiones en vuelo, cola de
+  4 frames en el relay. Los ficheros grandes deben seguir yendo por trozos RPC
+  (`sessions.syncChunk`, `attachments.read/upload`), no en un frame único.
+
+### Pruebas de la fase 3 (sin red externa)
+
+- `crates/native-code-host/tests/relay.rs`: relay WS falso en loopback y motor
+  del host real: handshake + `environment.describe`/`projects.list`/`audit.list`
+  E2E, clave fijada incorrecta rechazada, offline (`503`) → «unreachable» y
+  recuperación tras conectar el host, reinicio del host con reconexión del
+  escritorio, peticiones concurrentes compartiendo un túnel y superficie CLI de
+  `relay status/unlink`.
+- `crates/native-code-host/src/relay.rs` (`#[cfg(test)]`): enroll/status/unlink,
+  permisos `0600` en Unix, rechazo de UUID/token inválidos, rotación de clave,
+  URL WS, mismas validaciones que HTTP (`version`, `environmentId`, método y
+  ruta) y dispositivo del relay revocado.
+- `crates/native-code-core/src/remote/relay.rs`: mapeo de URL, códigos de
+  cierre, errores HTTP, clave fijada, backoff y respuestas del host.
+- `crates/native-code-core/src/cloud/relay.rs`: registro/lista/borrado contra
+  un servidor HTTP local y cabecera `Authorization` (sin exponer el token en
+  `Debug`).
+- GPUI (`settings/pages/connections.rs`): registro con sesión → comando de
+  enroll visible y copiable → lista de máquinas del relay → borrado; y registro
+  bloqueado sin sesión con aviso visible.
+
+### Pendiente / límites conocidos
+
+- No hay verificación en vivo contra `relay.nativecode.zeryn.pro` en este hilo
+  (sí contra un relay WS falso en loopback con el protocolo real). El
+  despliegue lo hace DevOps.
+- El host sigue siendo la única vía para `/pair`; el emparejamiento por relay
+  usa el token de máquina emitido por `POST /v1/machines`.
+- La revocación del dispositivo del relay en el host exige volver a emparejar
+  la máquina; no se rota el token automáticamente.
+- La lista de «Relay machines» se refresca al abrir la página y tras
+  registrar/eliminar; no hay sondeo periódico propio (el estado online de cada
+  máquina emparejada lo refresca `Machines::refresh` con
+  `relay_sync_presence`).
+- Paridad con SSH: el transporte RPC es el mismo (`/rpc` y adjuntos/trozos);
+  lo que no existe aún por relay es el flujo de instalación/actualización
+  remota del host (instalar paquete, service install, túnel SSH de setup) y el
+  diálogo de confianza de huella SSH.

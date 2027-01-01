@@ -2,6 +2,7 @@
 //! saved bearer credential. Workspace requests never fall back to local calls.
 pub mod attachments;
 pub mod protocol;
+pub mod relay;
 mod ssh;
 pub mod ssh_askpass;
 
@@ -21,6 +22,11 @@ pub struct Connections {
     store: Mutex<()>,
     tunnels: Tunnels,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
+    /// Account auth + machine registry for the relay. `None` in tests and when
+    /// the account service is unavailable (relay pairing then stays inert).
+    relay_auth: Mutex<Option<Arc<dyn relay::RelayAuth>>>,
+    relay_links: Mutex<HashMap<String, Arc<relay::RelayLink>>>,
+    relay_timing: Mutex<relay::RelayTiming>,
 }
 
 impl Connections {
@@ -31,6 +37,9 @@ impl Connections {
             store: Mutex::new(()),
             tunnels: Tunnels::default(),
             jobs: Mutex::new(HashMap::new()),
+            relay_auth: Mutex::new(None),
+            relay_links: Mutex::new(HashMap::new()),
+            relay_timing: Mutex::new(relay::RelayTiming::default()),
         }
     }
 
@@ -45,6 +54,17 @@ impl Connections {
             .ok_or_else(|| "Machine is no longer connected".into())
     }
 
+    /// Installs the account service the relay transport authenticates with.
+    /// Without it, relay-paired machines fail with a clear "not signed in" error.
+    pub fn set_relay_auth(&self, auth: Arc<dyn relay::RelayAuth>) {
+        *self.relay_auth.lock().unwrap_or_else(|e| e.into_inner()) = Some(auth);
+    }
+
+    /// Test-only timing overrides (short connect/backoff/ping).
+    pub fn set_relay_timing(&self, timing: relay::RelayTiming) {
+        *self.relay_timing.lock().unwrap_or_else(|e| e.into_inner()) = timing;
+    }
+
     pub fn shutdown(&self) {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
@@ -52,6 +72,11 @@ impl Connections {
             }
         }
         self.tunnels.clear();
+        if let Ok(mut links) = self.relay_links.lock() {
+            for (_, link) in links.drain() {
+                link.shutdown();
+            }
+        }
     }
     fn job(&self, id: &str) -> Result<Arc<Job>, String> {
         self.jobs
@@ -148,6 +173,14 @@ struct StoredMachine {
     ssh: Option<SshTarget>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     paused: bool,
+    /// Relay pairing: machine UUID and pinned X25519 host public key. When set
+    /// the machine is reached through the relay instead of SSH/URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<relay::RelayBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_online: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -161,6 +194,14 @@ pub struct Machine {
     /// The person disconnected it here; it stays paired and keeps working.
     #[serde(default)]
     pub paused: bool,
+    /// Set when this machine is paired through the relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<relay::RelayBinding>,
+    /// Last known relay presence from `GET /v1/machines`, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_online: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
 }
 
 impl StoredMachine {
@@ -172,6 +213,9 @@ impl StoredMachine {
             environment_id: self.environment_id.clone(),
             ssh: self.ssh.clone(),
             paused: self.paused,
+            relay: self.relay.clone(),
+            relay_online: self.relay_online,
+            last_seen_at: self.last_seen_at.clone(),
         }
     }
 }
@@ -439,6 +483,9 @@ impl Connections {
             token,
             ssh: existing.and_then(|m| m.ssh.clone()),
             paused: false,
+            relay: existing.and_then(|m| m.relay.clone()),
+            relay_online: existing.and_then(|m| m.relay_online),
+            last_seen_at: existing.and_then(|m| m.last_seen_at.clone()),
         };
         machines.retain(|m| m.id != id);
         machines.push(machine.clone());
@@ -462,6 +509,7 @@ impl Connections {
         write(&path, &machines)?;
         if paused {
             self.tunnels.remove(machine_id);
+            self.drop_relay_link(machine_id);
         }
         Ok(())
     }
@@ -476,6 +524,7 @@ impl Connections {
         machines.retain(|m| m.id != machine_id);
         write(&path, &machines)?;
         self.tunnels.remove(machine_id);
+        self.drop_relay_link(machine_id);
         Ok(())
     }
 
@@ -510,6 +559,20 @@ impl Connections {
             return Err(format!(
                 "{UNREACHABLE} You disconnected it. Connect it again in Settings → Connections."
             ));
+        }
+        if let Some(binding) = &machine.relay {
+            let pending = machine.environment_id.is_empty();
+            let result = self.relay_request(&machine, binding, method, &mut params)?;
+            if !pending
+                && method == "environment.describe"
+                && result.get("environmentId").and_then(Value::as_str)
+                    != Some(machine.environment_id.as_str())
+            {
+                return Err(
+                    "Host identity changed. Add this machine again before continuing.".into(),
+                );
+            }
+            return Ok(result);
         }
         let tunnel_lease = if let Some(target) = &machine.ssh {
             Some(
@@ -548,6 +611,336 @@ impl Connections {
             return Err("Host identity changed. Add this machine again before continuing.".into());
         }
         Ok(result)
+    }
+}
+
+impl Connections {
+    fn relay_link(
+        &self,
+        machine: &StoredMachine,
+        binding: &relay::RelayBinding,
+    ) -> Result<Arc<relay::RelayLink>, String> {
+        // The map lock stays held across creation so two threads racing on the
+        // same machine cannot both spawn a worker for it.
+        let mut links = self.relay_links.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(link) = links.get(&machine.id) {
+            return Ok(link.clone());
+        }
+        let auth = self
+            .relay_auth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                "Machine is unreachable. Sign in to Settings → Account to use the relay."
+                    .to_string()
+            })?;
+        let timing = self
+            .relay_timing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let link = relay::RelayLink::start(
+            auth.api_base(),
+            binding.machine_id.clone(),
+            binding.public_key.clone(),
+            auth,
+            timing,
+        );
+        links.insert(machine.id.clone(), link.clone());
+        Ok(link)
+    }
+
+    fn drop_relay_link(&self, machine_id: &str) {
+        if let Some(link) = self
+            .relay_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(machine_id)
+        {
+            link.shutdown();
+        }
+    }
+
+    fn relay_request(
+        &self,
+        machine: &StoredMachine,
+        binding: &relay::RelayBinding,
+        method: &str,
+        params: &mut Value,
+    ) -> Result<Value, String> {
+        let pending = machine.environment_id.is_empty();
+        if pending && method != "environment.describe" {
+            return Err(
+                "Machine is unreachable. Finish pairing it: run the relay enroll command on the machine and start the host with --relay."
+                    .into(),
+            );
+        }
+        let payload = json!({
+            "version": 1,
+            "environmentId": if pending { Value::Null } else { json!(machine.environment_id) },
+            "method": method,
+            "params": params,
+        });
+        let body = serde_json::to_vec(&payload).map_err(|_| "Invalid host request")?;
+        let link = self.relay_link(machine, binding)?;
+        let result = link.request(body, request_timeout(method));
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.starts_with(UNREACHABLE) || error == NO_ANSWER)
+        {
+            // Drop the link so a stale socket or a terminal close is reset on
+            // the next attempt; the next call reconnects with a fresh hello.
+            self.drop_relay_link(&machine.id);
+        }
+        let result = result?;
+        if pending && method == "environment.describe" {
+            if let Some(environment_id) = result
+                .get("environmentId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+            {
+                self.resolve_relay_environment(&machine.id, &environment_id)?;
+            }
+        }
+        Ok(result)
+    }
+
+    /// Records the host's environment id after the first successful relay
+    /// `environment.describe`, so paths and identity checks use the real id.
+    fn resolve_relay_environment(
+        &self,
+        local_id: &str,
+        environment_id: &str,
+    ) -> Result<(), String> {
+        let _guard = self
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        let path = self.store_path();
+        let mut machines = read(&path)?;
+        let Some(index) = machines.iter().position(|m| m.id == local_id) else {
+            return Ok(());
+        };
+        if machines[index].environment_id == environment_id {
+            return Ok(());
+        }
+        if machines
+            .iter()
+            .any(|other| other.id != local_id && other.environment_id == environment_id)
+        {
+            return Err(
+                "Another connection already uses this host identity. Remove the duplicate first."
+                    .into(),
+            );
+        }
+        machines[index].environment_id = environment_id.to_owned();
+        write(&path, &machines)
+    }
+
+    fn relay_auth(&self) -> Result<Arc<dyn relay::RelayAuth>, String> {
+        self.relay_auth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| "Sign in to Settings → Account to use the relay.".to_string())
+    }
+
+    /// Registers a new machine on the relay for a host public key. Returns the
+    /// one-time machine token, which the caller shows to the user once.
+    pub fn relay_register(
+        &self,
+        name: &str,
+        platform: &str,
+        arch: &str,
+        host_version: &str,
+        public_key: &str,
+    ) -> Result<crate::cloud::EnrolledRelayMachine, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 120 {
+            return Err("Enter a name of up to 120 characters.".into());
+        }
+        let public_key =
+            native_code_cloud_protocol::HostPublicKey::from_base64url(public_key.trim())
+                .map_err(|_| "Enter the public key that native-code-host relay key printed.")?
+                .to_base64url();
+        let auth = self.relay_auth()?;
+        auth.register_machine(&crate::cloud::RegisterRelayMachine {
+            name,
+            platform,
+            arch,
+            host_version,
+            public_key: &public_key,
+        })
+    }
+
+    /// Saves a relay-paired machine locally after registration and enrollment.
+    /// The environment id is resolved from the host on first contact.
+    pub fn relay_save(
+        &self,
+        machine_id: &str,
+        name: &str,
+        public_key: &str,
+        environment_id: Option<&str>,
+    ) -> Result<Machine, String> {
+        let binding = relay::RelayBinding {
+            machine_id: machine_id.trim().to_owned(),
+            public_key: public_key.trim().to_owned(),
+        };
+        native_code_cloud_protocol::HostPublicKey::from_base64url(&binding.public_key)
+            .map_err(|_| "The host public key is invalid.".to_string())?;
+        let _guard = self
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        let path = self.store_path();
+        let mut machines = read(&path)?;
+        let existing = machines
+            .iter()
+            .find(|m| {
+                m.relay
+                    .as_ref()
+                    .is_some_and(|r| r.machine_id == binding.machine_id)
+            })
+            .or_else(|| {
+                environment_id
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| machines.iter().find(|m| m.environment_id == id))
+            })
+            .cloned();
+        let id = existing
+            .as_ref()
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let machine = StoredMachine {
+            id: id.clone(),
+            name: name.trim().chars().take(100).collect(),
+            endpoint: format!("relay://{}", binding.machine_id),
+            environment_id: environment_id
+                .map(str::to_owned)
+                .filter(|id| !id.is_empty())
+                .or_else(|| existing.as_ref().map(|m| m.environment_id.clone()))
+                .unwrap_or_default(),
+            token: String::new(),
+            ssh: existing.as_ref().and_then(|m| m.ssh.clone()),
+            paused: false,
+            relay: Some(binding),
+            relay_online: existing.as_ref().and_then(|m| m.relay_online),
+            last_seen_at: existing.as_ref().and_then(|m| m.last_seen_at.clone()),
+        };
+        machines.retain(|m| m.id != id);
+        machines.push(machine.clone());
+        write(&path, &machines)?;
+        Ok(machine.public())
+    }
+
+    /// Drops the cached relay connection for a local machine so the next
+    /// request opens a fresh tunnel and handshake.
+    pub fn relay_reset(&self, local_machine_id: &str) -> Result<(), String> {
+        self.drop_relay_link(local_machine_id);
+        Ok(())
+    }
+
+    /// Lists the account's machines as the relay reports them (online,
+    /// last_seen_at, host_version).
+    pub fn relay_machines(&self) -> Result<Vec<crate::cloud::RelayMachine>, String> {
+        self.relay_auth()?.list_machines()
+    }
+
+    /// Refreshes online/last_seen for locally paired relay machines and drops
+    /// machines the relay no longer lists. Returns whether anything changed.
+    pub fn relay_sync_presence(&self) -> Result<bool, String> {
+        let listed = self.relay_auth()?.list_machines()?;
+        let guard = self
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        let path = self.store_path();
+        let mut machines = read(&path)?;
+        let before = machines
+            .iter()
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    m.relay_online,
+                    m.last_seen_at.clone(),
+                    m.environment_id.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for machine in &mut machines {
+            let Some(binding) = &machine.relay else {
+                continue;
+            };
+            match listed.iter().find(|row| row.id == binding.machine_id) {
+                Some(row) => {
+                    machine.relay_online = Some(row.online);
+                    machine.last_seen_at = row.last_seen_at.clone();
+                    if let Some(public_key) =
+                        (!row.public_key.is_empty()).then_some(row.public_key.clone())
+                    {
+                        if let Some(relay) = machine.relay.as_mut() {
+                            relay.public_key = public_key;
+                        }
+                    }
+                }
+                None => {
+                    machine.relay_online = Some(false);
+                }
+            }
+        }
+        let after = machines
+            .iter()
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    m.relay_online,
+                    m.last_seen_at.clone(),
+                    m.environment_id.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let changed = before != after;
+        if changed {
+            write(&path, &machines)?;
+        }
+        drop(guard);
+        Ok(changed)
+    }
+
+    /// Deletes a machine from the relay (`DELETE /v1/machines/{id}`), which
+    /// revokes its token and closes host/desktop sockets with 4003. A local
+    /// machine paired to it is removed as well.
+    pub fn relay_delete(&self, relay_machine_id: &str) -> Result<(), String> {
+        let auth = self.relay_auth()?;
+        auth.delete_machine(relay_machine_id)?;
+        let local = {
+            let _guard = self
+                .store
+                .lock()
+                .map_err(|_| "Connection store is locked")?;
+            let path = self.store_path();
+            let mut machines = read(&path)?;
+            let found = machines
+                .iter()
+                .find(|m| {
+                    m.relay
+                        .as_ref()
+                        .is_some_and(|binding| binding.machine_id == relay_machine_id)
+                })
+                .map(|m| m.id.clone());
+            if let Some(id) = &found {
+                machines.retain(|m| &m.id != id);
+                write(&path, &machines)?;
+            }
+            found
+        };
+        if let Some(local) = local {
+            self.drop_relay_link(&local);
+        }
+        Ok(())
     }
 }
 
@@ -674,6 +1067,9 @@ impl Connections {
                             token,
                             ssh: Some(target.clone()),
                             paused: false,
+                            relay: None,
+                            relay_online: None,
+                            last_seen_at: None,
                         }
                     }
                 };
@@ -1099,6 +1495,9 @@ mod tests {
             token: "secret".into(),
             ssh: None,
             paused: false,
+            relay: None,
+            relay_online: None,
+            last_seen_at: None,
         };
         let value = serde_json::to_string(&stored.public()).unwrap();
         assert!(!value.contains("secret"));

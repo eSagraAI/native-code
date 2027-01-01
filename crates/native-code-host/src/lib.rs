@@ -12,6 +12,7 @@ pub mod log;
 pub mod machine;
 pub mod policy;
 pub mod proxy;
+pub mod relay;
 pub mod rpc;
 pub mod service;
 pub mod store;

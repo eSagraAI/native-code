@@ -25,7 +25,7 @@ pub struct Http {
     failures: Mutex<(u32, Option<Instant>)>,
 }
 
-type Reply = (u16, Value);
+pub type Reply = (u16, Value);
 
 fn refuse(status: u16, error: &str) -> Reply {
     (status, json!({"error":error}))
@@ -156,22 +156,29 @@ impl Http {
         let body = body(request)?;
         // The device may have been revoked while a large body was arriving.
         let device = self.device(token.as_deref())?;
-        if body["version"] != PROTOCOL {
-            return Err(refuse(400, "Incompatible protocol version"));
-        }
-        let method = body["method"].as_str().unwrap_or_default();
-        if method != "environment.describe"
-            && body["environmentId"] != self.rpc.engine.store().environment_id.as_str()
-        {
-            return Err(refuse(
-                400,
-                "Host identity changed; reconnect this machine explicitly",
-            ));
-        }
-        self.rpc
-            .call(&device, method, &body["params"])
-            .map(|result| (200, json!({"result":result})))
-            .map_err(|error| refuse(400, &error))
+        Ok(handle_rpc(&self.rpc, &device, &body))
+    }
+}
+
+/// Validates and dispatches one JSON RPC body for an authenticated device.
+/// Shared by the loopback HTTP server and the relay tunnel so both enforce the
+/// same protocol version and host identity checks.
+pub fn handle_rpc(rpc: &Rpc, device: &str, body: &Value) -> Reply {
+    if body["version"] != PROTOCOL {
+        return refuse(400, "Incompatible protocol version");
+    }
+    let method = body["method"].as_str().unwrap_or_default();
+    if method != "environment.describe"
+        && body["environmentId"] != rpc.engine.store().environment_id.as_str()
+    {
+        return refuse(
+            400,
+            "Host identity changed; reconnect this machine explicitly",
+        );
+    }
+    match rpc.call(device, method, &body["params"]) {
+        Ok(result) => (200, json!({"result":result})),
+        Err(error) => refuse(400, &error),
     }
 }
 

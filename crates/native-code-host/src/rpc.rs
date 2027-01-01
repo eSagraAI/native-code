@@ -34,18 +34,29 @@ type Listing = (Instant, PathBuf, Option<SystemTime>, Value);
 
 pub struct Rpc {
     pub engine: Arc<Engine>,
-    transfers: Transfers,
-    models: Mutex<HashMap<String, Listing>>,
-    providers: Mutex<Option<(Instant, Vec<Kind>)>>,
+    transfers: Arc<Transfers>,
+    models: Arc<Mutex<HashMap<String, Listing>>>,
+    providers: Arc<Mutex<Option<(Instant, Vec<Kind>)>>>,
+}
+
+impl Clone for Rpc {
+    fn clone(&self) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            transfers: self.transfers.clone(),
+            models: self.models.clone(),
+            providers: self.providers.clone(),
+        }
+    }
 }
 
 impl Rpc {
     pub fn new(engine: Arc<Engine>) -> Self {
         Self {
             engine,
-            transfers: Transfers::default(),
-            models: Mutex::default(),
-            providers: Mutex::default(),
+            transfers: Arc::new(Transfers::default()),
+            models: Arc::default(),
+            providers: Arc::default(),
         }
     }
 

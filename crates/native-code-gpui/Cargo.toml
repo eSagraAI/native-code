@@ -24,6 +24,7 @@ unicode-segmentation = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 base64 = "0.22"
+zeroize = "1.9"
 # Attachment chips build their thumbnail sprites directly.
 image = { version = "0.25", default-features = false, features = ["webp", "png"] }
 # Plush body textures are wrapped as RenderImages from decoded frames.

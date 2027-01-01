@@ -41,6 +41,10 @@ impl Home {
     pub fn log(&self) -> PathBuf {
         self.root.join("host.log")
     }
+    /// Relay enrollment: machine id, token and the host's static X25519 key.
+    pub fn relay(&self) -> PathBuf {
+        self.root.join("relay.json")
+    }
     /// The launcher the installer keeps pointing at the current version.
     pub fn launcher(&self) -> PathBuf {
         self.root.join("bin").join("native-code-host")

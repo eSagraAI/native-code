@@ -238,6 +238,9 @@ fn runs_on_shows_each_machine_and_says_why_one_cannot_be_used(cx: &mut TestAppCo
         endpoint: "http://127.0.0.1:1".into(),
         ssh: None,
         paused: false,
+        relay: None,
+        relay_online: None,
+        last_seen_at: None,
     };
     cx.update(|cx| {
         Machines::install_for_test(
