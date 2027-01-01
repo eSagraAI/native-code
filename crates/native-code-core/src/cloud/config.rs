@@ -20,6 +20,8 @@ pub const SCOPES: &str = "openid profile email offline_access";
 pub const DEFAULT_UI_LOCALES: &str = "en";
 /// How long the loopback listener waits for the browser callback.
 pub const DEFAULT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Short timeout for the best-effort refresh-token revocation on sign-out.
+pub const DEFAULT_REVOKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub const ENV_ISSUER: &str = "NATIVE_CODE_AUTH_ISSUER";
 pub const ENV_CLIENT_ID: &str = "NATIVE_CODE_AUTH_CLIENT_ID";
@@ -41,6 +43,8 @@ pub struct CloudConfig {
     /// Sent as `ui_locales` on the authorization URL; empty omits it.
     pub ui_locales: String,
     pub sign_in_timeout: Duration,
+    /// Best-effort issuer revocation timeout during sign-out.
+    pub revoke_timeout: Duration,
 }
 
 impl Default for CloudConfig {
@@ -86,6 +90,7 @@ impl CloudConfig {
             scopes: SCOPES.to_owned(),
             ui_locales,
             sign_in_timeout: DEFAULT_SIGN_IN_TIMEOUT,
+            revoke_timeout: DEFAULT_REVOKE_TIMEOUT,
         }
     }
 

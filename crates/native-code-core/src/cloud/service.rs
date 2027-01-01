@@ -311,8 +311,10 @@ impl CloudAccounts {
     }
 
     /// Removes the session from the Vault and returns to signed out. Local
-    /// features are unaffected. If the Vault cannot remove the entry (locked or
-    /// failing), the error is surfaced instead of claiming success.
+    /// features are unaffected. Before deleting the stored refresh token, a
+    /// best-effort revocation is sent to the issuer; network/5xx failures are
+    /// ignored so local sign-out always completes (the Vault must still be
+    /// able to remove the entry). Tokens are never logged.
     pub fn sign_out(&self) -> Result<(), String> {
         {
             let mut state = self.inner.lock();
@@ -320,6 +322,13 @@ impl CloudAccounts {
                 cancel.store(true, Ordering::SeqCst);
             }
             state.generation = state.generation.wrapping_add(1);
+        }
+        if let Ok(Some(stored)) = session::load_session(&self.inner.vault) {
+            if let Some(refresh_token) = stored.refresh_token.as_deref() {
+                // Best-effort: the error message never contains the token, and
+                // local sign-out still proceeds when revocation fails or times out.
+                let _ = oidc::revoke_refresh_token(&self.inner.config, refresh_token);
+            }
         }
         match session::delete_session(&self.inner.vault) {
             Ok(_) => {

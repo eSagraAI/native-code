@@ -5,6 +5,7 @@
 //! `native-code-cloud-protocol`. Control pings are generated here only to keep
 //! NAT/proxy state alive and to detect dead TCP peers.
 use crate::api::AppState;
+use crate::limits::SocketQuota;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use chrono::Utc;
@@ -25,6 +26,8 @@ pub const CLOSE_MACHINE_DELETED: u16 = 4003;
 pub const CLOSE_GOING_AWAY: u16 = 1001;
 /// Close code when a peer's outbound queue overflows (slow reader).
 pub const CLOSE_OVERLOADED: u16 = 1013;
+/// Close code when a peer exceeds the forwarded-frame quota (policy violation).
+pub const CLOSE_POLICY_VIOLATION: u16 = 1008;
 
 /// Most simultaneous relay sockets (hosts + clients) allowed per account.
 pub const MAX_CONNECTIONS_PER_USER: usize = 64;
@@ -321,7 +324,7 @@ pub async fn serve_machine(state: AppState, machine: Uuid, owner_sub: String, so
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
     let conn_id = state.hubs.attach_host(machine, &owner_sub, tx);
     let _ = state.store.touch_machine(machine, Utc::now()).await;
-    pump(&state, machine, conn_id, Role::Host, socket, rx).await;
+    pump(&state, machine, conn_id, Role::Host, owner_sub, socket, rx).await;
     state.hubs.detach_host(machine, conn_id);
     let _ = state.store.touch_machine(machine, Utc::now()).await;
 }
@@ -342,7 +345,16 @@ pub async fn serve_client(state: AppState, machine: Uuid, owner_sub: String, soc
             return;
         }
     };
-    pump(&state, machine, conn_id, Role::Client, socket, rx).await;
+    pump(
+        &state,
+        machine,
+        conn_id,
+        Role::Client,
+        owner_sub,
+        socket,
+        rx,
+    )
+    .await;
     state.hubs.detach_client(machine, conn_id);
 }
 
@@ -351,9 +363,12 @@ async fn pump(
     machine: Uuid,
     conn_id: u64,
     role: Role,
+    owner_sub: String,
     socket: WebSocket,
     mut rx: mpsc::Receiver<Outbound>,
 ) {
+    let limits = state.limits.limits();
+    let mut socket_quota = SocketQuota::new(limits.frames_per_socket, limits.window);
     let (mut sink, mut stream) = socket.split();
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -371,6 +386,10 @@ async fn pump(
                             closing = Some((1009, "frame too large"));
                             break;
                         }
+                        if !state.limits.allow_frame(&owner_sub, &mut socket_quota) {
+                            closing = Some((CLOSE_POLICY_VIOLATION, "frame rate limit exceeded"));
+                            break;
+                        }
                         if let Err(error) = forward(&state.hubs, role, machine, conn_id, Message::Text(text)) {
                             closing = close_for(role, error);
                             break;
@@ -379,6 +398,10 @@ async fn pump(
                     Message::Binary(bytes) => {
                         if bytes.len() > MAX_FRAME_BYTES {
                             closing = Some((1009, "frame too large"));
+                            break;
+                        }
+                        if !state.limits.allow_frame(&owner_sub, &mut socket_quota) {
+                            closing = Some((CLOSE_POLICY_VIOLATION, "frame rate limit exceeded"));
                             break;
                         }
                         if let Err(error) = forward(&state.hubs, role, machine, conn_id, Message::Binary(bytes)) {
