@@ -22,10 +22,17 @@ const HELP: &str = "native-code-host: lets Native Code on another computer work 
   allow bots|computer                let Bots work here, or agents use this desktop
   deny bots|computer                 take that permission back
   audit [LIMIT]                      print what paired computers and Bots did
-  serve [--port PORT]                run the host in this terminal
+  serve [--port PORT] [--relay|--no-relay]
+                                     run the host in this terminal; enrolled hosts also connect to the relay
+  relay key [--rotate] [--json]      print the host's relay public key (generates it once)
+  relay enroll --id ID --token TOKEN [--url URL] [--json]
+                                     store the relay machine id, token and key
+  relay status [--json]              show relay enrollment and whether it is running
+  relay unlink [--json]              forget the relay enrollment and key
   --version
 
-The host listens on 127.0.0.1 only. Native Code reaches it through SSH.";
+The host listens on 127.0.0.1 for SSH/Tailscale and can also connect to the
+Native Code relay (wss://relay.nativecode.zeryn.pro) with an enrolled machine.";
 
 fn option(args: &[String], name: &str) -> Result<Option<String>, String> {
     let Some(at) = args.iter().position(|arg| arg == name) else {
@@ -66,7 +73,8 @@ pub fn run(args: &[String]) -> Option<Result<(), String>> {
             println!("{HELP}");
             Ok(())
         }
-        "serve" => port(rest).and_then(serve),
+        "serve" => serve_command(rest),
+        "relay" => relay_command(rest),
         "pair" => pair(rest),
         "connection-info" => connection_info(),
         "service" => manage(rest),
@@ -179,7 +187,44 @@ fn prepare(home: &Home) -> Result<(), String> {
     Ok(())
 }
 
-fn serve(port: u16) -> Result<(), String> {
+fn serve_command(args: &[String]) -> Result<(), String> {
+    let port = port(args)?;
+    let home = Home::open(None)?;
+    let relay = if args.iter().any(|arg| arg == "--no-relay") {
+        false
+    } else {
+        args.iter().any(|arg| arg == "--relay") || crate::relay::enrolled(&home)
+    };
+    serve(port, relay)
+}
+
+fn relay_command(args: &[String]) -> Result<(), String> {
+    let home = Home::open(None)?;
+    let action = args.first().map_or("status", String::as_str);
+    let rest = args.get(1..).unwrap_or_default();
+    let json = rest.iter().any(|arg| arg == "--json");
+    let value = match action {
+        "key" => crate::relay::key_command(&home, rest.iter().any(|arg| arg == "--rotate"))?,
+        "enroll" => {
+            let id = option(rest, "--id")?.ok_or("relay enroll needs --id <machine uuid>")?;
+            let token =
+                option(rest, "--token")?.ok_or("relay enroll needs --token <machine token>")?;
+            let url = option(rest, "--url")?;
+            crate::relay::enroll_command(&home, &id, &token, url.as_deref())?
+        }
+        "status" => crate::relay::status_command(&home)?,
+        "unlink" => crate::relay::unlink_command(&home)?,
+        _ => return Err("Use relay key, enroll, status or unlink".into()),
+    };
+    if json {
+        println!("{value}");
+    } else {
+        print(&value);
+    }
+    Ok(())
+}
+
+fn serve(port: u16, relay: bool) -> Result<(), String> {
     let home = Home::open(None)?;
     let _owner = home.own()?;
     let _ = std::fs::remove_file(home.running());
@@ -188,7 +233,9 @@ fn serve(port: u16) -> Result<(), String> {
     unsafe { std::env::set_var("PATH", path) };
     prepare(&home)?;
     let engine = Engine::start(home.clone(), Arc::new(Installed))?;
-    let http = Http::bind(Rpc::new(engine.clone()), port)?;
+    let rpc = Rpc::new(engine.clone());
+    let relay_rpc = rpc.clone();
+    let http = Http::bind(rpc, port)?;
     service::announce(&home, http.port())?;
     crate::log::write(&format!(
         "Native Code Host {} listens on 127.0.0.1:{}",
@@ -196,7 +243,28 @@ fn serve(port: u16) -> Result<(), String> {
         http.port()
     ));
     stop_on_signal(&http)?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let relay_thread = if relay {
+        let home = home.clone();
+        let stop = stop.clone();
+        Some(
+            std::thread::Builder::new()
+                .name("nc-host-relay".into())
+                .spawn(move || {
+                    if let Err(error) = crate::relay::serve(&home, relay_rpc, stop) {
+                        crate::log::write(&format!("Relay stopped: {error}"));
+                    }
+                })
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
     http.serve();
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(thread) = relay_thread {
+        let _ = thread.join();
+    }
     crate::log::write("Stopping");
     engine.close();
     let _ = std::fs::remove_file(home.running());

@@ -10,6 +10,7 @@ mod config;
 mod oidc;
 mod pkce;
 mod profile;
+pub mod relay;
 mod service;
 mod session;
 mod types;
@@ -26,6 +27,7 @@ pub use profile::{
     mask_email, normalize_display_name, validate_avatar, LocalProfile, LocalProfileStore,
     AVATAR_EXTENSIONS, MASKED_EMAIL_FALLBACK, MAX_AVATAR_BYTES, MAX_DISPLAY_NAME_CHARS,
 };
+pub use relay::{EnrolledRelayMachine, RegisterRelayMachine, RelayMachine};
 pub use service::{global, init_global, BrowserOpener, CloudAccounts, SESSION_EXPIRED};
 pub use session::{VAULT_ENTRY_NAME, VAULT_ENTRY_TAG};
 pub use types::{CloudProfile, CloudStatus};

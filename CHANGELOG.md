@@ -9,6 +9,26 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Added
 
+- **Remote access through the relay (phase 3).** `native-code-host` can now
+  pair with the Native Code relay and the desktop talks to paired machines over
+  the existing end-to-end encrypted tunnel in `native-code-cloud-protocol`,
+  while SSH, Tailscale and **Connect by URL** stay as fallbacks. Host CLI:
+  `relay key [--rotate]`, `relay enroll --id --token [--url]`, `relay status`
+  and `relay unlink`; `serve` connects to the relay automatically when
+  `relay.json` exists (`--relay` forces it, `--no-relay` disables it), with
+  WebSocket ping/backoff and terminal handling for revoked/removed machines.
+  The host stores the relay key and enrollment with private permissions and
+  never prints or logs tokens or decrypted bodies. Desktop: Settings →
+  Connections → **Add machine → Connect through the relay** registers the host
+  public key, pins it locally and shows the one-time `relay enroll` command;
+  a **Relay machines** group lists `GET /v1/machines` with online/last-seen
+  and removes machines with confirmation. `Connections` gains the relay
+  transport (`RelayLink`) with pinned-key verification, request multiplexing,
+  per-method timeouts and error classification (`unreachable` for offline,
+  re-auth for 401, terminal for 403/404/4003/1009), and resolves the host
+  environment id on the first `environment.describe`. Covered by loopback
+  relay/host E2E tests, core unit tests and GPUI widget tests. Not yet verified
+  against the live relay or on Linux/macOS in this change.
 - **Direct Cloudflare MCP connector (API token, no Composio key).** The curated
   catalog adds **Cloudflare** (`cloudflare`, Developer) with
   `DirectSupport::Cloudflare`, backed by the official remote MCP server

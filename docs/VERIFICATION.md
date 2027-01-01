@@ -16,6 +16,47 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2027-01-01**.
 
+## Relay fase 3: host y escritorio por el túnel E2E (2027-01-01)
+
+Rama `nc/native-5670349819018110-1798832416496` sobre `dev` (`6e84c22`).
+Se implementa el transporte por el relay en `native-code-core` y
+`native-code-host`, y el flujo de emparejamiento en Settings → Connections.
+`services/relay` y `web/` no se tocan.
+
+### Ejecutado (Windows x64, 2027-01-01)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | OK |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | OK (solo warnings preexistentes) |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --test relay --profile native-dev -- --test-threads=1` | 6/6 OK |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-host --lib --profile native-dev -- relay::tests --test-threads=1` | 6/6 OK |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- remote::relay::tests --test-threads=1` | 6/6 OK |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib --profile native-dev -- cloud::relay::tests --test-threads=1` | 4/4 OK |
+| `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev -- settings::pages::connections::tests --test-threads=1` | 4/4 OK |
+| `npm run check:fast` | OK |
+| `node scripts/check-repo.mjs` | OK |
+
+Cubre: handshake E2E y RPC (`environment.describe`, `projects.list`,
+`audit.list`) contra un relay WS falso en loopback y el motor real del host;
+clave fijada incorrecta rechazada sin respuesta; `503 machine_offline` →
+«Machine is unreachable» y recuperación al conectar el host; reinicio del host
+y reconexión del escritorio; peticiones concurrentes por un solo túnel;
+enroll/status/unlink con permisos `0600` en Unix, validación de UUID/token,
+rotación de clave, revocación del dispositivo del relay; mapeo de URL/cierres/
+errores HTTP/backoff; cliente HTTP de `POST/GET/DELETE /v1/machines` con JWT;
+UI GPUI de registro (comando de un solo uso, copiar, lista, borrar) y bloqueo
+sin sesión.
+
+### No ejecutado
+
+- Verificación en vivo contra `https://relay.nativecode.zeryn.pro` con Zitadel
+  real (no hay credenciales/sesión en este entorno; se probó el protocolo real
+  contra un relay WS falso).
+- Compilación Linux x64 y macOS x64/arm64 (solo Windows x64 aquí).
+- Captura visual de la app real; la UI se cubrió con pruebas GPUI de widgets.
+- Servicio systemd/launchd con `serve --relay` en una máquina real.
+
 ## Cloudflare MCP directo (2027-01-01)
 
 Rama `nc/native-4001279440603242-1798833597216` sobre `dev` (`6e84c22`).

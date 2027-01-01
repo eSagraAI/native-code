@@ -445,6 +445,9 @@ mod tests {
             environment_id: id.into(),
             ssh: None,
             paused: false,
+            relay: None,
+            relay_online: None,
+            last_seen_at: None,
         }
     }
 

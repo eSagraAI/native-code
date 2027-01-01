@@ -496,6 +496,38 @@ impl Store {
         sql(rows.collect())
     }
 
+    /// The device identity used by requests arriving through the relay
+    /// tunnel. Created once and remembered in metadata; a revocation removes
+    /// the row and the next relay request is refused until the host restarts.
+    pub fn relay_device(&self, name: &str) -> Result<String, String> {
+        if let Some(id) = self.setting("relayDevice")? {
+            return if self.device_exists(&id)? {
+                Ok(id)
+            } else {
+                Err(
+                    "This desktop's relay access was revoked on the host. Enroll the machine again."
+                        .into(),
+                )
+            };
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let token = random_token();
+        sql(self.conn.execute(
+            "INSERT INTO devices VALUES (?, ?, ?, ?)",
+            params![id, name, digest(&token), now_ms() as i64],
+        ))?;
+        self.save_setting("relayDevice", &id)?;
+        Ok(id)
+    }
+
+    pub fn device_exists(&self, id: &str) -> Result<bool, String> {
+        Ok(sql(self
+            .conn
+            .query_row("SELECT 1 FROM devices WHERE id=?", [id], |_| Ok(()))
+            .optional())?
+        .is_some())
+    }
+
     /// The device a token belongs to.
     pub fn device(&self, token: &str) -> Result<Option<String>, String> {
         sql(self
