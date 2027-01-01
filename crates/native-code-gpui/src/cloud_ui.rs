@@ -44,7 +44,15 @@ impl CloudClient for CloudAccounts {
         CloudAccounts::cancel_sign_in(self);
     }
     fn sign_out(&self) {
-        let _ = CloudAccounts::sign_out(self);
+        // The issuer revocation can wait up to the short revoke timeout, so
+        // never run sign-out on the UI thread. Status changes propagate
+        // through the subscription like every other cloud transition.
+        let accounts = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("nc-cloud-sign-out".into())
+            .spawn(move || {
+                let _ = CloudAccounts::sign_out(&accounts);
+            });
     }
     fn reload(&self) {
         CloudAccounts::reload(self);

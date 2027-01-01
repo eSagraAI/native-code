@@ -19,6 +19,16 @@ and authentication live in `crates/native-code-cloud-protocol` (see
 | `OIDC_AUDIENCE` | no | — | Optional API audience; a token whose `aud` contains it is also accepted. |
 | `PUBLIC_URL` | no | `https://relay.nativecode.zeryn.pro` | Public origin, logged at startup and used in docs/clients. |
 | `RUST_LOG` | no | `info` | `env_logger` filter. Tokens, frame contents and secrets are never logged. |
+| `RATE_LIMIT_WINDOW_SECONDS` | no | `60` | Sliding window for every "per minute" limit. |
+| `RATE_LIMIT_HTTP_PER_IP` | no | `120` | Overall HTTP requests per real client IP per window. |
+| `RATE_LIMIT_MACHINE_MUTATIONS_PER_ACCOUNT` | no | `30` | `POST`/`DELETE /v1/machines` per account (`sub`) per window. |
+| `RATE_LIMIT_AUTH_FAILURES` | no | `20` | 401 failures per IP per window on `/v1/me` and `/v1/relay/client` before temporary backoff. |
+| `RATE_LIMIT_AUTH_BACKOFF_BASE_SECONDS` | no | `30` | First auth-failure backoff; repeat triggers double it. |
+| `RATE_LIMIT_MAX_BACKOFF_SECONDS` | no | `300` | Cap for every temporary backoff. |
+| `RATE_LIMIT_MACHINE_TOKEN_CONNECTS` | no | `30` | `/v1/relay/machine` attempts per machine-token hash per window, in addition to the per-IP HTTP limit. |
+| `MAX_MACHINES_PER_ACCOUNT` | no | `50` | Registered machines per account; `POST /v1/machines` returns `403 machine_limit` when reached. |
+| `RATE_LIMIT_FRAMES_PER_SOCKET` | no | `6000` | Forwarded text/binary frames per socket per window; exceeding closes the socket with `1008`. |
+| `RATE_LIMIT_FRAMES_PER_ACCOUNT` | no | `12000` | Forwarded frames per account per window across sockets and reconnects; exceeding closes the socket with `1008`. |
 
 Startup applies the idempotent schema migration automatically (under a
 transaction advisory lock, safe with several replicas). A missing required
@@ -54,10 +64,13 @@ connected, and on disconnect.
 
 Status codes: `400` validation (`invalid_request`), `401` missing/unknown token
 (`unauthorized`, with `WWW-Authenticate: Bearer`), `403` another account's
-machine (`forbidden`), `404` unknown machine/route (`not_found`), `413` JSON
-body over 64 KiB (`payload_too_large`), `429` connection cap
-(`too_many_connections`), `503` machine offline (`machine_offline`) or IdP
-unreachable (`auth_unavailable`), `500` (`internal_error`).
+machine (`forbidden`) or machine quota reached (`machine_limit`), `404`
+unknown machine/route (`not_found`), `413` JSON body over 64 KiB
+(`payload_too_large`), `429` connection cap (`too_many_connections`) or rate
+limit/quota (`rate_limited`, with `Retry-After` seconds and
+`{"error":"rate_limited","message":"..."}`), `503` machine offline
+(`machine_offline`) or IdP unreachable (`auth_unavailable`), `500`
+(`internal_error`).
 
 ### WebSocket pairing
 
@@ -77,8 +90,9 @@ unreachable (`auth_unavailable`), `500` (`internal_error`).
   `4004 machine offline`, the machine goes offline and a new desktop is
   rejected with `503`. Deleting the machine closes both sockets with `4003`.
 - Close codes: `4001` client replaced, `4002` host replaced, `4003` machine
-  deleted, `4004` machine offline, `1009` frame too large, `1013` slow peer
-  (bounded queue overflow), `1001` server shutting down.
+  deleted, `4004` machine offline, `1008` frame quota exceeded (policy
+  violation), `1009` frame too large, `1013` slow peer (bounded queue
+  overflow), `1001` server shutting down.
 
 ### Limits
 
@@ -91,11 +105,49 @@ unreachable (`auth_unavailable`), `500` (`internal_error`).
 | Simultaneous sockets per account | 64 |
 | Simultaneous sockets per relay process | 4096 |
 | Active host / desktop per machine | 1 / 1 (new replaces old) |
+| HTTP requests per IP | 120 per window (`RATE_LIMIT_HTTP_PER_IP`) |
+| Machine mutations per account | 30 per window (`RATE_LIMIT_MACHINE_MUTATIONS_PER_ACCOUNT`) |
+| Auth failures per IP (`/v1/me`, `/v1/relay/client`) | 20 per window, then 30 s → 300 s temporary backoff, reset on success (`RATE_LIMIT_AUTH_FAILURES`) |
+| Host WS attempts per machine-token hash | 30 per window (`RATE_LIMIT_MACHINE_TOKEN_CONNECTS`), plus the per-IP HTTP limit |
+| Registered machines per account | 50 (`MAX_MACHINES_PER_ACCOUNT`) |
+| Forwarded data frames | 6000 per window per socket, 12000 per window per account (`RATE_LIMIT_FRAMES_PER_SOCKET`, `RATE_LIMIT_FRAMES_PER_ACCOUNT`) |
 
 Because the E2E protocol base64-encodes a request body inside encrypted JSON
 inside a base64url frame, the 20 MiB frame limit is the binding one over the
 relay (effective body ceiling ≈ 11 MiB). Larger transfers belong in the host's
 own attachment/chunk endpoints, not in one relay frame.
+
+### Rate limits and quotas
+
+All limiter state is in process memory and expires with its sliding window or
+temporary backoff; nothing is a permanent ban and a restart clears it. The
+client IP is the TCP peer address; only when that peer is loopback or private
+(Traefik on the internal network) does the relay use the first valid
+`X-Forwarded-For` address, falling back to `X-Real-IP`. The server binds with
+`ConnectInfo<SocketAddr>`; tests may send direct requests without a proxy.
+
+- `429` responses carry `Retry-After` (whole seconds) and
+  `{"error":"rate_limited","message":"..."}`.
+- Auth-failure backoff is per IP, so a noisy IP cannot block accounts from
+  other IPs; mutation and frame quotas are per account (`sub`) and independent
+  between accounts.
+- `relay_machine` authenticates by machine token: it is limited by IP plus a
+  short window keyed by the SHA-256 token hash, never by account.
+- Only forwarded text/binary data frames from peers count towards the frame
+  quotas; relay and protocol pings/pongs do not. Exceeding either quota closes
+  the offending socket with `1008` and drops its pairing like a slow peer. The
+  per-account frame window lives in server state, so reconnecting cannot reset
+  it.
+
+### Metadata and retention
+
+The relay persists only the `machines` table: `id`, `owner_sub`, `name`,
+`platform`, `arch`, `host_version`, `public_key`, `token_hash` (SHA-256 of the
+machine token), `created_at` and `last_seen_at`. Live sockets, queues and rate
+limit counters exist only in process memory. No frame contents, access tokens
+or IPs are stored in the database or logged at `RUST_LOG=info`; rows remain
+until the owner deletes the machine. See [`docs/CLOUD.md`](../../docs/CLOUD.md)
+for the full table and sign-out revocation details.
 
 ## Build and test
 
