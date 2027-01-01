@@ -7388,3 +7388,61 @@ Native Code v0.9.5). Windows 10.0.26300 x64.
 - El login real contra Zitadel (botones Google/GitHub y branding) no se
   ejercitó; los tests usan el proveedor OIDC mock en loopback. La app solo
   envía `ui_locales=en` y no hardcodea proveedores sociales.
+
+## Tarjetas web y trabajos en segundo plano compactos (2027-01-01)
+
+Worktree `NativeCode-worktrees/nc-native-1047246804235892-1798841994286`
+(rama `nc/native-1047246804235892-1798841994286`, base `dev` `4e13da9`,
+Native Code v0.9.5). Windows 10.0.26300 x64.
+
+### Qué cambió
+
+- **Búsquedas web agrupadas (`transcript/tools/web.rs`)**: la cabecera es una
+  sola fila de 30 px (icono, `Searched the web`, nº de resultados, primera
+  consulta/+N y chevron) con `aria-expanded`, foco visible y animación de
+  chevron respetando reduced-motion; por defecto plegada. Desplegada muestra
+  cada búsqueda como fila compacta con resultados en filas de 28 px
+  (favicon + título + host/fecha, enlace clicable); los snippets quedan tras
+  **Show snippets** y el resto de resultados tras **Show N more results**.
+- **Tarjetas web individuales (`web_search`, `web_fetch`, `web_docs`)**: una
+  fila compacta (favicon/título/host o consulta + estado + chevron) con
+  detalles solo al clic; preview Markdown reducida por defecto (360
+  caracteres/4 filas) tras **Show details**, fallback de texto plano acotado
+  (280 caracteres) y guía desplegable. Errores y cancelaciones conservan su
+  panel compacto.
+- **Tarjeta de trabajo en segundo plano (`transcript/job_card.rs`)**: cabecera
+  de una fila de 32 px (tile de 24 px, título, tipo, duración/código de salida,
+  estado y chevron); el cuerpo (comando, salida hasta `MAX_DETAIL_LINES=80`,
+  hechos) solo se monta al desplegar. La tarjeta viva de un trabajo en curso
+  usa la misma fila compacta con reloj y comando bajo demanda. Nota de fallo
+  acotada a 2 líneas.
+- **Bandeja del compositor (`conversation/background_tasks.rs`)**: filas de
+  28 px con título + anillo de estado + reloj en una línea, 3 filas visibles
+  antes del scroll; el popover Workers mantiene la lista completa con comando.
+- **Tests**: métricas compactas y estados plegado/desplegado en
+  `transcript::tools::web::tests` (incluye `cards_start_compact_and_expansion_reveals_details`),
+  `transcript::activity_tests`, `transcript::dedupe_tests` y
+  `conversation::background_tasks::tests` (incluye
+  `ledge_rows_are_compact_and_scroll_after_three`). `CHANGELOG.md`
+  `[Unreleased]` (Changed) actualizado.
+
+### Comandos y resultados reales (después del último cambio)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diffs) |
+| `cargo check --locked --all-targets --profile native-dev --manifest-path crates/native-code-gpui/Cargo.toml` | **OK** (exit 0; solo warning preexistente `store/shared.rs:127`) |
+| `cargo test ... --bin native-code --profile native-dev -- transcript::tools::web::tests --test-threads=1` | **21 passed, 0 failed** |
+| `cargo test ... -- transcript::activity_tests --test-threads=1` | **16 passed, 0 failed** |
+| `cargo test ... -- transcript::dedupe_tests --test-threads=1` | **8 passed, 0 failed** |
+| `cargo test ... -- conversation::background_tasks::tests --test-threads=1` | **6 passed, 0 failed** |
+| `npm run check:fast` | **OK** — 32 tests: 29 pass, 3 skipped (macOS), 0 fail |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (579 enlaces en 67 archivos) |
+
+### No ejecutado o límites
+
+- No se abrió la app ni se capturaron pantallas reales; los tests GPUI
+  deterministas por `debug_bounds` cubren alturas compactas, plegado y
+  expansión. La instancia abierta del usuario no se tocó.
+- No se compiló ni probó en macOS/Linux en este hilo (solo Windows x64). El
+  código nuevo no añade APIs de SO nuevas.
