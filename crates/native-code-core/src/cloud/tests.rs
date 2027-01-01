@@ -1492,10 +1492,6 @@ fn signing_out_removes_the_vault_entry_and_clears_state() {
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
     assert!(vault.list(None, None, None).unwrap().is_empty());
     assert_eq!(accounts.refresh_if_needed().unwrap(), false);
-    assert!(
-        wait_until(Duration::from_secs(2), || mock.revoke_requests().len() == 1),
-        "the background revocation request must be sent"
-    );
     assert_eq!(
         mock.request_count(),
         before + 1,
@@ -1519,26 +1515,22 @@ fn signing_out_removes_the_vault_entry_and_clears_state() {
 }
 
 #[test]
-fn sign_out_returns_immediately_and_revokes_in_the_background() {
+fn sign_out_revokes_the_refresh_token_before_deleting_the_vault_entry() {
     let (_dir, vault) = test_vault();
     let mock = MockIdp::start(CLIENT_ID);
     seed_session(&vault, now_ms() + 3_600_000, Some(FIXTURE_REFRESH));
-    mock.set_revoke_delay(Duration::from_millis(400));
+    mock.set_revoke_delay(Duration::from_millis(250));
     let accounts = CloudAccounts::new(vault.clone(), mock.config(free_loopback_port()));
-    let started = Instant::now();
-    accounts.sign_out().unwrap();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(200),
-        "sign-out must not wait on the revocation request: {elapsed:?}"
-    );
-    // The local session is gone immediately, even while the revoke is in flight.
+    let worker = accounts.clone();
+    let handle = std::thread::spawn(move || worker.sign_out());
+    assert!(wait_until(Duration::from_secs(2), || !mock
+        .revoke_requests()
+        .is_empty()));
+    // The revoke request is in flight; the Vault entry must still exist.
+    assert!(session::load_session(&vault).unwrap().is_some());
+    handle.join().unwrap().unwrap();
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
     assert!(session::load_session(&vault).unwrap().is_none());
-    assert!(wait_until(Duration::from_secs(2), || mock
-        .revoke_requests()
-        .len()
-        == 1));
     let revokes = mock.revoke_requests();
     assert_eq!(revokes.len(), 1);
     assert_eq!(revokes[0].method, "POST");
@@ -1559,10 +1551,7 @@ fn sign_out_completes_when_revocation_fails_and_never_leaks_the_token() {
     accounts.sign_out().unwrap();
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
     assert!(vault.list(None, None, None).unwrap().is_empty());
-    assert!(wait_until(Duration::from_secs(2), || mock
-        .revoke_requests()
-        .len()
-        == 1));
+    assert_eq!(mock.revoke_requests().len(), 1);
 
     let error = oidc::revoke_refresh_token(&mock.config(free_loopback_port()), FIXTURE_REFRESH)
         .unwrap_err();
@@ -1596,18 +1585,13 @@ fn sign_out_completes_when_revocation_times_out() {
     accounts.sign_out().unwrap();
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_millis(200),
-        "sign-out must not wait for the revocation timeout: {elapsed:?}"
+        elapsed >= Duration::from_millis(100),
+        "revoke should have waited for the short timeout: {elapsed:?}"
     );
+    assert!(elapsed < Duration::from_secs(2), "elapsed: {elapsed:?}");
     assert_eq!(accounts.status(), CloudStatus::SignedOut);
     assert!(vault.list(None, None, None).unwrap().is_empty());
-    assert!(wait_until(Duration::from_secs(2), || mock
-        .revoke_requests()
-        .len()
-        == 1));
-    // Let the background revoke hit its short timeout; sign-out state is unaffected.
-    std::thread::sleep(Duration::from_millis(250));
-    assert_eq!(accounts.status(), CloudStatus::SignedOut);
+    assert_eq!(mock.revoke_requests().len(), 1);
 }
 
 #[test]

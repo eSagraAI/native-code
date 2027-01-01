@@ -21,7 +21,10 @@ sent by signing in, and every local feature keeps working when you choose
   the Vault it makes a best-effort revocation of the stored refresh token at
   the issuer (`POST {issuer}/oauth/v2/revoke`, short ~3 s timeout); if that
   request fails or times out, local sign-out still completes and the app keeps
-  working as before. Tokens are never logged or included in error messages.
+  working as before. The desktop UI runs sign-out on a background thread (the
+  GPUI adapter spawns it and status changes flow through the subscription), so
+  the window never blocks on the issuer. Tokens are never logged or included in
+  error messages.
 - **The email is masked by default.** Sidebar/rail, Settings → Account and
   onboarding show `a•••@g•••.com` (first letter of local part and domain host
   + TLD; invalid emails render as `•••`). The full address appears only when

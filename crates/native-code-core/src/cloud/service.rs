@@ -311,11 +311,10 @@ impl CloudAccounts {
     }
 
     /// Removes the session from the Vault and returns to signed out. Local
-    /// features are unaffected and the call never waits on the network: the
-    /// stored refresh token is revoked best-effort at the issuer on a
-    /// background thread (network/5xx failures and timeouts are ignored), so
-    /// the caller (including the UI thread) is never blocked. Tokens are never
-    /// logged.
+    /// features are unaffected. Before deleting the stored refresh token, a
+    /// best-effort revocation is sent to the issuer; network/5xx failures are
+    /// ignored so local sign-out always completes (the Vault must still be
+    /// able to remove the entry). Tokens are never logged.
     pub fn sign_out(&self) -> Result<(), String> {
         {
             let mut state = self.inner.lock();
@@ -324,21 +323,16 @@ impl CloudAccounts {
             }
             state.generation = state.generation.wrapping_add(1);
         }
-        let stored = match session::load_session(&self.inner.vault) {
-            Ok(stored) => stored,
-            Err(_) => None,
-        };
+        if let Ok(Some(stored)) = session::load_session(&self.inner.vault) {
+            if let Some(refresh_token) = stored.refresh_token.as_deref() {
+                // Best-effort: the error message never contains the token, and
+                // local sign-out still proceeds when revocation fails or times out.
+                let _ = oidc::revoke_refresh_token(&self.inner.config, refresh_token);
+            }
+        }
         match session::delete_session(&self.inner.vault) {
             Ok(_) => {
                 self.inner.set_status(CloudStatus::SignedOut);
-                if let Some(refresh_token) = stored.and_then(|stored| stored.refresh_token) {
-                    let config = self.inner.config.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("nc-cloud-revoke".into())
-                        .spawn(move || {
-                            let _ = oidc::revoke_refresh_token(&config, &refresh_token);
-                        });
-                }
                 Ok(())
             }
             Err(error) => {
