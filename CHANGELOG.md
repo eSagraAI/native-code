@@ -20,8 +20,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   Vault entry `Native Code account`; startup does no network when signed out
   and only refreshes in the background when a signed-in token is near expiry.
   Configuration comes from `NATIVE_CODE_AUTH_ISSUER`,
-  `NATIVE_CODE_AUTH_CLIENT_ID` (compile-time placeholder empty until the
-  hosted client is provisioned), `NATIVE_CODE_RELAY_URL` and the test-only
+  `NATIVE_CODE_AUTH_CLIENT_ID` (defaults to the hosted desktop public client
+  `406546000908388355`), `NATIVE_CODE_RELAY_URL` and the test-only
   `NATIVE_CODE_AUTH_REDIRECT_PORT`. Nothing about chats or usage is sent;
   relay calls beyond optional `/v1/me` validation belong to the relay thread.
   See `docs/ACCOUNTS.md` and `docs/PRIVACY.md`.
