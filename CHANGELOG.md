@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-01-02
+
 ### Added
 
 - **Relay rate limiting and quotas (security hardening).** `services/relay`
