@@ -1,4 +1,5 @@
 //! One file per Settings page, each a port of its SettingsView.tsx function.
+mod account;
 mod appearance;
 mod archive;
 mod backup;
@@ -69,6 +70,7 @@ impl SettingsView {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),
+            Section::Account => self.account_page(window, cx),
             Section::Connections => {
                 // As on the earlier desktop and in the phone app's copy:
                 // Settings → Connections holds both machines and phones.

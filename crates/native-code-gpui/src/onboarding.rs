@@ -2,6 +2,7 @@
 //! connecting apps and starting a first thread or Bot. It never shows when the
 //! store marks it done or when there is prior usage/preferences.
 use crate::{
+    cloud_ui::{self, CloudState},
     input::Input,
     malibu_ui::{self, CardStyle, HarnessInfo, MalibuHost, MalibuUi},
     modal,
@@ -20,6 +21,7 @@ use gpui::{
 use native_code_core::{
     accounts::Profile,
     catalog,
+    cloud::CloudStatus,
     engines::{self, Engine, EngineType, LOCAL_PROBE_TIMEOUT, LocalServer},
     provider::{self, Kind, RuntimeSource},
     runtimes::{self as cli_runtimes, Entry, UpdateCache},
@@ -32,24 +34,27 @@ pub(crate) const STORE_KEY: &str = "onboarding-v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
+    Account,
     Provider,
     Apps,
     Start,
 }
 
 impl Step {
-    const ALL: [Self; 3] = [Self::Provider, Self::Apps, Self::Start];
+    const ALL: [Self; 4] = [Self::Account, Self::Provider, Self::Apps, Self::Start];
 
     fn index(self) -> usize {
         match self {
-            Self::Provider => 0,
-            Self::Apps => 1,
-            Self::Start => 2,
+            Self::Account => 0,
+            Self::Provider => 1,
+            Self::Apps => 2,
+            Self::Start => 3,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            Self::Account => "Account",
             Self::Provider => "Provider & model",
             Self::Apps => "Connect apps",
             Self::Start => "Start",
@@ -58,6 +63,7 @@ impl Step {
 
     fn next(self) -> Self {
         match self {
+            Self::Account => Self::Provider,
             Self::Provider => Self::Apps,
             Self::Apps => Self::Start,
             Self::Start => Self::Start,
@@ -66,7 +72,8 @@ impl Step {
 
     fn previous(self) -> Self {
         match self {
-            Self::Provider => Self::Provider,
+            Self::Account => Self::Account,
+            Self::Provider => Self::Account,
             Self::Apps => Self::Provider,
             Self::Start => Self::Apps,
         }
@@ -113,6 +120,8 @@ struct FreeApiForm {
 
 pub(crate) struct Onboarding {
     step: Step,
+    cloud: Option<Entity<CloudState>>,
+    _cloud_watch: Option<gpui::Subscription>,
     provider: String,
     model: Option<String>,
     models: Vec<ModelOption>,
@@ -184,6 +193,7 @@ impl Onboarding {
         preferences: Preferences,
         cwd: String,
         runtime_data_dir: Option<PathBuf>,
+        cloud: Option<Entity<CloudState>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (engines, engines_error) = match runtime_data_dir
@@ -205,8 +215,13 @@ impl Onboarding {
                     .and_then(|engine| engine.model.clone())
             });
         let models = model_options(&preferences, &provider, &engines, &cwd, 12, cx);
+        let cloud_watch = cloud
+            .as_ref()
+            .map(|cloud| cx.observe(cloud, |_, _, cx| cx.notify()));
         let mut this = Self {
-            step: Step::Provider,
+            step: Step::Account,
+            cloud,
+            _cloud_watch: cloud_watch,
             provider,
             model,
             models,
@@ -748,6 +763,349 @@ impl Onboarding {
         for (input, value) in values {
             input.update(cx, |input, cx| input.set_text(value.to_owned(), cx));
         }
+    }
+
+    fn account_begin(&mut self, cx: &mut Context<Self>) {
+        if let Some(cloud) = self.cloud.clone() {
+            cloud.update(cx, |cloud, cx| cloud.begin_sign_in(cx));
+        }
+    }
+
+    fn account_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(cloud) = self.cloud.clone() {
+            cloud.update(cx, |cloud, cx| cloud.cancel_sign_in(cx));
+        }
+    }
+
+    fn account_sign_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(cloud) = self.cloud.clone() {
+            cloud.update(cx, |cloud, cx| cloud.sign_out(cx));
+        }
+    }
+
+    fn account_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let status = self
+            .cloud
+            .as_ref()
+            .map(|cloud| cloud.read(cx).status().clone())
+            .unwrap_or(CloudStatus::SignedOut);
+        let mut panel = div()
+            .id("onboarding-account")
+            .debug_selector(|| "onboarding-account".into())
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(step_heading(
+                "Your account, optional.",
+                "Sign in to connect your machines and use the Native Code relay — or keep everything local.",
+            ));
+        match status {
+            CloudStatus::SignedOut => {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.03))
+                        .p(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .size(px(38.))
+                                        .flex_shrink_0()
+                                        .rounded(px(10.))
+                                        .bg(content(0.07))
+                                        .border_1()
+                                        .border_color(content(0.08))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("account-user", 19.).text_color(content(0.75))),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(px(12.5))
+                                        .line_height(px(18.))
+                                        .text_color(content(0.6))
+                                        .child(
+                                            "Continue with Google or GitHub on the Native Code login page. Your identity comes from the self-hosted identity provider; nothing about your chats or usage is sent.",
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .pt(px(2.))
+                                .child(
+                                    action_button(
+                                        "onboarding-account-signin",
+                                        "Sign in",
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.account_begin(cx)),
+                                    )
+                                    .debug_selector(|| "onboarding-account-signin".into()),
+                                )
+                                .child(
+                                    action_button(
+                                        "onboarding-account-local",
+                                        "Continue in local",
+                                        false,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.next_step(window, cx)
+                                        }),
+                                    )
+                                    .debug_selector(|| "onboarding-account-local".into()),
+                                ),
+                        ),
+                );
+            }
+            CloudStatus::SigningIn => {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.03))
+                        .p(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(crate::primitives::working_dots(
+                                    "onboarding-account-dots",
+                                    content(0.7),
+                                    3.,
+                                    3.,
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(0.92))
+                                        .child("Waiting for your browser…"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.52))
+                                .child(
+                                    "Finish signing in on the page that opened in your browser. This window updates on its own; you can close the tab when you return.",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    action_button(
+                                        "onboarding-account-cancel",
+                                        "Cancel",
+                                        false,
+                                        cx.listener(|this, _, _, cx| this.account_cancel(cx)),
+                                    )
+                                    .debug_selector(|| "onboarding-account-cancel".into()),
+                                )
+                                .child(
+                                    action_button(
+                                        "onboarding-account-local",
+                                        "Continue in local",
+                                        false,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.next_step(window, cx)
+                                        }),
+                                    )
+                                    .debug_selector(|| "onboarding-account-local".into()),
+                                ),
+                        ),
+                );
+            }
+            CloudStatus::Error(message) => {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.03))
+                        .p(px(16.))
+                        .child(
+                            div()
+                                .id("onboarding-account-error")
+                                .debug_selector(|| "onboarding-account-error".into())
+                                .role(Role::Alert)
+                                .flex()
+                                .items_start()
+                                .gap(px(8.))
+                                .rounded(px(10.))
+                                .bg(status_fail().opacity(0.09))
+                                .px(px(12.))
+                                .py(px(10.))
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(status_fail())
+                                .child(icon("alert-circle", 14.).text_color(status_fail()))
+                                .child(div().min_w_0().flex_1().child(message)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    action_button(
+                                        "onboarding-account-retry",
+                                        "Retry",
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.account_begin(cx)),
+                                    )
+                                    .debug_selector(|| "onboarding-account-retry".into()),
+                                )
+                                .child(
+                                    action_button(
+                                        "onboarding-account-local",
+                                        "Continue in local",
+                                        false,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.next_step(window, cx)
+                                        }),
+                                    )
+                                    .debug_selector(|| "onboarding-account-local".into()),
+                                ),
+                        ),
+                );
+            }
+            CloudStatus::SignedIn(profile, _expires_at) => {
+                let avatar = cloud_ui::profile_avatar(&profile, 44., window, cx);
+                let email = profile.email.trim();
+                let details = if email.is_empty() {
+                    format!("Subject {}", profile.sub)
+                } else {
+                    format!("{email} · Subject {}", profile.short_sub())
+                };
+                panel = panel.child(
+                    div()
+                        .id("onboarding-account-profile")
+                        .debug_selector(|| "onboarding-account-profile".into())
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.03))
+                        .p(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(avatar)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(15.))
+                                                .line_height(px(20.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(content(0.96))
+                                                .child(profile.display_name()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .line_height(px(17.))
+                                                .text_color(content(0.5))
+                                                .child(details),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.52))
+                                .child(
+                                    "Signed in. Your account lets you connect your machines and use the Native Code relay when it arrives.",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    action_button(
+                                        "onboarding-account-continue",
+                                        "Continue",
+                                        true,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.next_step(window, cx)
+                                        }),
+                                    )
+                                    .debug_selector(|| "onboarding-account-continue".into()),
+                                )
+                                .child(
+                                    action_button(
+                                        "onboarding-account-signout",
+                                        "Sign out",
+                                        false,
+                                        cx.listener(|this, _, _, cx| this.account_sign_out(cx)),
+                                    )
+                                    .debug_selector(|| "onboarding-account-signout".into()),
+                                ),
+                        ),
+                );
+            }
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.42))
+                    .child(icon("shield", 13.).text_color(content(0.35)))
+                    .child(
+                        "Local features never depend on an account. Tokens stay in the encrypted Vault; you can sign in or out later in Settings → Account.",
+                    ),
+            )
+            .into_any_element()
     }
 
     fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1926,6 +2284,7 @@ impl Render for Onboarding {
         let reduce_motion = cx.reduce_motion();
         let step = self.step;
         let step_content = match step {
+            Step::Account => self.account_step(window, cx),
             Step::Provider => self.provider_step(cx),
             Step::Apps => self.apps_step(cx),
             Step::Start => self.start_step(cx),
@@ -1973,7 +2332,7 @@ impl Render for Onboarding {
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(content(0.5))
-                            .child("Three short steps to get your workspace ready. This guide only appears once."),
+                            .child("Four short steps to get your workspace ready. This guide only appears once."),
                     ),
             )
             .child(
@@ -2031,7 +2390,7 @@ impl Render for Onboarding {
                     .text_size(px(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(content(0.42))
-                    .child(format!("Step {} of 3 · {}", step_index + 1, step.label())),
+                    .child(format!("Step {} of 4 · {}", step_index + 1, step.label())),
             );
 
         let footer = div()
@@ -2058,7 +2417,7 @@ impl Render for Onboarding {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .when(step != Step::Provider, |d| {
+                    .when(step != Step::Account, |d| {
                         d.child(
                             action_button(
                                 "onboarding-back",

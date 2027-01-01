@@ -48,6 +48,7 @@ impl Shell {
                 self.workspace.preferences.clone(),
                 self.workspace.project.clone(),
                 data_dir,
+                Some(self.cloud.clone()),
                 cx,
             )
         });
@@ -191,6 +192,19 @@ mod tests {
         ))
     }
 
+    /// The account step is first; continue in local to reach Provider & model.
+    fn continue_in_local(visual: &mut VisualTestContext) {
+        assert!(
+            visual.debug_bounds("onboarding-account").is_some(),
+            "the account step is shown first"
+        );
+        let local = visual
+            .debug_bounds("onboarding-account-local")
+            .expect("account step offers Continue in local");
+        visual.simulate_click(local.center(), Default::default());
+        visual.run_until_parked();
+    }
+
     #[gpui::test]
     fn first_run_walks_steps_persists_and_returns_focus(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -227,6 +241,7 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("onboarding-modal").is_some());
         assert!(visual.debug_bounds("onboarding-card").is_some());
+        continue_in_local(visual);
         assert!(visual.debug_bounds("onboarding-provider-codex").is_some());
 
         // Provider cards lay out three per flex row with equal widths.
@@ -569,6 +584,7 @@ mod tests {
         cx.refresh().unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
+        continue_in_local(visual);
         assert!(visual.debug_bounds("onboarding-provider-codex").is_some());
         assert!(
             visual
@@ -774,8 +790,9 @@ mod tests {
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
 
-        // Fresh onboarding offers the Malibu preset.
+        // Fresh onboarding starts with the account step, then offers Malibu.
         assert!(visual.debug_bounds("onboarding-card").is_some());
+        continue_in_local(visual);
         assert!(visual.debug_bounds("malibu-card").is_some());
         assert!(visual.debug_bounds("malibu-connect").is_some());
         assert!(visual.debug_bounds("malibu-login-panel").is_none());
@@ -964,6 +981,7 @@ mod tests {
         cx.refresh().unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
+        continue_in_local(visual);
         let next = visual.debug_bounds("onboarding-next").unwrap();
         visual.simulate_click(next.center(), Default::default());
         visual.run_until_parked();

@@ -119,6 +119,7 @@ impl Shell {
                 .clone()
                 .or_else(native_code_core::webhooks::global),
             vault: native_code_core::vault::global(),
+            cloud: Some(self.cloud.clone()),
             telegram: self.telegram_service(),
             mobile: self.mobile.status.clone(),
             mobile_invite: self.mobile.invite.clone(),

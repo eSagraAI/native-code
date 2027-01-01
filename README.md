@@ -69,6 +69,11 @@ sesiones: no vende tokens ni requiere claves propias.
   ([docs](docs/EMAIL.md))
 - **Vault cifrado** — secretos con AES-256-GCM y DPAPI; los agentes los usan
   con tu aprobación sin ver nunca su valor. ([docs](docs/VAULT.md))
+- **Cuenta opcional de Native Code** — identidad opcional con OIDC autoalojado
+  (Zitadel; Google o GitHub en la página de login) para conectar tus máquinas
+  y usar el relay. Los tokens viven cifrados en el Vault y todo funciona igual
+  en local si eliges **Continue in local** o cierras sesión.
+  ([docs](docs/ACCOUNTS.md))
 - **Marketplace y Composio** — catálogo de apps conectadas con su logo real
   y estado, ruta por app (Auto, Direct MCP o Composio) y triggers que
   despiertan automatizaciones con eventos de tus apps.
@@ -121,6 +126,7 @@ npm run check   # CI local completa: fmt, clippy, tests
 [Dictado de voz](docs/VOICE.md) ·
 [Búsqueda web](docs/SEARCH.md) ·
 [Vault](docs/VAULT.md) ·
+[Cuenta](docs/ACCOUNTS.md) ·
 [Releases](docs/RELEASES.md) ·
 [Limitaciones](docs/LIMITATIONS.md) ·
 [Privacidad](docs/PRIVACY.md) ·
