@@ -89,6 +89,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Fixed
 
+- **Windows sign-in browser open** no longer goes through
+  `cmd /C start "" "<url>"`, which mangled quoted OAuth authorize URLs (the
+  `&` query separators and the extra quotes reached the shell as a file path,
+  showing a Windows "cannot find the file" dialog). `open_browser_url` now
+  calls `ShellExecuteW` directly, which also fixes connector OAuth links that
+  carry query parameters.
 - **Backup summary message count** now reads `bot_blocks` for sessions stored in
   row blocks and only falls back to `blocks_json` for legacy sessions without a
   row marker.
