@@ -384,6 +384,7 @@ pub(crate) struct SettingsView {
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     backup: pages::BackupState,
+    pub(super) account: pages::AccountState,
     voice: pages::VoiceState,
     pub(super) webhooks: pages::WebhooksState,
     pub(super) telegram: pages::TelegramState,
@@ -568,6 +569,7 @@ impl SettingsView {
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             backup: pages::BackupState::default(),
+            account: pages::AccountState::default(),
             voice: pages::VoiceState::default(),
             webhooks: pages::WebhooksState::default(),
             telegram: pages::TelegramState::default(),
@@ -684,6 +686,7 @@ impl SettingsView {
             self.leave_sandbox(cx);
             self.leave_vault(cx);
             self.leave_backup(cx);
+            self.leave_account(cx);
             self.leave_webhooks(cx);
             self.leave_telegram(cx);
             self.leave_engines(cx);

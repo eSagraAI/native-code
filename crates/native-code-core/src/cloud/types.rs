@@ -28,26 +28,7 @@ impl CloudProfile {
 
     /// One or two uppercase initials for the round avatar fallback.
     pub fn initials(&self) -> String {
-        let name = self.name.trim();
-        if !name.is_empty() {
-            let mut words = name
-                .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
-                .filter(|word| !word.is_empty());
-            let first = words.next().and_then(|word| word.chars().next());
-            let second = words.next().and_then(|word| word.chars().next());
-            return match (first, second) {
-                (Some(first), Some(second)) => {
-                    format!("{}{}", upper(first), upper(second))
-                }
-                (Some(first), None) => upper(first).to_string(),
-                _ => "N".into(),
-            };
-        }
-        let email = self.email.trim();
-        if let Some(first) = email.chars().next() {
-            return upper(first).to_string();
-        }
-        "N".into()
+        initials_of(&self.name, &self.email)
     }
 
     /// A shortened subject for the Settings row; the full subject stays in the
@@ -60,6 +41,29 @@ impl CloudProfile {
             sub.to_owned()
         }
     }
+}
+
+/// One or two uppercase initials from a display name, falling back to the
+/// email's first character and finally `N`.
+pub(super) fn initials_of(name: &str, email: &str) -> String {
+    let name = name.trim();
+    if !name.is_empty() {
+        let mut words = name
+            .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+            .filter(|word| !word.is_empty());
+        let first = words.next().and_then(|word| word.chars().next());
+        let second = words.next().and_then(|word| word.chars().next());
+        return match (first, second) {
+            (Some(first), Some(second)) => format!("{}{}", upper(first), upper(second)),
+            (Some(first), None) => upper(first).to_string(),
+            _ => "N".into(),
+        };
+    }
+    let email = email.trim();
+    if let Some(first) = email.chars().next() {
+        return upper(first).to_string();
+    }
+    "N".into()
 }
 
 fn upper(value: char) -> char {

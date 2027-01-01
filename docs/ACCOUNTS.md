@@ -19,6 +19,19 @@ sent by signing in, and every local feature keeps working when you choose
   token is close to expiry.
 - **Sign out is local and complete.** It removes the account entry from the
   Vault; the local app keeps working as before.
+- **The email is masked by default.** Sidebar/rail, Settings → Account and
+  onboarding show `a•••@g•••.com` (first letter of local part and domain host
+  + TLD; invalid emails render as `•••`). The full address appears only when
+  the person turns **Show email** on; accessible labels and tooltips follow the
+  same rule and never carry the full address while hidden.
+- **Profile edits are local overrides.** Settings → Account edits the visible
+  name (trimmed, 1–60 characters; empty = use the IdP name) and photo (native
+  file dialog; **Change photo** / **Remove photo**), stored in
+  `<data dir>/profile.json` and `<data dir>/avatars/`. The IdP `CloudProfile`
+  is never mutated and no extra OIDC scope or API call is made, so the IdP
+  account keeps its own name and picture; the app shows the local override
+  first, then the IdP picture, then initials of the visible name. Changing the
+  photo writes a new unique filename, so render caches never show the old one.
 - **The relay is separate.** This module only handles identity and UI. The
   relay service and machine tunneling are tracked separately; the optional
   `/v1/me` call validates a session when asked, and is not required to sign in
@@ -36,6 +49,8 @@ transcripts or crash reports:
 | Expiry | Inside the same Vault entry | Used to refresh only when near expiry. |
 | Profile (`sub`, email, name / `preferred_username`, picture) | Inside the same Vault entry | Comes from the ID token claims and/or the IdP userinfo endpoint; the UI only reads the non-secret profile fields. |
 | Account status | Memory only | Signed out, signing in, signed in, or an inline error. |
+| Local profile overrides (`display_name`, `avatar_path`, `show_email`) | `<data dir>/profile.json` (plain JSON, not a secret) | Written by Settings → Account. `display_name` overrides the visible name; `avatar_path` points to the copied photo; `show_email` is the "Show email" preference (default `false`). |
+| Chosen avatar | `<data dir>/avatars/avatar-<timestamp>-<n>.<ext>` | A copy of the picked PNG/JPEG/WebP (≤ 10 MB, validated as a real image). Replaced copies are deleted; files outside `avatars/` are never deleted. |
 
 If the Vault is locked or not ready, the service reports a clear inline error
 and retries when you unlock it or open Settings → Account. It never falls back
@@ -129,21 +144,47 @@ See [`PRIVACY.md`](PRIVACY.md) for the full privacy model and
   `service.rs` (`CloudAccounts`: status, subscribe, background sign-in,
   cancel, reload, `refresh_if_needed`, sign-out) and `tests.rs` (mock OIDC
   provider on ephemeral loopback ports; no internet).
+- `crates/native-code-core/src/cloud/profile.rs` — `mask_email`,
+  `normalize_display_name`, `LocalProfile` (visible name/avatar resolution),
+  `LocalProfileStore` (`profile.json` + `avatars/`, atomic save, avatar
+  validation/copy/removal) and `validate_avatar`; unit tests cover mask formats,
+  name limits, store round-trips and bad-file rejection.
 - `crates/native-code-gpui/src/cloud_ui.rs` — `CloudClient` abstraction,
-  shared `CloudState` entity, premium account helpers (brand emblem, tiled
-  spinner, hero buttons, header/feature rows, inline error, ringed avatar),
-  sidebar account row and `sidebar_account_label`; the `FakeCloud` test double
-  drives UI tests deterministically.
+  shared `CloudState` entity (client status + local profile overrides +
+  `show_email`), `VisibleProfile` (resolved name, initials, avatar, masked or
+  revealed email), premium account helpers (brand emblem, tiled spinner, hero
+  buttons, header/feature rows, inline error, ringed avatar), sidebar account
+  row with reveal/hide eye button and `sidebar_account_label`; the `FakeCloud`
+  test double drives UI tests deterministically.
 - `crates/native-code-gpui/src/onboarding.rs` — first-run **Account** step
   (premium card with Sign in / Continue in local / spinning progress / error +
   Retry / signed-in profile with Manage account and Sign out).
 - `crates/native-code-gpui/src/settings/pages/account.rs` — Settings → Account
-  page (premium signed-out, progress, error, and signed-in cards with privacy
-  links, profile, Manage account and Sign out).
+  page (premium signed-out, progress, error, and signed-in cards: hero with
+  ringed avatar, resolved name, masked email + **Show email** switch, session
+  badge, **Edit profile** with Save/Cancel and inline feedback, **Manage
+  account**, **Sign out**, relay/status rows and privacy links). The photo
+  picker uses the GPUI native path dialog (`prompt_for_paths`) and validates in
+  the background before staging.
 - `crates/native-code-gpui/src/shell/account.rs` — sidebar/rail account row
   and the shell wiring of the shared state.
 
 ## Limits
+
+- **Zitadel own-profile update is not wired.** Updating the person's own name
+  or picture through the IdP API would need additional OIDC/Zitadel scopes
+  (`urn:zitadel:iam:org:project:roles`-style or management API credentials),
+  which the public desktop client does not request; the public OIDC
+  `userinfo` endpoint is read-only. Native Code therefore edits a local
+  override and leaves the IdP profile untouched. Updating it remotely remains
+  a separate decision if a management endpoint/scope is added later.
+- The avatar is stored as-is (original bytes, ≤ 10 MB, PNG/JPEG/WebP up to
+  8192×8192); it is not cropped, resized or re-encoded, and EXIF metadata is
+  preserved in the copied file. Animated WebP is accepted and drawn as a
+  still. The copy lives in the app data folder in plain files (not secret,
+  never uploaded).
+- Email masking is presentational: the Vault and `profile.json` still hold
+  the real address and the signed-in session necessarily knows it.
 
 - The hosted Zitadel desktop client ID (`406546000908388355`) is compiled into
   `DEFAULT_CLIENT_ID`; a different deployment overrides it with
