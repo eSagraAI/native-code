@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.9.61] - 2027-01-02
+
 ### Added
 
 - **Windows host.** `native-code-host` now builds and runs natively on Windows
