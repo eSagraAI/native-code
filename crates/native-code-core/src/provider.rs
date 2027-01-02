@@ -1705,6 +1705,13 @@ fn launch_command(
         match request.kind {
             Kind::Codex => {
                 command.arg("app-server");
+                let control_servers = request
+                    .settings
+                    .control
+                    .as_ref()
+                    .filter(|_| !request.settings.text_only)
+                    .map(|control| control.mcp.as_slice())
+                    .unwrap_or(&[]);
                 crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::interact::configure_codex(&mut command, &request.settings.environment);
                 crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
@@ -1717,23 +1724,21 @@ fn launch_command(
                 crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::image_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::web_bridge::configure_codex(&mut command, &request.settings.environment);
-                crate::connectors_bridge::configure_codex(
+                let control_names: Vec<String> = control_servers
+                    .iter()
+                    .map(|server| server.name.clone())
+                    .collect();
+                crate::connectors_bridge::configure_codex_skipping(
                     &mut command,
                     &request.settings.environment,
+                    &control_names,
                 );
                 crate::bot::bridge::configure_codex(
                     &mut command,
                     request.settings.bot.as_ref(),
                     &request.settings.environment,
                 );
-                if let Some(control) = request
-                    .settings
-                    .control
-                    .as_ref()
-                    .filter(|_| !request.settings.text_only)
-                {
-                    crate::control::configure_codex(&mut command, &control.mcp);
-                }
+                crate::control::configure_codex(&mut command, control_servers);
                 if let Some(bot) = &request.settings.bot {
                     if let Some(home) =
                         crate::bot::codex_home(&bot.root, &request.settings.account.id)?
@@ -1759,6 +1764,16 @@ fn launch_command(
                     "stdio",
                 ]);
                 let settings = &request.settings;
+                let control_servers = settings
+                    .control
+                    .as_ref()
+                    .filter(|_| !settings.text_only)
+                    .map(|control| control.mcp.as_slice())
+                    .unwrap_or(&[]);
+                let control_names: Vec<&str> = control_servers
+                    .iter()
+                    .map(|server| server.name.as_str())
+                    .collect();
                 let mode = if settings.plan {
                     "plan"
                 } else {
@@ -1887,6 +1902,13 @@ fn launch_command(
                 for (name, server) in
                     crate::connectors_bridge::claude_servers(&settings.environment)
                 {
+                    // Direct connector servers present in the control payload
+                    // are injected once below, like registry servers.
+                    if name != crate::connectors_bridge::MCP_SERVER
+                        && control_names.contains(&name.as_str())
+                    {
+                        continue;
+                    }
                     servers.insert(name, server);
                 }
                 if let Some(instructions) =
@@ -1905,7 +1927,7 @@ fn launch_command(
                     });
                 if control_active {
                     let control = settings.control.as_ref().unwrap();
-                    for server in &control.mcp {
+                    for server in control_servers {
                         if servers.contains_key(&server.name) {
                             continue;
                         }
@@ -2739,6 +2761,137 @@ mod tests {
             env["NATIVE_CODE_MCP_SEARXNG_HEADER_0"],
             "Bearer secret-value"
         );
+    }
+
+    #[test]
+    fn connector_direct_servers_are_injected_once_in_codex_and_claude() {
+        let token = "cf_provider_fixture_token_123456";
+        let mut environment = HashMap::from([
+            (
+                "NATIVE_CODE_CONNECTORS_ENDPOINT".to_string(),
+                "127.0.0.1:9".to_string(),
+            ),
+            ("NATIVE_CODE_CONNECTORS_TOKEN".to_string(), "token".into()),
+            ("NATIVE_CODE_CONNECTORS_SESSION".to_string(), "1".into()),
+            (
+                "NATIVE_CODE_CONNECTORS_EXECUTABLE".to_string(),
+                "/test/native-code".into(),
+            ),
+            (
+                crate::connectors::CLOUDFLARE_TOKEN_ENV.to_string(),
+                token.to_owned(),
+            ),
+        ]);
+        environment.insert(
+            crate::connectors_bridge::ENV_DIRECT_MCP.to_string(),
+            json!([{
+                "transport": "http",
+                "name": "cloudflare",
+                "url": crate::connectors::CLOUDFLARE_MCP_URL,
+                "bearer_env": crate::connectors::CLOUDFLARE_TOKEN_ENV,
+            }])
+            .to_string(),
+        );
+        let control = crate::control::TurnControl {
+            mcp: vec![crate::control::ControlMcpServer {
+                name: "cloudflare".into(),
+                description: None,
+                transport: crate::mcp_registry::ResolvedTransport::Http {
+                    url: crate::connectors::CLOUDFLARE_MCP_URL.into(),
+                    headers: vec![("Authorization".into(), format!("Bearer {token}"))],
+                },
+                timeout_ms: 30_000,
+                tool_loading: crate::mcp_registry::ToolLoading::Lazy,
+            }],
+            skills: Vec::new(),
+            instructions: String::new(),
+            warnings: Vec::new(),
+            data_dir: None,
+            lazy_mcp: true,
+        };
+
+        // Codex: the bridge no longer duplicates cloudflare; control registers
+        // it once with an environment-backed header.
+        let request = Request {
+            kind: Kind::Codex,
+            binary: "codex".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                environment: environment.clone(),
+                control: Some(control.clone()),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.contains("mcp_servers.cloudflare.url="))
+                .count(),
+            1,
+            "{joined}"
+        );
+        assert!(joined.contains(
+            "mcp_servers.cloudflare.env_http_headers={\"Authorization\":\"NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0\"}"
+        ));
+        assert!(!joined.contains("mcp_servers.cloudflare.bearer_token_env_var"));
+        assert!(!joined.contains(token));
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            env["NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0"],
+            format!("Bearer {token}")
+        );
+
+        // Claude: the existing bridge entry wins by name, still a placeholder.
+        let request = Request {
+            kind: Kind::Claude,
+            binary: "claude".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                environment,
+                control: Some(control),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let position = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("--mcp-config");
+        let config: Value = serde_json::from_str(&args[position + 1]).unwrap();
+        assert_eq!(
+            config["mcpServers"]["cloudflare"]["headers"]["Authorization"],
+            "${NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0}"
+        );
+        assert!(!args.join(" ").contains(token));
+        let allowed = args
+            .iter()
+            .position(|arg| arg == "--allowedTools")
+            .map(|at| args[at + 1].clone())
+            .expect("--allowedTools");
+        assert!(allowed.split(',').any(|tool| tool == "mcp__cloudflare"));
     }
 
     #[test]

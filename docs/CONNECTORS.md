@@ -424,24 +424,42 @@ Toda la capa HTTP sigue aislada en `connectors/composio.rs` detrás de
   `GOOGLE_OAUTH_CLIENT_SECRET` o `GOOGLE_CLIENT_SECRET_PATH`). Todo vive solo en
   el entorno efímero del proceso hijo del turno; `agent::Settings.environment`
   es `#[serde(skip)]`.
-- **Claude**: `claude_servers()` añade el bridge (`connectors-mcp`) y los
-  servidores directos. Los secretos se referencian como `${VAR}` en
-  `--mcp-config` (nunca en argv); `claude_allowed_tools()` añade
-  `mcp__native_code_connectors`, `mcp__github`, `mcp__cloudflare` y
-  `mcp__google_workspace`.
+- **Control/gateway** (`direct_control_servers`): los servidores directos
+  conectados (GitHub, Cloudflare y Google Workspace) se añaden a
+  `TurnControl.mcp` junto a los del registro MCP de Settings, siempre que la
+  capability `connectors` esté activa y el servicio de connectors esté
+  inicializado. Resuelve las credenciales desde el Vault/detección y expone
+  solo bindings por variable de entorno (`NATIVE_CODE_MCP_<SERVER>_HEADER_N` /
+  `_ENV_N`): el token nunca entra en `.mcp.json`, argv ni en el JSON de
+  gateway. En colisiones de nombre gana el servidor del registro y no se
+  duplica. Al ser servidores lazy por defecto, en los transportes con gateway
+  diferido (`native_code_mcp`) aparecen en `find_tools`/`call_tool` igual que
+  `coolify` o `memorium`; con el gateway desactivado o en harnesses sin
+  ToolSearch se inyectan directamente con la misma configuración.
+- **Claude**: `claude_servers()` añade el bridge (`connectors-mcp`); los
+  servidores directos que ya van en `TurnControl.mcp` se inyectan una sola vez
+  y los secretos se referencian como `${VAR}` en `--mcp-config` (nunca en
+  argv). `claude_allowed_tools()` añade `mcp__native_code_connectors`,
+  `mcp__github`, `mcp__cloudflare` y `mcp__google_workspace`.
 - **Codex**: `configure_codex()` registra `mcp_servers.native_code_connectors`
-  con `env_vars`; para GitHub y Cloudflare usa `url` +
-  `bearer_token_env_var` (`NATIVE_CODE_CONNECTORS_GITHUB_TOKEN` /
-  `NATIVE_CODE_CONNECTORS_CLOUDFLARE_TOKEN`); para Google usa
-  `command`/`args`/`env_vars` (sin valores de secreto en argv).
-- **Control/gateway** (`direct_control_servers`): resuelve la cabecera
-  `Authorization: Bearer` desde el entorno efímero para cualquier
-  `DirectServer::Http` (GitHub, Cloudflare).
+  con `env_vars`; los servidores directos llegan por `TurnControl.mcp` con
+  `url` + `env_http_headers` (bindings por entorno) y el bridge omite los ya
+  presentes para no duplicar claves. Sin `TurnControl` (o con lazy MCP
+  desactivado) mantiene el registro directo con `bearer_token_env_var` /
+  `env_vars` (sin valores de secreto en argv).
 - **ACP** (Cursor, Grok, OpenCode, Antigravity, fx, Hermes, Devin, Mistral
   Vibe): `acp_servers()` añade el bridge y los servidores directos con la forma
-  ACP (`type: "http"` + `headers` o stdio con `env`), enviados por JSON-RPC.
+  ACP (`type: "http"` + `headers` o stdio con `env`), enviados por JSON-RPC;
+  los servidores directos presentes en `TurnControl.mcp` se omiten ahí y se
+  entregan una sola vez (gateway o directo) desde el control.
 - **Transportes sin MCP por turno** (Pi, Omp, OpenCode y contextos reanudados):
-  el runtime antepone `cli_hint` con `native-code connectors docs/list/search/execute/connect`.
+  el runtime antepone `cli_hint` con
+  `native-code connectors docs/list/search/execute/connect`; además reciben los
+  servidores directos por `TurnControl.mcp` (gateway en Pi/Omp/OpenCode v1,
+  Code Mode en OpenCode v2).
+- **Remoto**: el bridge remoto ya añadía `direct_control_servers` a su
+  `Gateway::for_servers` con la misma precedencia del registro y la capability
+  `connectors`; el turno local usa ahora la misma fuente.
 - El CLI `native-code connectors ...` y `native-code connectors-mcp` se
   despachan en `main.rs` antes de inicializar la GUI y reutilizan la capability
   del turno (sin variables `NATIVE_CODE_CONNECTORS_*` fallan con un error

@@ -22,6 +22,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   automatic install from the app remains macOS/Linux; Windows hosts pair
   through **Add machine → Connect through the relay** (or Connect by URL).
 
+### Fixed
+
+- **Connected-app direct MCP servers now reach every local turn as native
+  tools.** GitHub, Google Workspace and Cloudflare direct servers from the
+  connectors service are appended to `TurnControl.mcp` (when the `connectors`
+  capability is on, with registry servers winning name collisions), so the
+  deferred `native_code_mcp` gateway lists them in `find_tools`/`call_tool`
+  for omp, Pi, OpenCode and ACP instead of only Claude/Codex/ACP receiving
+  them through the separate connectors environment. Credentials stay in
+  per-turn environment bindings and never appear in `.mcp.json`, argv or the
+  gateway config; Claude, Codex and ACP skip duplicate direct entries.
+
 ### Removed
 
 - **Settings → Mobile no longer links to the Monocode iPhone TestFlight beta or
