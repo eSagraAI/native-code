@@ -9,8 +9,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Removed
 
-- **Settings → Mobile no longer links to the Monocode iPhone TestFlight beta.** The
-  "Get the iPhone app" button is gone; the page keeps phone pairing and paired devices.
+- **Settings → Mobile no longer links to the Monocode iPhone TestFlight beta or
+  starts a new Monocode phone pairing.** The "Get the iPhone app" and
+  "Pair phone" buttons (and their QR dialog) are gone; the page only remains
+  when the desktop already has paired phones, to keep managing them.
 
 ## [0.9.6] - 2026-01-02
 
