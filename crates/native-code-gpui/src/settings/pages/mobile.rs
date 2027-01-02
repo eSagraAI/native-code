@@ -5,7 +5,7 @@ use crate::{
     settings::{
         Section, SettingsEvent, SettingsView,
         widgets::{
-            Choice, Tone, confirm, empty, field as input_box, mark, note, notice, secondary_button,
+            Choice, Tone, confirm, field as input_box, mark, notice, secondary_button,
             status_badge, titled,
         },
     },
@@ -312,61 +312,34 @@ impl SettingsView {
     }
 
     pub(super) fn mobile_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let status = self.ctx.mobile.clone();
+        // Phone pairing was removed from the app, so the group only shows up
+        // when this desktop still has phones paired before it was.
+        let Some(status) = self
+            .ctx
+            .mobile
+            .clone()
+            .filter(|status| !status.devices.is_empty())
+        else {
+            return Vec::new();
+        };
         let showing = self.ctx.mobile_invite.is_some();
-        let can_pair = status.is_some() && self.mobile.pairing.is_none() && !showing;
         let mut page = Vec::new();
         let mut rows = Vec::new();
-        match &status {
-            None => rows.push(note("Phone access isn’t available right now.")),
-            Some(status) => {
-                if let Some(error) = &status.error {
-                    page.push(self.mobile_notice(Tone::Bad, error.clone()));
-                } else if let Some(text) = self.mobile.notice.clone() {
-                    page.push(self.mobile_notice(Tone::Good, text));
-                }
-                if status.devices.is_empty() {
-                    rows.push(
-                        empty(
-                            "smart-phone",
-                            "No phones yet",
-                            Some(
-                                "Follow your threads from your phone, straight to this computer."
-                                    .into(),
-                            ),
-                            None,
-                        )
-                        .into_any_element(),
-                    );
-                } else {
-                    rows.push(self.mobile_access(status, cx));
-                    rows.extend(self.mobile_devices(status, showing, cx));
-                }
-                let away = self.mobile_away(status, cx);
-                rows.push(self.disclosure_rows("mobile-away", "Connect away from home", away, cx));
-            }
+        if let Some(error) = &status.error {
+            page.push(self.mobile_notice(Tone::Bad, error.clone()));
+        } else if let Some(text) = self.mobile.notice.clone() {
+            page.push(self.mobile_notice(Tone::Good, text));
         }
-        let action = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                secondary_button("pair-phone", "Pair phone", false, !can_pair)
-                    .debug_selector(|| "pair-phone".into())
-                    .when(can_pair, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.pair_phone(cx)))
-                    }),
-            )
-            .into_any_element();
+        rows.push(self.mobile_access(&status, cx));
+        rows.extend(self.mobile_devices(&status, showing, cx));
+        let away = self.mobile_away(&status, cx);
+        rows.push(self.disclosure_rows("mobile-away", "Connect away from home", away, cx));
         page.push(self.group(
             Some("mobile-access"),
             false,
-            titled(
-                "Phones",
-                "Pair a phone to follow your threads from this computer.",
-            ),
+            titled("Phones", "Phones paired with this computer."),
             None,
-            Some(action),
+            None,
             rows,
         ));
         page
