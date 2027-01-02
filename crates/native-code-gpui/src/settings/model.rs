@@ -413,7 +413,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "mobile-access",
         Section::Connections,
         "Your phones",
-        "phone iphone android mobile app pair qr code device revoke remove testflight",
+        "phone iphone android mobile app pair qr code device revoke remove",
     ),
     (
         "mobile-remote",

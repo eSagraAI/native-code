@@ -7,6 +7,11 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Removed
+
+- **Settings → Mobile no longer links to the Monocode iPhone TestFlight beta.** The
+  "Get the iPhone app" button is gone; the page keeps phone pairing and paired devices.
+
 ## [0.9.6] - 2026-01-02
 
 ### Added

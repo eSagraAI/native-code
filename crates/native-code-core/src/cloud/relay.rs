@@ -147,14 +147,7 @@ fn call_json(
             return Err(status_error(status, &bytes));
         }
         Err(ureq::Error::Transport(error)) => {
-            let detail = error
-                .message()
-                .map(str::trim)
-                .filter(|message| !message.is_empty())
-                .unwrap_or("connection failed")
-                .chars()
-                .take(160)
-                .collect::<String>();
+            let detail = super::oidc::transport_detail(&error);
             return Err(format!(
                 "Cannot reach the relay ({detail}). Check your connection and try again."
             ));
