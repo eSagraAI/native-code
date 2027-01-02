@@ -156,6 +156,18 @@ impl Protocol {
     /// The native visual tools, plus a Bot's app tool.
     fn mcp_servers(&self) -> Value {
         let settings = &self.request.settings;
+        let control_names: Vec<&str> = settings
+            .control
+            .as_ref()
+            .filter(|_| !settings.text_only)
+            .map(|control| {
+                control
+                    .mcp
+                    .iter()
+                    .map(|server| server.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut servers = crate::visual_bridge::acp_servers(&settings.environment);
         if let Some(list) = servers.as_array_mut() {
             if let Some(interact) = crate::interact::acp_servers(&settings.environment).as_array() {

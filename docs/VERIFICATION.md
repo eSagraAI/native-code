@@ -14,7 +14,62 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2027-01-01**.
+Última actualización: **2027-01-02**.
+
+## MCP directos de connectors en el control de turno local (2027-01-02)
+
+Worktree `NativeCode-worktrees/nc-native-2840352092927171-1798898335053`
+(rama `nc/native-2840352092927171-1798898335053`, base `dev` `4d83889`).
+Windows 10.0.26300 x64.
+
+### Qué cambió
+
+- **Control de turno** (`crates/native-code-core/src/control.rs`):
+  `prepare_turn_for_runtime` añade los servidores directos de connectors
+  conectados (`direct_control_servers`) a `TurnControl.mcp` solo con la
+  capability `connectors` activa; `include_direct_connectors` ignora un
+  servicio ausente o credenciales sin resolver y nunca duplica un servidor del
+  registro (gana el del registro).
+- **Runtime local** (`crates/native-code-gpui/src/runtime.rs`): el control se
+  prepara después de resolver las capabilities efectivas y pasa
+  `capabilities.connectors`; así un Bot o hilo sin Connectors no recibe los MCP
+  directos y el gateway diferido `native_code_mcp` los incluye en
+  `find_tools`/`call_tool` (omp, Pi, OpenCode, ACP).
+- **Sin duplicados por harness** (`provider.rs`, `provider/acp.rs`,
+  `connectors_bridge.rs`): Claude, Codex y ACP omiten los servidores directos
+  que ya entrega `TurnControl.mcp`; los bindings de credenciales siguen en
+  variables de entorno (`NATIVE_CODE_MCP_<SERVER>_HEADER_N` /
+  `_ENV_N`), nunca en argv/config/JSON de gateway.
+- **Docs**: `docs/CONNECTORS.md` y `CHANGELOG.md` `[Unreleased]`.
+
+### Ejecutado (Windows x64, 2027-01-02)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | OK |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | OK (solo warning preexistente `store/shared.rs:127`) |
+| `cargo test ... -p native-code-core --lib --profile native-dev -- control::tests --test-threads=1` | 12 passed, 0 failed (incluye `connectors_direct_servers_join_turn_control_with_gateway_bindings`) |
+| `... -- connectors_bridge::tests` | 10 passed, 0 failed |
+| `... -- mcp_gateway::tests` | 7 passed, 0 failed |
+| `... -- provider::tests::connector_direct_servers_are_injected_once_in_codex_and_claude` | 1 passed, 0 failed |
+| `... -- provider::tests::control_layer` | 3 passed, 0 failed |
+| `... -- provider::acp::tests::` | 21 passed, 0 failed |
+| `... -- provider::pi::tests::` | 8 passed, 0 failed |
+| `npm run check:fast` | OK (32 tests: 29 pass, 3 skipped) |
+| `npm run check:repo` | OK (6 comprobaciones) |
+| `native-code.exe connectors list --json '{}'` (app instalada en ejecución) | OK: GitHub y Cloudflare conectados por MCP directo (`connected: true`, `backend: direct`) |
+
+### No ejecutado o límites
+
+- La app instalada en ejecución (`0.9.6`, PID ajeno al worktree) es anterior a
+  este cambio y no se reinició ni reemplazó (regla del hilo: no matar la app en
+  ejecución). Por eso no se lanzó un `sessions.start` real con omp contra el
+  binario nuevo; la inyección en `TurnControl.mcp` y en la config del gateway
+  queda cubierta por el test determinista de `control::tests`, sin token en
+  claro. El bridge remoto ya incluía los directos vía
+  `direct_control_servers` en `Gateway::for_servers`.
+- Solo Windows x64; no se tocaron `web/`, `main`, release ni
+  `crates/native-code-host`.
 
 ## Endurecimiento del relay y revocación al cerrar sesión (2027-01-01)
 

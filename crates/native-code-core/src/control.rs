@@ -530,6 +530,40 @@ pub fn prepare_turn(
     )
 }
 
+/// Production entry point for turns that may use connected apps: the direct
+/// MCP servers (GitHub, Google Workspace, Cloudflare, ...) join the registry
+/// servers only when the `connectors` capability is on. A missing connectors
+/// service or unresolved credentials leave the turn unchanged.
+pub fn prepare_turn_for_runtime(
+    kind: Kind,
+    cwd: &str,
+    disabled_skills: &[String],
+    text_only: bool,
+    connected_apps: bool,
+) -> TurnControl {
+    let mut control = prepare_turn(kind, cwd, disabled_skills, text_only);
+    if !text_only && connected_apps {
+        let service = crate::connectors::global();
+        include_direct_connectors(&mut control, service.as_deref());
+    }
+    control
+}
+
+/// Appends the direct MCP servers of connected apps to a prepared turn.
+/// Registry servers keep precedence on name collisions, so the same server is
+/// never injected twice; without a service the control payload is unchanged.
+pub fn include_direct_connectors(
+    control: &mut TurnControl,
+    service: Option<&crate::connectors::ConnectorsService>,
+) {
+    let Some(service) = service else { return };
+    for server in crate::connectors_bridge::direct_control_servers(service) {
+        if !control.mcp.iter().any(|known| known.name == server.name) {
+            control.mcp.push(server);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Ephemeral env bindings and per-harness payloads
 // ---------------------------------------------------------------------------
