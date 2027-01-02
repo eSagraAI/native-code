@@ -285,7 +285,13 @@ fn stop_on_signal(http: &Arc<Http>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn stop_on_signal(http: &Arc<Http>) -> Result<(), String> {
+    let http = http.clone();
+    crate::windows::on_console_stop(move || http.stop())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn stop_on_signal(_: &Arc<Http>) -> Result<(), String> {
     Ok(())
 }

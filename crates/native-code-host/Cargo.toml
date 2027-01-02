@@ -1,7 +1,7 @@
 [package]
 workspace = "../native-code-gpui"
 name = "native-code-host"
-description = "Runs Native Code sessions and Bots on a remote macOS or Linux machine"
+description = "Runs Native Code sessions and Bots on a remote macOS, Linux or Windows machine"
 version.workspace = true
 edition = "2024"
 license.workspace = true
