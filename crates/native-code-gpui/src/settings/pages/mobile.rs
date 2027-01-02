@@ -25,8 +25,6 @@ use std::{
 
 /// Tailwind's emerald-500.
 const EMERALD: u32 = 0x10b981;
-/// The public TestFlight invite for the iPhone beta.
-const TESTFLIGHT_URL: &str = "https://testflight.apple.com/join/xdwX38bB";
 /// How long Pair phone waits for the desktop to listen and make a code.
 const PAIRING_WAIT: Duration = Duration::from_secs(15);
 /// PairPhoneDialog.tsx's LINEUP: mascots fanning out from the middle,
@@ -353,12 +351,6 @@ impl SettingsView {
             .items_center()
             .gap_2()
             .child(
-                secondary_button("mobile-testflight", "Get the iPhone app", false, false)
-                    .debug_selector(|| "mobile-testflight".into())
-                    .bg(gpui::transparent_black())
-                    .on_click(|_, _, cx| cx.open_url(TESTFLIGHT_URL)),
-            )
-            .child(
                 secondary_button("pair-phone", "Pair phone", false, !can_pair)
                     .debug_selector(|| "pair-phone".into())
                     .when(can_pair, |d| {
@@ -371,7 +363,7 @@ impl SettingsView {
             false,
             titled(
                 "Phones",
-                "The iPhone app is an invite-only beta on TestFlight.",
+                "Pair a phone to follow your threads from this computer.",
             ),
             None,
             Some(action),

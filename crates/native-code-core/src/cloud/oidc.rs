@@ -95,15 +95,21 @@ fn read_bounded(response: ureq::Response, limit: u64) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-fn transport_detail(error: &ureq::Transport) -> String {
-    error
+pub(super) fn transport_detail(error: &ureq::Transport) -> String {
+    let message = error
         .message()
         .map(str::trim)
         .filter(|message| !message.is_empty())
-        .unwrap_or("connection failed")
-        .chars()
-        .take(160)
-        .collect()
+        .map(str::to_owned)
+        .or_else(|| {
+            // IO errors carry no `message`, only a source (reset, timeout, TLS).
+            std::error::Error::source(error)
+                .map(|source| source.to_string())
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        })
+        .unwrap_or_else(|| "connection failed".to_owned());
+    message.chars().take(160).collect()
 }
 
 fn offline_error(error: &ureq::Transport) -> String {
