@@ -1616,6 +1616,131 @@ mod tests {
     }
 
     #[test]
+    fn connectors_direct_servers_join_turn_control_with_gateway_bindings() {
+        use crate::connectors::{ConnectorsService, DetectInput};
+        use crate::mcp_gateway::{config_for, GatewayTransport};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let token = "cf_control_fixture_token_123456";
+        let service = ConnectorsService::start_with(
+            dir.path().join("connectors"),
+            Arc::new(crate::connectors::http::UreqTransport::new()),
+            None,
+            DetectInput {
+                env: HashMap::from([("CLOUDFLARE_API_TOKEN".into(), token.to_owned())]),
+                home: dir.path().to_path_buf(),
+                gh_bin: None,
+                uvx_bin: None,
+                gcloud_bin: None,
+            },
+            None,
+        )
+        .unwrap();
+        let registry_path = dir.path().join("mcp-servers.json");
+        let make_control = || {
+            prepare_turn_with(
+                Kind::Omp,
+                &dir.path().to_string_lossy(),
+                &[],
+                &ControlPrefs::default(),
+                ControlRoots {
+                    registry: Some(&registry_path),
+                    library: None,
+                    data_dir: Some(dir.path()),
+                },
+                false,
+            )
+        };
+
+        // The connector server joins the turn control lazily, so the gateway
+        // exposes it through find_tools/call_tool like registry servers.
+        let mut control = make_control();
+        assert!(control.mcp.is_empty());
+        include_direct_connectors(&mut control, Some(&service));
+        let cloudflare = control
+            .mcp
+            .iter()
+            .find(|server| server.name == "cloudflare")
+            .expect("cloudflare direct server");
+        assert!(cloudflare.tool_loading.is_lazy());
+        assert!(control.has_lazy_mcp());
+        match &cloudflare.transport {
+            ResolvedTransport::Http { url, headers } => {
+                assert_eq!(url, crate::connectors::CLOUDFLARE_MCP_URL);
+                assert_eq!(headers[0].0, "Authorization");
+                assert_eq!(headers[0].1, format!("Bearer {token}"));
+            }
+            other => panic!("cloudflare must be HTTP, got {other:?}"),
+        }
+
+        // The staged gateway config carries only the binding, never the token.
+        let config = config_for(&control.mcp);
+        let encoded = serde_json::to_string(&config).unwrap();
+        assert!(!encoded.contains(token), "{encoded}");
+        let server = config
+            .servers
+            .iter()
+            .find(|server| server.name == "cloudflare")
+            .expect("gateway cloudflare server");
+        match &server.transport {
+            GatewayTransport::Http { url, headers } => {
+                assert_eq!(url, crate::connectors::CLOUDFLARE_MCP_URL);
+                assert_eq!(headers.len(), 1);
+                assert_eq!(headers[0].key, "Authorization");
+                assert_eq!(headers[0].env, "NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0");
+            }
+            other => panic!("gateway cloudflare must be HTTP, got {other:?}"),
+        }
+        let mut command = Command::new("provider");
+        apply_bindings(&mut command, cloudflare);
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            env["NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0"],
+            format!("Bearer {token}")
+        );
+
+        // A registry server with the same name wins; merging never duplicates.
+        let mut registry = mcp_registry::McpRegistry::default();
+        let mut def: McpServerDef = serde_json::from_value(serde_json::json!({
+            "name": "cloudflare",
+            "transport": {"type": "stdio", "command": "docker", "args": ["run"]}
+        }))
+        .unwrap();
+        def = def.normalize().unwrap();
+        registry.add(def).unwrap();
+        mcp_registry::save_at(&registry_path, &registry).unwrap();
+        let mut control = make_control();
+        include_direct_connectors(&mut control, Some(&service));
+        assert_eq!(
+            control
+                .mcp
+                .iter()
+                .filter(|server| server.name == "cloudflare")
+                .count(),
+            1
+        );
+        assert!(matches!(
+            control.mcp[0].transport,
+            ResolvedTransport::Stdio { .. }
+        ));
+
+        // Missing service is graceful.
+        mcp_registry::save_at(&registry_path, &mcp_registry::McpRegistry::default()).unwrap();
+        let mut plain = make_control();
+        include_direct_connectors(&mut plain, None);
+        assert!(plain.mcp.is_empty());
+    }
+
+    #[test]
     fn prepare_turn_reads_registry_and_skips_unresolved_vault_refs() {
         let data = tempfile::tempdir().unwrap();
         let path = mcp_registry::path_for_data(data.path());
