@@ -51,7 +51,7 @@
 | --- | --- |
 | `crates/native-code-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
 | `crates/native-code-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
-| `crates/native-code-host/` | Host de máquinas remotas (macOS y Linux): sesiones, agentes y Bots que corren allí. Reutiliza `native-code-core`. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y el [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md). |
+| `crates/native-code-host/` | Host de máquinas remotas (macOS, Linux y Windows): sesiones, agentes y Bots que corren allí. Reutiliza `native-code-core`. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y el [ADR 0008](adr/0008-host-propio-para-maquinas-remotas.md). |
 | `crates/native-code-cloud-protocol/` | Protocolo E2E del relay (X25519, HKDF-SHA256 y AES-256-GCM): handshake con clave fijada, frames de petición/respuesta cifrados, límites y API para host y escritorio. Ver [`CLOUD.md`](CLOUD.md) y el [ADR 0009](adr/0009-cuentas-propias-y-relay.md). |
 | `services/relay/` | Servicio `nativecode-relay` (API de cuentas y máquinas + relay WebSocket opaco), con workspace Cargo y `Cargo.lock` propios; la app no lo compila. Ver [`CLOUD.md`](CLOUD.md) y [`services/relay/README.md`](../services/relay/README.md). |
 | `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `native-code-core`. |
@@ -152,8 +152,8 @@
   escribe `latest.json`, verifica con el ejemplo Rust `verify_native_update` y
   publica con `gh release create` (`--dry-run` omite solo la publicación). Los
   paquetes del host remoto se compilan en local con `scripts/package-host.sh`
-  (macOS y Linux) y `npm run release` los toma de `dist/host` verificando su
-  SHA-256.
+  (macOS y Linux) y `scripts/package-host-windows.ps1` (Windows x64), y
+  `npm run release` los toma de `dist/host` verificando su SHA-256.
 
 ## Motores personalizados y transporte OpenAI-compatible
 

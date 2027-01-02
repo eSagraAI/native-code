@@ -1,13 +1,13 @@
 //! Keeps the host running in the background: a launchd agent on macOS, a
-//! systemd user service on Linux, and a detached process where neither exists.
+//! systemd user service on Linux, a per-user Run entry on Windows, and a
+//! detached process where none of those exists.
 use crate::home::{Home, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
-#[cfg(unix)]
 use std::{
     path::PathBuf,
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 const READY_WITHIN: Duration = Duration::from_secs(20);
@@ -18,10 +18,13 @@ mod manager;
 #[cfg(target_os = "linux")]
 #[path = "service/systemd.rs"]
 mod manager;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+#[path = "service/windows.rs"]
+mod manager;
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod manager {
     use super::*;
-    const UNSUPPORTED: &str = "Native Code Host runs as a service on macOS and Linux only";
+    const UNSUPPORTED: &str = "Native Code Host runs as a service on macOS, Linux and Windows only";
     pub const KIND: &str = "none";
     pub fn installed() -> Result<bool, String> {
         Ok(false)
@@ -67,8 +70,13 @@ pub fn announce(home: &Home, port: u16) -> Result<(), String> {
     write_private(&home.running(), json!(running).to_string().as_bytes())
 }
 
-#[cfg(unix)]
 fn run(command: &mut Command) -> Result<Output, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Do not flash a console window when the CLI runs `reg` from a GUI shell.
+        command.creation_flags(0x0800_0000);
+    }
     command
         .stdin(std::process::Stdio::null())
         .output()
@@ -80,7 +88,6 @@ fn run(command: &mut Command) -> Result<Output, String> {
         })
 }
 
-#[cfg(unix)]
 fn text(output: &Output) -> String {
     let text = if output.stderr.is_empty() {
         &output.stdout
@@ -90,7 +97,6 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(text).trim().to_owned()
 }
 
-#[cfg(unix)]
 /// The program the service starts: the installer's launcher when this copy
 /// was installed, so an update only has to move the launcher.
 fn program(home: &Home) -> PathBuf {
@@ -202,6 +208,27 @@ fn detach(home: &Home, port: u16) -> Result<(), String> {
         .map_err(|error| format!("Cannot start the host: {error}"))
 }
 
+/// Starts the host outside any service manager, in its own session.
+#[cfg(target_os = "windows")]
+fn detach(home: &Home, port: u16) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    crate::windows::detach_standard_handles();
+    let log = crate::home::private_file(&home.log())?;
+    let mut command = Command::new(program(home));
+    command
+        .args(["serve", "--port", &port.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|error| error.to_string())?)
+        .stderr(log)
+        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Cannot start the host: {error}"))
+}
+
 /// Asks a host no service manager owns to finish and leave.
 #[cfg(target_os = "linux")]
 fn terminate(home: &Home) {
@@ -210,6 +237,14 @@ fn terminate(home: &Home) {
         unsafe {
             libc::kill(running.pid as i32, libc::SIGTERM);
         }
+    }
+}
+
+/// Ends a host no service manager owns on Windows.
+#[cfg(target_os = "windows")]
+fn terminate(home: &Home) {
+    if let Some(running) = running(home) {
+        crate::windows::terminate_process(running.pid);
     }
 }
 

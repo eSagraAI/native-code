@@ -16,6 +16,59 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2027-01-02**.
 
+## Host Windows x64 (2027-01-02)
+
+Worktree `NativeCode-worktrees/nc-native-2047445919014219-1798897989861`
+(rama `nc/native-2047445919014219-1798897989861`, base `dev` `4d83889`,
+Native Code v0.9.6). Windows 10.0.26300 x64, Rust 1.100.1 MSVC.
+
+### Qué cambió
+
+- `crates/native-code-host/src/service/windows.rs` y `src/windows.rs`: manager
+  de servicio para Windows sin administrador (valor `Native Code Host` en
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), inicio desacoplado con
+  `DETACHED_PROCESS | CREATE_NO_WINDOW`, parada con `TerminateProcess`, manejo
+  de Ctrl+C/Ctrl+Break/cierre con `SetConsoleCtrlHandler` y limpieza de
+  `HANDLE_FLAG_INHERIT` en los std handles para que el hijo desacoplado no
+  retenga la tubería de salida del CLI. `service/windows.rs` sustituye la
+  alternativa `schtasks /SC ONLOGON`, que devuelve «Acceso denegado» sin token
+  elevado.
+- `relay::serve` marca el relay activo con un lock de archivo (`relay.running`)
+  en lugar de sondear el PID: Windows reutiliza PIDs cortos y `relay status`
+  podía ver su propio PID reciclado como vivo.
+- `scripts/package-host-windows.ps1` empaqueta
+  `native-code-host-windows-x64.zip` (release sin LTO, strip, 16 CGUs, versión
+  comprobada) con `native-code-host.exe`, `LICENSE`, `NOTICE` y
+  `docs/licenses/LICENSE-CUA-DRIVER-MIT` más su `.sha256`;
+  `scripts/release-native.mjs` lo exige y publica como quinto paquete del host.
+- Documentación: `docs/REMOTE_ACCESS.md`, `docs/CLOUD.md`,
+  `docs/RELEASES.md`, `docs/DEVELOPMENT.md`, `docs/ARCHITECTURE.md` y
+  `CHANGELOG.md` `[Unreleased]`.
+
+### Comandos y resultados reales (después del último cambio)
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --locked --all-targets --profile native-dev` | **OK** (solo warning preexistente de `native-code-core/src/store/shared.rs:127` y `tests/relay.rs:88`) |
+| `cargo test --locked --profile native-dev -p native-code-host` | **31 passed, 0 failed** (lib 16, host 9, relay 6; `tests/ssh.rs` omitido por falta de `NATIVE_CODE_TEST_SSH_TARGET`) |
+| `npm run check:fast` | **OK** — 32 tests: 29 pass, 3 skipped (macOS), 0 fail |
+| `npm run check:repo` | **OK — 6 comprobaciones** |
+| `scripts/package-host-windows.ps1 --out <temp>` | **OK** — `native-code-host-windows-x64.zip` (9.758.378 bytes, SHA-256 `0cd1d24d…2fbc2`) y `.sha256` verificado con `sha256sum -c`; entradas `native-code-host.exe`, `LICENSE`, `NOTICE`, `docs/licenses/LICENSE-CUA-DRIVER-MIT`; `--version` = `0.9.6` |
+| Manual local: `relay key --json`, `relay status --json`, `relay enroll` de prueba y `serve --port 41297 --no-relay` | **OK** — `POST /rpc` responde `401`; `relay status` pasa de `running=false` a `running=true` con el host vivo y vuelve a `false` tras matarlo |
+| Manual local: `service install --port 41298`, `service status`, `service restart`, `reg query` y `service uninstall` (HOME temporal) | **OK** — arranca, conserva el puerto al reiniciar, crea/borra el valor de `HKCU\...\Run` y deja `installed=false`, `running=false` |
+| Manual local: Ctrl+Break a `serve` en consola nueva (`GenerateConsoleCtrlEvent`) | **OK** — sale con código 0, escribe `Stopping` y borra `running.json` |
+
+### No ejecutado o límites
+
+- No se probó contra el relay real `wss://relay.nativecode.zeryn.pro` (sin
+  credenciales de máquina); sí el E2E loopback del host y `native-tls`
+  (SChannel) compilado en Windows.
+- `tests/ssh.rs` se omite en Windows sin `NATIVE_CODE_TEST_SSH_TARGET`; la app
+  sigue sin instalar hosts Windows por SSH (se emparejan por el relay o URL).
+- No se compiló ni ejecutó en macOS/Linux en este hilo; los caminos Unix de
+  `service.rs`/`home.rs` conservan sus `cfg` y no se añadieron dependencias.
+
 ## MCP directos de connectors en el control de turno local (2027-01-02)
 
 Worktree `NativeCode-worktrees/nc-native-2840352092927171-1798898335053`

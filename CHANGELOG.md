@@ -7,6 +7,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Added
+
+- **Windows host.** `native-code-host` now builds and runs natively on Windows
+  x64 (MSVC): `relay key|enroll|status|unlink`, loopback `serve`, relay over
+  WSS with `native-tls` (SChannel), Ctrl+C/close handling, detached start and
+  Win32 process termination, and `service install|status|restart|uninstall`
+  backed by the per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+  entry (no administrator rights needed; the host starts at sign-in and `serve`
+  enables the relay automatically when `relay.json` exists).
+  `scripts/package-host-windows.ps1` builds and packages
+  `native-code-host-windows-x64.zip` plus its `.sha256`, and the release flow
+  now requires and publishes it alongside the macOS/Linux host packages. SSH
+  automatic install from the app remains macOS/Linux; Windows hosts pair
+  through **Add machine → Connect through the relay** (or Connect by URL).
+
 ### Fixed
 
 - **Connected-app direct MCP servers now reach every local turn as native
