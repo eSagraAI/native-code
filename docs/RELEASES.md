@@ -46,6 +46,7 @@ El proceso local (`npm run release`) genera en `dist/v<versión>/`:
 | `SHA256SUMS.txt` | SHA-256 de portable e instalador en formato `sha256sum` (`<hex>  <archivo>`). |
 | `latest.json` | Feed de actualizaciones JSON firmado (ver abajo). |
 | `native-code-host-{darwin,linux}-{x64,arm64}.tar.gz` y su `.sha256` | Native Code Host: lo que la app instala en un Mac o Linux al añadirlo. |
+| `native-code-host-windows-x64.zip` y su `.sha256` | Native Code Host para Windows x64 (`native-code-host.exe`); se usa por el relay o por URL, sin instalador automático. |
 | `native-code-<versión>-linux-x64.tar.gz`, `native-code_<versión>_amd64.deb`, `NativeCode_<versión>_amd64.AppImage` | App de Linux. Solo con `--linux-packages` (ver [App de Linux](#app-de-linux)). |
 | `NativeCode_<versión>_{x64,arm64}.dmg` y `.zip` o `.app.tar.gz` (con su `.sha256`) | App de macOS. Solo con `--macos-packages` (ver [App de macOS](#app-de-macos)). |
 | `RELEASE_NOTES.md` | Notas de la release para `gh release create --notes-file`. |
@@ -230,9 +231,9 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
 3. Ejecuta la verificación local (`npm run check`; como mínimo `check:fast`,
    `fmt`, Clippy y tests dirigidos) y registra los resultados reales en
    [`VERIFICATION.md`](VERIFICATION.md).
-4. Compila los cuatro paquetes del host en tus equipos (ver «Paquetes del
+4. Compila los cinco paquetes del host en tus equipos (ver «Paquetes del
    host») y cópialos a `dist/host` en Windows, o pásalos con
-   `--host-packages <carpeta>`. Deben estar los cuatro `.tar.gz` y sus
+   `--host-packages <carpeta>`. Deben estar los cinco paquetes y sus
    `.sha256`:
 
    ```sh
@@ -249,6 +250,9 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    # (una vez: apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
    #  y rustup target add aarch64-unknown-linux-gnu)
    scripts/package-host.sh --arch arm64 --out dist/host
+
+   # Windows x64: en el PC de la release (PowerShell)
+   powershell -ExecutionPolicy Bypass -File scripts/package-host-windows.ps1 --out dist/host
    ```
 
 5. Prueba en seco el release (no publica nada; sin clave usa una clave efímera
@@ -261,7 +265,7 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    npm run release -- --dry-run
    ```
 
-   El script exige los cuatro paquetes del host y su SHA-256, compila release
+   El script exige los cinco paquetes del host y su SHA-256, compila release
    con `NATIVE_CODE_UPDATER_PUBKEY` incrustada, empaqueta con NSIS, aplica
    Authenticode si está configurado, genera `SHA256SUMS.txt`, `latest.json` y
    `RELEASE_NOTES.md`, y verifica el feed y el instalador con
@@ -274,7 +278,7 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
    npm run release
    ```
 
-   Sin `--dry-run` el script exige la clave privada, los cuatro paquetes del
+   Sin `--dry-run` el script exige la clave privada, los cinco paquetes del
    host en `dist/host` (o `--host-packages <carpeta>`) con su SHA-256
    verificado, comprueba que el árbol esté limpio y el tag no exista, y ejecuta
    `gh release create vX.Y.Z` con el portable, el instalador, `SHA256SUMS.txt`,
@@ -288,7 +292,13 @@ en `PATH`, árbol limpio y commit ya empujado a `dev`/`main` según el flujo.
 No hay GitHub Actions: `scripts/package-host.sh` compila `native-code-host` en
 la máquina donde se ejecuta y deja `native-code-host-<os>-<arch>.tar.gz` y su
 `.sha256` en `--out` (por defecto `dist/host`). Con `--arch` compila la otra
-arquitectura:
+arquitectura. En Windows x64, `scripts/package-host-windows.ps1` compila en
+release sin LTO con el mismo perfil (`CARGO_PROFILE_RELEASE_STRIP=symbols`,
+`LTO=false`, `CODEGEN_UNITS=16`), comprueba `--version` contra la versión del
+workspace y deja `native-code-host-windows-x64.zip` (con
+`native-code-host.exe`, `LICENSE`, `NOTICE` y
+`docs/licenses/LICENSE-CUA-DRIVER-MIT`) más su `.sha256` en `--out` (o `-Out`,
+por defecto `dist/host`):
 
 - **Mac Intel** (`darwin-x64`): `scripts/package-host.sh`; y `darwin-arm64` con
   `scripts/package-host.sh --arch arm64` tras
@@ -305,8 +315,13 @@ arquitectura:
   (frente a ~45 min con emulación) y el binario pide glibc 2.30 o posterior
   (Ubuntu 20.04+, Debian 11+, RHEL 9+). Si necesitas glibc 2.28 también en
   arm64, usa `almalinux:8` con `--platform linux/arm64` (emulado con qemu).
+- **Windows x64** (`windows-x64`): `powershell -ExecutionPolicy Bypass -File
+  scripts/package-host-windows.ps1 --out dist/host` con Rust MSVC en Windows
+  x64. El paquete no lleva updater (como el resto de hosts): la app no lo
+  instala por SSH; se descomprime y se usa con `native-code-host.exe relay key`
+  y `service install` (ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)).
 
-Copia los cuatro paquetes (con sus `.sha256`) a `dist/host` en el PC de la
+Copia los cinco paquetes (con sus `.sha256`) a `dist/host` en el PC de la
 release. `npm run release` comprueba antes de compilar que están todos y que
 cada SHA-256 coincide; si falta alguno o no cuadra, se detiene.
 
