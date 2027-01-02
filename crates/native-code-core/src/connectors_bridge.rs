@@ -715,6 +715,16 @@ pub fn acp_servers(environment: &HashMap<String, String>) -> Value {
 }
 
 pub fn configure_codex(command: &mut std::process::Command, environment: &HashMap<String, String>) {
+    configure_codex_skipping(command, environment, &[]);
+}
+
+/// Same as [`configure_codex`], leaving out direct servers already delivered
+/// through the turn control payload (registry precedence, no duplicate keys).
+pub fn configure_codex_skipping(
+    command: &mut std::process::Command,
+    environment: &HashMap<String, String>,
+    skip_direct: &[String],
+) {
     if configured(environment) {
         for (key, value) in [
             ("command", json!(environment[ENV_EXECUTABLE])),
@@ -735,7 +745,7 @@ pub fn configure_codex(command: &mut std::process::Command, environment: &HashMa
                 bearer_env,
                 ..
             } => {
-                if environment.contains_key(&bearer_env) {
+                if environment.contains_key(&bearer_env) && !skip_direct.contains(&name) {
                     for (key, value) in [
                         ("url", json!(url)),
                         ("bearer_token_env_var", json!(bearer_env)),
@@ -750,7 +760,9 @@ pub fn configure_codex(command: &mut std::process::Command, environment: &HashMa
                 args,
                 env,
             } => {
-                if env.iter().all(|key| environment.contains_key(key)) {
+                if env.iter().all(|key| environment.contains_key(key))
+                    && !skip_direct.contains(&name)
+                {
                     for (key, value) in [
                         ("command", json!(binary)),
                         ("args", json!(args)),

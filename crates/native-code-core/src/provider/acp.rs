@@ -156,6 +156,18 @@ impl Protocol {
     /// The native visual tools, plus a Bot's app tool.
     fn mcp_servers(&self) -> Value {
         let settings = &self.request.settings;
+        let control_names: Vec<&str> = settings
+            .control
+            .as_ref()
+            .filter(|_| !settings.text_only)
+            .map(|control| {
+                control
+                    .mcp
+                    .iter()
+                    .map(|server| server.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut servers = crate::visual_bridge::acp_servers(&settings.environment);
         if let Some(list) = servers.as_array_mut() {
             if let Some(interact) = crate::interact::acp_servers(&settings.environment).as_array() {
@@ -194,7 +206,16 @@ impl Protocol {
             if let Some(connectors) =
                 crate::connectors_bridge::acp_servers(&settings.environment).as_array()
             {
-                list.extend(connectors.iter().cloned());
+                for server in connectors {
+                    let name = server["name"].as_str().unwrap_or_default();
+                    // Direct connector servers in the control payload are
+                    // delivered once (gateway or eager) like registry servers.
+                    if name != crate::connectors_bridge::MCP_SERVER && control_names.contains(&name)
+                    {
+                        continue;
+                    }
+                    list.push(server.clone());
+                }
             }
         }
         if let (Some(list), Some(app)) = (
@@ -2020,6 +2041,92 @@ mod tests {
             "RULES-SYSTEM-V2\n\nHello"
         );
         assert_eq!(p.acp_prompt_blocks().unwrap()[0]["text"], "Hello");
+    }
+
+    #[test]
+    fn direct_connector_servers_are_delivered_once_by_the_control_payload() {
+        use std::collections::HashMap;
+        let data = tempfile::tempdir().unwrap();
+        let token = "cf_acp_fixture_token_123456";
+        let mut environment = HashMap::from([
+            (
+                "NATIVE_CODE_CONNECTORS_ENDPOINT".into(),
+                "127.0.0.1:9".into(),
+            ),
+            ("NATIVE_CODE_CONNECTORS_TOKEN".into(), "token".into()),
+            ("NATIVE_CODE_CONNECTORS_SESSION".into(), "1".into()),
+            (
+                "NATIVE_CODE_CONNECTORS_EXECUTABLE".into(),
+                "/test/native-code".into(),
+            ),
+            (
+                crate::connectors::CLOUDFLARE_TOKEN_ENV.into(),
+                token.to_owned(),
+            ),
+        ]);
+        environment.insert(
+            crate::connectors_bridge::ENV_DIRECT_MCP.into(),
+            json!([{
+                "transport": "http",
+                "name": "cloudflare",
+                "url": crate::connectors::CLOUDFLARE_MCP_URL,
+                "bearer_env": crate::connectors::CLOUDFLARE_TOKEN_ENV,
+            }])
+            .to_string(),
+        );
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.environment = environment;
+        p.request.settings.control = Some(crate::control::TurnControl {
+            mcp: vec![crate::control::ControlMcpServer {
+                name: "cloudflare".into(),
+                description: None,
+                transport: crate::mcp_registry::ResolvedTransport::Http {
+                    url: crate::connectors::CLOUDFLARE_MCP_URL.into(),
+                    headers: vec![("Authorization".into(), format!("Bearer {token}"))],
+                },
+                timeout_ms: 30_000,
+                tool_loading: crate::mcp_registry::ToolLoading::Lazy,
+            }],
+            skills: Vec::new(),
+            instructions: String::new(),
+            warnings: Vec::new(),
+            data_dir: Some(data.path().to_path_buf()),
+            lazy_mcp: true,
+        });
+
+        // Deferred: the bridge stays, while cloudflare lives only in the
+        // gateway config with an environment binding (not the token).
+        let servers = p.mcp_servers();
+        let list = servers.as_array().unwrap();
+        assert_eq!(
+            list.iter()
+                .filter(|server| server["name"] == "cloudflare")
+                .count(),
+            0
+        );
+        assert!(list
+            .iter()
+            .any(|server| server["name"] == crate::connectors_bridge::MCP_SERVER));
+        let gateway = list
+            .iter()
+            .find(|server| server["name"] == crate::mcp_gateway::SERVER)
+            .expect("gateway server");
+        let config_path = gateway["args"][2].as_str().unwrap();
+        let config = std::fs::read_to_string(config_path).unwrap();
+        assert!(config.contains("\"cloudflare\""));
+        assert!(config.contains("NATIVE_CODE_MCP_CLOUDFLARE_HEADER_0"));
+        assert!(!config.contains(token));
+
+        // Eager: control lists it once and the old bridge entry is skipped.
+        p.request.settings.control.as_mut().unwrap().lazy_mcp = false;
+        let servers = p.mcp_servers();
+        let list = servers.as_array().unwrap();
+        let cloudflare: Vec<_> = list
+            .iter()
+            .filter(|server| server["name"] == "cloudflare")
+            .collect();
+        assert_eq!(cloudflare.len(), 1);
+        assert_eq!(cloudflare[0]["type"], "http");
     }
 
     #[test]

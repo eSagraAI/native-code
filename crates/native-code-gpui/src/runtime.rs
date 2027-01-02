@@ -1266,22 +1266,6 @@ fn run_turn_using(
                 } else {
                     None
                 };
-            if control_ready {
-                settings.control = Some(native_code_core::control::prepare_turn(
-                    kind,
-                    cwd,
-                    disabled_skills,
-                    settings.text_only,
-                ));
-                if let (Some(operator), Some(control)) =
-                    (&operator_prompt, settings.control.as_mut())
-                {
-                    if !control.instructions.trim().is_empty() {
-                        control.instructions.push_str("\n\n");
-                    }
-                    control.instructions.push_str(operator);
-                }
-            }
             let mut prompt = if custom_engine.is_some() {
                 native_code_core::composer::prepare_prompt_for(
                     &prompt,
@@ -1386,6 +1370,28 @@ fn run_turn_using(
                 }
                 router.filter(|_| capabilities.computer)
             });
+            // Native Code's control layer (MCP registry plus connected-app
+            // direct servers, unified skills and instructions) is prepared after
+            // the effective capabilities are known, so a session without the
+            // connectors capability never receives direct connector servers.
+            // Transport-only: never saved.
+            if control_ready {
+                settings.control = Some(native_code_core::control::prepare_turn_for_runtime(
+                    kind,
+                    cwd,
+                    disabled_skills,
+                    settings.text_only,
+                    capabilities.connectors,
+                ));
+                if let (Some(operator), Some(control)) =
+                    (&operator_prompt, settings.control.as_mut())
+                {
+                    if !control.instructions.trim().is_empty() {
+                        control.instructions.push_str("\n\n");
+                    }
+                    control.instructions.push_str(operator);
+                }
+            }
             let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
                 || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
             // Native questions and the per-thread plan are core agent<->human
