@@ -79,6 +79,7 @@ const requiredFiles = [
   "docs/adr/0006-gestion-fork-gpui.md",
   "docs/adr/0008-host-propio-para-maquinas-remotas.md",
   "scripts/package-host.sh",
+  "scripts/package-host-windows.ps1",
   "scripts/package-linux.sh",
   "scripts/package-macos.sh",
   "scripts/linux/Dockerfile",

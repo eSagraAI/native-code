@@ -47,7 +47,12 @@ impl Home {
     }
     /// The launcher the installer keeps pointing at the current version.
     pub fn launcher(&self) -> PathBuf {
-        self.root.join("bin").join("native-code-host")
+        let name = if cfg!(windows) {
+            "native-code-host.exe"
+        } else {
+            "native-code-host"
+        };
+        self.root.join("bin").join(name)
     }
 
     /// Held for the life of a serving host. The kernel releases it on a crash.
@@ -83,6 +88,7 @@ pub fn private_dir(path: &Path) -> Result<(), String> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("Cannot protect {}: {error}", path.display()))?;
     }
+    // Windows inherits the signed-in user's profile ACL; no extra mode bits.
     Ok(())
 }
 
@@ -94,6 +100,7 @@ pub fn private_file(path: &Path) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    // Windows inherits the profile ACL for files created under it.
     options
         .open(path)
         .map_err(|error| format!("Cannot open {}: {error}", path.display()))
@@ -107,4 +114,36 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
     std::io::Write::write_all(&mut file, contents).map_err(|error| error.to_string())?;
     drop(file);
     std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_lock_is_exclusive_and_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(dir.path().join("host"))).unwrap();
+        let owner = home.own().unwrap();
+        assert!(home.own().is_err());
+        drop(owner);
+        assert!(home.own().is_ok());
+    }
+
+    #[test]
+    fn launcher_uses_the_platform_executable_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(dir.path().join("host"))).unwrap();
+        let name = home
+            .launcher()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if cfg!(windows) {
+            assert_eq!(name, "native-code-host.exe");
+        } else {
+            assert_eq!(name, "native-code-host");
+        }
+    }
 }

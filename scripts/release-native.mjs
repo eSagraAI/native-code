@@ -99,8 +99,9 @@ function printHelp() {
   --binary <ruta>       Usa un ejecutable concreto (implica no compilar)
   --out-dir <ruta>      Directorio de salida (por defecto dist/v<versión>)
   --notes-file <ruta>   Notas de release en Markdown (por defecto CHANGELOG)
-  --host-packages <dir> Carpeta con los cuatro paquetes de Native Code Host ya
-                        compilados (native-code-host-*.tar.gz y su .sha256);
+  --host-packages <dir> Carpeta con los cinco paquetes de Native Code Host ya
+                        compilados (native-code-host-*.tar.gz,
+                        native-code-host-windows-x64.zip y su .sha256);
                         por defecto dist/host. Ver docs/RELEASES.md.
   --linux-packages <dir> Añade la app de Linux: tarball, .deb y AppImage de
                         scripts/package-linux.sh con su .sha256.
@@ -180,8 +181,12 @@ ${notes.trim()}
 - Ejecutable portable: \`${portableName}\`
 ${linuxDownloads}${macosList}- Checksums: \`SHA256SUMS.txt\`
 - Feed de actualizaciones firmado: \`latest.json\`
-- \`native-code-host-*.tar.gz\`: lo que Native Code instala en un Mac o Linux al
-  añadirlo en Ajustes → Connections; no hace falta descargarlo a mano
+- \`native-code-host-{darwin,linux}-{x64,arm64}.tar.gz\`: lo que Native Code
+  instala en un Mac o Linux al añadirlo en Ajustes → Connections; no hace falta
+  descargarlo a mano
+- \`native-code-host-windows-x64.zip\`: Native Code Host para Windows x64; se
+  descomprime y se ejecuta \`native-code-host.exe relay key\` /
+  \`service install\` (ver docs/REMOTE_ACCESS.md)
 
 ## Requisitos
 
@@ -197,18 +202,19 @@ export const HOST_PACKAGES = [
   "native-code-host-darwin-arm64.tar.gz",
   "native-code-host-linux-x64.tar.gz",
   "native-code-host-linux-arm64.tar.gz",
+  "native-code-host-windows-x64.zip",
 ];
 
-/** Checks the four host packages exist next to their `.sha256` and the digests match. */
+/** Checks the five host packages exist next to their `.sha256` and the digests match. */
 export function verifyHostPackages(from) {
   if (!existsSync(from)) {
     throw new Error(
-      `La carpeta de paquetes del host no existe: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+      `La carpeta de paquetes del host no existe: ${from}. Compila los cinco con scripts/package-host.sh y scripts/package-host-windows.ps1 (ver docs/RELEASES.md).`,
     );
   }
   if (!statSync(from).isDirectory()) {
     throw new Error(
-      `La ruta de paquetes del host no es un directorio: ${from}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+      `La ruta de paquetes del host no es un directorio: ${from}. Compila los cinco con scripts/package-host.sh y scripts/package-host-windows.ps1 (ver docs/RELEASES.md).`,
     );
   }
   const missing = HOST_PACKAGES.flatMap((filename) => [filename, `${filename}.sha256`]).filter(
@@ -216,7 +222,7 @@ export function verifyHostPackages(from) {
   );
   if (missing.length) {
     throw new Error(
-      `Faltan paquetes del host en ${from}: ${missing.join(", ")}. Compila los cuatro con scripts/package-host.sh (ver docs/RELEASES.md).`,
+      `Faltan paquetes del host en ${from}: ${missing.join(", ")}. Compila los cinco con scripts/package-host.sh y scripts/package-host-windows.ps1 (ver docs/RELEASES.md).`,
     );
   }
   return HOST_PACKAGES.map((filename) => ({ filename, sha256: checkedSha256(from, filename) }));
@@ -361,7 +367,7 @@ export async function releaseNative(argv = process.argv.slice(2), env = process.
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`Repositorio de release inválido: ${repo}`);
   }
-  // Falla antes de compilar si no están los cuatro paquetes locales del host o
+  // Falla antes de compilar si no están los cinco paquetes locales del host o
   // su SHA-256 no coincide; la release siempre los incluye todos.
   const hostPackagesDir = options.hostPackages
     ? resolve(options.hostPackages)

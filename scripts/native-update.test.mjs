@@ -475,9 +475,10 @@ test("the release carries every host package and refuses a damaged or missing on
     assert.throws(() => verifyHostPackages(join(dir, "not-a-dir")), /no es un directorio/);
     await mkdir(from);
     await mkdir(out);
+    assert.ok(HOST_PACKAGES.includes("native-code-host-windows-x64.zip"));
     assert.throws(
       () => verifyHostPackages(from),
-      /Faltan paquetes del host.*native-code-host-darwin-x64\.tar\.gz.*native-code-host-linux-arm64\.tar\.gz/,
+      /Faltan paquetes del host.*native-code-host-darwin-x64\.tar\.gz.*native-code-host-linux-arm64\.tar\.gz.*native-code-host-windows-x64\.zip/,
     );
     for (const name of HOST_PACKAGES) {
       await writeFile(join(from, name), name);

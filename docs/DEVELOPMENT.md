@@ -189,10 +189,13 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
   fixtures y procesos simulados. La verificación en vivo es manual y se anota en
   [`VERIFICATION.md`](VERIFICATION.md).
 
-- `native-code-host`: host de máquinas remotas. Sus pruebas hablan por HTTP con
-  un host real en loopback y un agente simulado. En macOS y Linux se ejecutan allí
-  (`cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p
-  native-code-host`) y se empaquetan con `scripts/package-host.sh`;
+- `native-code-host`: host de máquinas remotas (macOS, Linux y Windows). Sus
+  pruebas hablan por HTTP con un host real en loopback y un agente simulado.
+  Se ejecutan en Windows, macOS y Linux (`cargo test --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-host`; `tests/ssh.rs` se
+  salta si no hay `NATIVE_CODE_TEST_SSH_TARGET`). Se empaqueta con
+  `scripts/package-host.sh` en macOS/Linux y con
+  `scripts/package-host-windows.ps1` en Windows x64;
   `scripts/test-host-ssh.sh` prueba la instalación por SSH en contenedores. En
   un Linux x64, `scripts/package-host.sh --arch arm64` compila `linux-arm64`
   cruzado en un contenedor `ubuntu:20.04` (ver

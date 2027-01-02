@@ -238,21 +238,19 @@ fn running_marker(home: &Home) -> std::path::PathBuf {
     home.root.join("relay.running")
 }
 
+/// A live relay loop holds the lock on its marker; a crash releases it even
+/// if the file and its PID survive (Windows reuses PIDs quickly).
 fn read_running_relay(home: &Home) -> Option<bool> {
     let marker = running_marker(home);
-    let pid: u32 = std::fs::read_to_string(&marker).ok()?.trim().parse().ok()?;
-    pid_alive(pid).then_some(true)
-}
-
-#[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
-    // SAFETY: kill with signal 0 only probes existence.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
-
-#[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool {
-    false
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&marker)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => None,
+        Err(_) => Some(true),
+    }
 }
 
 fn enrollment_session(home: &Home) -> Result<Option<(StoredEnrollment, HostKeypair)>, String> {
@@ -300,13 +298,23 @@ pub fn serve(home: &Home, rpc: Rpc, stop: Arc<AtomicBool>) -> Result<(), String>
                 .into(),
         );
     };
-    let _ = std::fs::write(running_marker(home), std::process::id().to_string());
+    let marker = crate::home::private_file(&running_marker(home))?;
+    marker
+        .try_lock()
+        .map_err(|_| "A relay loop is already running for this host".to_string())?;
+    {
+        use std::io::Write;
+        let _ = marker.set_len(0);
+        let mut writer = &marker;
+        let _ = writer.write_all(std::process::id().to_string().as_bytes());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("Cannot start the relay runtime: {error}"))?;
     let rpc = Arc::new(rpc);
     let result = runtime.block_on(async move { run_loop(&enrollment, &pair, rpc, stop).await });
+    drop(marker);
     let _ = std::fs::remove_file(running_marker(home));
     result
 }
@@ -614,6 +622,19 @@ mod tests {
             bots: dir.join("Bots"),
             executable: std::path::PathBuf::from("native-code-host"),
         }
+    }
+
+    #[test]
+    fn running_marker_is_a_lock_not_a_pid_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = test_home(dir.path());
+        crate::home::private_dir(&home.root).unwrap();
+        assert_eq!(read_running_relay(&home), None);
+        let marker = crate::home::private_file(&running_marker(&home)).unwrap();
+        marker.try_lock().unwrap();
+        assert_eq!(read_running_relay(&home), Some(true));
+        drop(marker);
+        assert_eq!(read_running_relay(&home), None);
     }
 
     #[test]

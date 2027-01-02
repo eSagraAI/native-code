@@ -352,9 +352,9 @@ Escritorio (Settings → Connections)          Relay (relay.nativecode.zeryn.pro
 ### Host (`native-code-host`)
 
 - `relay key [--rotate] [--json]`: genera (una vez) el par X25519 estático y
-  lo guarda en `~/.native-code-host/relay-key.json` con permisos privados
-  (`0600` en Unix; ACL del perfil en Windows). Imprime solo la pública
-  (`publicKey`, base64url sin relleno).
+  lo guarda en `~/.native-code-host/relay-key.json` (`%USERPROFILE%\.native-code-host\relay-key.json`
+  en Windows) con permisos privados (`0600` en Unix; ACL del perfil en
+  Windows). Imprime solo la pública (`publicKey`, base64url sin relleno).
 - `relay enroll --id <uuid> --token <token> [--url <relay>] [--json]`: valida
   UUID y token (43 caracteres base64url), guarda `relay.json` (id, token y
   clave secreta, `0600`). El token y la clave nunca se imprimen ni se loguean.
@@ -364,6 +364,17 @@ Escritorio (Settings → Connections)          Relay (relay.nativecode.zeryn.pro
 - `serve [--port PORT] [--relay|--no-relay]`: sirve en `127.0.0.1` como
   siempre (SSH/Tailscale) y, si hay `relay.json` o se pasa `--relay`, también
   abre el WebSocket del host. `--no-relay` fuerza solo local.
+- **Windows:** `native-code-host.exe` ejecuta las mismas órdenes (`relay key`,
+  `relay enroll`, `relay status`, `relay unlink`, `serve`, `pair`, `devices`…)
+  y usa `native-tls` (SChannel) para el WebSocket `wss://`, sin OpenSSL. El
+  inicio automático de `service install|status|restart|uninstall` es un valor
+  `Native Code Host` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+  (sin administrador); `service uninstall`/`restart` terminan el proceso del
+  host con `TerminateProcess`. Al existir `relay.json`, `serve` conecta al relay
+  automáticamente. La app no instala hosts Windows por SSH: se descarga
+  `native-code-host-windows-x64.zip` de la release y se empareja con **Add
+  machine → Connect through the relay** (ver
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)).
 - El loop del relay: `Authorization: Bearer <machine_token>`, ping WebSocket
   cada 25 s, reconexión con backoff exponencial (1 s → 30 s), `HostSession`
   nuevo con cada `hello`, `req` → `handle_rpc` (mismo `Rpc::call` y mismas

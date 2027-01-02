@@ -2,15 +2,17 @@
 
 Native Code llega a otros equipos por dos vías:
 
-1. **Máquinas remotas**: un Mac o un Linux con *Native Code Host*, que la app
-   instala y usa por SSH. Sus sesiones, archivos y Git se manejan desde aquí y
-   los Bots pueden vivir allí.
+1. **Máquinas remotas**: un Mac, un Linux o un Windows con *Native Code Host*.
+   En macOS y Linux la app lo instala y usa por SSH; en Windows se descarga el
+   paquete del host y se empareja por el relay. Sus sesiones, archivos y Git se
+   manejan desde aquí y los Bots pueden vivir allí.
 2. **Enlace móvil** entre el escritorio y la app Expo/React Native heredada
    (no incluida en este repositorio), con el protocolo de `crates/mobile-link`.
 
 ## Add a machine
 
-Guía para añadir un MacBook o un Linux y crear un Bot que viva en él.
+Guía para añadir un MacBook, un Linux o un Windows y crear un Bot que viva en
+él.
 
 ### 1. Prepara el equipo
 
@@ -34,7 +36,24 @@ Ubuntu 20.04 o RHEL 8 en adelante; Alpine no vale):
    en un contenedor, funciona como proceso separado y hay que volver a pulsar
    **Reconnect** después de cada reinicio.
 
-**En ambos:** instala allí al menos un agente (Claude Code, Codex…) e inicia su
+**En Windows** (Windows 10/11 x64):
+
+1. Descarga `native-code-host-windows-x64.zip` de la release de la misma
+   versión que la app (o compílalo con `scripts/package-host-windows.ps1`),
+   comprueba su `.sha256` y descomprímelo en una carpeta tuya, por ejemplo
+   `%USERPROFILE%\.native-code-host`.
+2. Ejecuta `native-code-host.exe service install` (opcional
+   `--port PUERTO`). Arranca el host ahora y lo registra en
+   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` para que arranque con
+   cada inicio de sesión, sin permisos de administrador. `service status`,
+   `service restart` y `service uninstall` lo gestionan.
+3. Empareja el equipo por el relay (pasos abajo): **Settings → Connections →
+   Add machine → Connect through the relay**, pega la clave pública de
+   `native-code-host.exe relay key`, copia el comando `relay enroll` que muestra
+   la app y ejecútalo en Windows. Después reinicia el servicio:
+   `native-code-host.exe service restart`.
+
+**En todos:** instala allí al menos un agente (Claude Code, Codex…) e inicia su
 sesión. Native Code no copia cuentas ni claves de este PC. Git es necesario para
 los proyectos, y Chrome, Edge, Brave o Chromium para el navegador de los Bots.
 
@@ -43,6 +62,9 @@ La prueba es sencilla: si `ssh usuario@equipo` funciona en una terminal de este
 PC, funcionará en Native Code. No hay que abrir ningún puerto más.
 
 ### 2. Añádelo
+
+En macOS y Linux se añade por SSH; un host Windows se empareja por el relay
+(ver **Por el relay** más abajo).
 
 1. **Settings → Connections → Add machine → Connect over SSH.**
 2. **SSH target**: `usuario@equipo`, una IP o un alias de `~/.ssh/config`. El
@@ -62,26 +84,30 @@ quitar.
 
 **Alternativa sin SSH desde la app.** Si ya tienes el host y un túnel o un proxy
 HTTPS propio, ejecuta allí `~/.native-code-host/bin/native-code-host pair --name
-"Mi PC"` y usa **Connect by URL** con la URL y el código. El código vale una vez
-y caduca a los 10 minutos. Solo se aceptan `https://` o `http://127.0.0.1`.
+"Mi PC"` (en Windows, `native-code-host.exe pair --name "Mi PC"`) y usa
+**Connect by URL** con la URL y el código. El código vale una vez y caduca a
+los 10 minutos. Solo se aceptan `https://` o `http://127.0.0.1`.
 
 **Por el relay (sin abrir puertos ni VPN).** Si el host ya está instalado en la
-máquina remota y quieres llegar a ella desde cualquier red:
+máquina remota y quieres llegar a ella desde cualquier red (es la vía del host
+Windows, que no tiene instalación automática por SSH):
 
 1. En la máquina remota ejecuta `~/.native-code-host/bin/native-code-host relay
-   key` (o `native-code-host relay key` si está en el `PATH`). Imprime la clave
-   pública del host; no muestra ninguna clave privada.
+   key` en macOS/Linux o `native-code-host.exe relay key` en Windows (o
+   `native-code-host relay key` si está en el `PATH`). Imprime la clave pública
+   del host; no muestra ninguna clave privada.
 2. En este PC, con sesión iniciada en **Settings → Account**, ve a
    **Settings → Connections → Add machine → Connect through the relay**. Pon un
    nombre (opcional) y la clave pública que acabas de ver; pulsa **Register**.
 3. La app registra la máquina en el relay y muestra **una sola vez** el comando
-   `native-code-host relay enroll --id <uuid> --token <token>`. Cópialo con
-   **Copy command** y ejecútalo en la máquina remota. El token no se vuelve a
-   mostrar.
+   `native-code-host relay enroll --id <uuid> --token <token>` (en Windows,
+   `native-code-host.exe relay enroll …`). Cópialo con **Copy command** y
+   ejecútalo en la máquina remota. El token no se vuelve a mostrar.
 4. Arranca o reinicia el host allí (`native-code-host serve`, o reinicia su
-   servicio: `native-code-host service restart`). Si hay `relay.json`, `serve`
-   se conecta al relay automáticamente; `serve --relay` lo fuerza y
-   `serve --no-relay` lo desactiva.
+   servicio: `native-code-host service restart`; en Windows,
+   `native-code-host.exe service restart`). Si hay `relay.json`, `serve` se
+   conecta al relay automáticamente; `serve --relay` lo fuerza y `serve
+   --no-relay` lo desactiva.
 5. La máquina aparece en **Relay machines** con su estado online/offline y, en
    **Connections**, como máquina emparejada. La primera llamada
    (`environment.describe`) fija el `environmentId` del host; a partir de ahí
@@ -161,11 +187,18 @@ Reglas:
 - **Remove** revoca el acceso de este PC y lo quita de la lista. Si la máquina
   no responde se avisa y no se quita a ciegas; el acceso se puede retirar allí
   con `native-code-host devices` y `native-code-host devices revoke ID`.
-- Para desinstalar el host, en la máquina:
+- Para desinstalar el host, en la máquina (macOS o Linux):
 
   ```sh
   ~/.native-code-host/bin/native-code-host service uninstall
   rm -rf ~/.native-code-host
+  ```
+
+  En Windows (PowerShell):
+
+  ```powershell
+  native-code-host.exe service uninstall
+  Remove-Item -Recurse -Force "$env:USERPROFILE\.native-code-host"
   ```
 
   Borra también sus conversaciones. Las carpetas de `~/Native Code/Bots` se
@@ -179,15 +212,15 @@ La decisión y sus alternativas están en el
 
 | Pieza | Dónde |
 | --- | --- |
-| Host (macOS y Linux) | `crates/native-code-host` |
+| Host (macOS, Linux y Windows) | `crates/native-code-host` |
 | Cliente SSH, túnel, instalación y almacén de máquinas | `crates/native-code-core/src/remote.rs` y `remote/` |
 | Sesiones remotas y puentes en el escritorio | `crates/native-code-gpui/src/runtime/remote.rs` y `remote/bridge.rs` |
 | Dónde corre cada Bot | `crates/native-code-core/src/bot/machine.rs`, `crates/native-code-gpui/src/bots/machine.rs` |
 | Página Connections | `crates/native-code-gpui/src/settings/pages/connections.rs` |
 
 ```text
-Windows                                 Mac o Linux
-Native Code ── túnel SSH ──► 127.0.0.1:3774  native-code-host
+Windows                                 Mac, Linux o Windows
+Native Code ── túnel SSH/relay ─► 127.0.0.1:3774  native-code-host
    │  POST /rpc con token                     ├─ sesiones en host.db
    │                                          ├─ agentes (Claude Code, Codex…)
    ◄── llamadas a la app (puentes) ───────────┴─ shell, Git, navegador, Cua Driver
@@ -252,7 +285,12 @@ continuar un hilo en otro sitio recibe un resumen de lo anterior.
 - El panel **Work** de un Bot no muestra documentos de chats remotos.
 - Computer Use en Linux no se ofrece por esta vía. Para eso está el
   [escritorio Docker del Bot](BOT_DESKTOPS.md).
-- La máquina remota no puede ser Windows.
+- La instalación automática por SSH (**Add machine → Connect over SSH**) solo
+  existe para macOS y Linux. Un host Windows se descarga de la release y se
+  empareja por el relay (**Connect through the relay**) o por URL; la app no
+  instala ni actualiza sola un host Windows. `service` en Windows usa el inicio
+  de sesión del usuario (`HKCU\...\Run`), no un servicio del sistema: el host
+  arranca al iniciar sesión.
 - Vault, sandboxes, imágenes, MCP y escritorio necesitan un host de esta versión
   o posterior. Con uno anterior el Bot sigue con lo de siempre y la app pide
   actualizarlo.
@@ -263,14 +301,21 @@ continuar un hilo en otro sitio recibe un resumen de lo anterior.
 
 ### Datos y servicio en la máquina
 
-Todo está en `~/.native-code-host` (carpeta 0700, archivos 0600): `host.db`,
-`attachments/`, `host.log`, `runtime/<versión>/` y `bin/native-code-host`, que
+Todo está en `~/.native-code-host` en macOS y Linux (carpeta 0700, archivos
+0600) o en `%USERPROFILE%\.native-code-host` en Windows (hereda la ACL del
+perfil del usuario): `host.db`, `attachments/`, `host.log` y
+`runtime/<versión>/`; en macOS y Linux también `bin/native-code-host`, que
 apunta a la versión activa.
 
 - **macOS**: agente `~/Library/LaunchAgents/ai.esagra.native-code-host.plist`.
 - **Linux**: `~/.config/systemd/user/native-code-host.service` con
   `loginctl enable-linger`. Si no se puede activar, la app lo avisa y muestra la
   orden que hay que ejecutar.
+- **Windows**: valor `Native Code Host` en
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con
+  `"<ruta>\native-code-host.exe" serve --port <puerto>`, creado por
+  `service install` sin permisos de administrador. El host arranca al iniciar
+  sesión y `serve` conecta el relay automáticamente si existe `relay.json`.
 
 Si existía el host heredado (`~/.monocode-host`), la instalación detiene su
 servicio y el nuevo añade sus proyectos la primera vez. Las conversaciones
@@ -299,17 +344,21 @@ Debian 11+ o RHEL 9+). En macOS el host se compila con
 paquete x64 arranque en cualquier
 distribución de Linux, compílalo en un contenedor con glibc 2.28 (p. ej.
 `almalinux:8`); si necesitas glibc 2.28 en arm64, usa `almalinux:8` con
-`--platform linux/arm64` (emulado con qemu, mucho más lento). En Windows, los
-paquetes de Linux se pueden hacer en un contenedor Linux con Docker Desktop
-(no hace falta toolchain de Windows). No hay CI en la nube: los
-cuatro paquetes (`darwin-x64`,
-`darwin-arm64`, `linux-x64` y `linux-arm64`) se compilan en tus equipos y
-`npm run release` los toma de `dist/host` (o `--host-packages`), comprueba que
-están todos y verifica su SHA-256 antes de publicar (ver
-[`RELEASES.md`](RELEASES.md)).
+`--platform linux/arm64` (emulado con qemu, mucho más lento). En Windows x64,
+`powershell -ExecutionPolicy Bypass -File scripts/package-host-windows.ps1 --out
+dist/host` compila en release sin LTO con el mismo perfil que `package-host.sh`,
+comprueba `--version` y deja `native-code-host-windows-x64.zip` (con
+`native-code-host.exe`, `LICENSE`, `NOTICE` y
+`docs/licenses/LICENSE-CUA-DRIVER-MIT`) y su `.sha256`. En Windows también se
+pueden hacer los paquetes de Linux en un contenedor Linux con Docker Desktop
+(no hace falta toolchain de Windows). No hay CI en la nube: los cinco paquetes
+(`darwin-x64`, `darwin-arm64`, `linux-x64`, `linux-arm64` y `windows-x64`) se
+compilan en tus equipos y `npm run release` los toma de `dist/host` (o
+`--host-packages`), comprueba que están todos y verifica su SHA-256 antes de
+publicar (ver [`RELEASES.md`](RELEASES.md)).
 
-Para que la app instale el host en vez de descargarlo de la release, ábrela con
-la carpeta de los paquetes:
+Para que la app instale el host por SSH en vez de descargarlo de la release
+(macOS/Linux), ábrela con la carpeta de los paquetes:
 
 ```powershell
 $env:NATIVE_CODE_HOST_PACKAGE_DIR = 'C:\ruta\a\dist\host'
@@ -317,9 +366,10 @@ $env:NATIVE_CODE_HOST_PACKAGE_DIR = 'C:\ruta\a\dist\host'
 
 El paquete viaja entonces por la propia conexión SSH y se comprueba igual. Las
 pruebas del host son `cargo test --manifest-path crates/native-code-gpui/Cargo.toml
--p native-code-host`; `scripts/test-host-ssh.sh` añade máquinas Linux reales por
-SSH en contenedores (con systemd, con systemd sin servicios de usuario y sin
-systemd).
+-p native-code-host`; `tests/ssh.rs` se salta en Windows si no defines
+`NATIVE_CODE_TEST_SSH_TARGET`, y `scripts/test-host-ssh.sh` añade máquinas Linux
+reales por SSH en contenedores (con systemd, con systemd sin servicios de usuario
+y sin systemd).
 
 ## 2. Enlace móvil (`crates/mobile-link`)
 
